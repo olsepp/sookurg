@@ -45,5 +45,9 @@
 		"vite": "^8.3.0",
 		"vitest": "^4.1.8",
 		"vitest-browser-svelte": "^2.1.1"
+	},
+	"dependencies": {
+		"dompurify": "^3.4.17",
+		"marked": "^18.1.3"
 	}
 }

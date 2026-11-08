@@ -3,6 +3,7 @@
 This module is UI-independent: it yields Event objects and never touches HTTP or SSE.
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -76,6 +77,10 @@ async def run_turn(
     except anthropic.APIConnectionError as exc:
         record["error"] = _describe(exc)
         yield ErrorEvent(message=MSG_CONNECTION)
+    except asyncio.CancelledError, GeneratorExit:
+        # The client went away (e.g. the stop button). Record it and let the cancel propagate.
+        record["cancelled"] = True
+        raise
     except Exception as exc:  # noqa: BLE001 - last line of defence; logged below
         record["error"] = _describe(exc)
         log.exception("unexpected error in run_turn")

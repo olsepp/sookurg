@@ -27,7 +27,9 @@ class ChatRequest(BaseModel):
                     f"message {i} must have role '{expected}': roles must alternate, "
                     "starting and ending with 'user'"
                 )
-            if len(message.content) > settings.chat_max_message_chars:
+            # Only user input is limited: assistant answers come from the model and can be
+            # longer, and rejecting them would break the next turn of the conversation.
+            if message.role == "user" and len(message.content) > settings.chat_max_message_chars:
                 raise ValueError(
                     f"message {i} is longer than {settings.chat_max_message_chars} characters"
                 )

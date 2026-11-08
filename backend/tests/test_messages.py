@@ -17,6 +17,10 @@ def test_valid_multi_turn_history() -> None:
     assert len(request.messages) == 3
 
 
+def test_long_assistant_answer_is_allowed() -> None:
+    ChatRequest(messages=[user(), assistant("x" * 20_000), user()])
+
+
 @pytest.mark.parametrize(
     "messages",
     [

@@ -4,7 +4,27 @@ import { playwright } from '@vitest/browser-playwright';
 import adapter from '@sveltejs/adapter-auto';
 import { sveltekit } from '@sveltejs/kit/vite';
 
+// Where the FastAPI backend runs. The dev server forwards /api there, so the browser only
+// talks to one origin (no CORS). Docker will override this later.
+const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:8000';
+
 export default defineConfig({
+	server: {
+		proxy: {
+			'/api': {
+				target: backendUrl,
+				configure(proxy) {
+					// When the browser aborts a streaming request (the stop button), close the
+					// upstream request too, so the backend stops generating instead of finishing.
+					proxy.on('proxyReq', (proxyReq, _req, res) => {
+						res.on('close', () => {
+							if (!res.writableEnded) proxyReq.destroy();
+						});
+					});
+				}
+			}
+		}
+	},
 	plugins: [
 		tailwindcss(),
 		sveltekit({

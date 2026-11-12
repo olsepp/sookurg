@@ -34,7 +34,7 @@
 			{:else if streaming}
 				<p class="flex items-center gap-2 text-sm text-stone-500" aria-live="polite">
 					<span class="size-2 animate-pulse rounded-full bg-emerald-700"></span>
-					Mõtlen…
+					{message.status ?? 'Mõtlen…'}
 				</p>
 			{/if}
 

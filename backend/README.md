@@ -20,20 +20,59 @@ curl -N -X POST http://localhost:8000/api/chat \
   -d '{"messages":[{"role":"user","content":"Mis on eraldis?"}]}'
 ```
 
-The response is a Server-Sent Events stream: `text` events (`{"delta": "..."}`), an optional
-`error` event (`{"message": "..."}`), and always a final `done` event.
+The response is a Server-Sent Events stream: `text` events (`{"delta": "..."}`), `status` events
+while a tool runs (`{"message": "Otsin katastriüksust 21401:001:0123…"}`), an optional `error`
+event (`{"message": "..."}`), and always a final `done` event. Try a parcel lookup with
+`"content": "Räägi katastriüksusest 21401:001:0123"`.
 
 ## Layout
 
 ```
 app/
-  main.py            # app, lifespan (logging, Anthropic client), routers
-  config.py          # settings from .env
+  main.py            # app, lifespan (logging, Anthropic client, WFS client), routers
+  config.py          # settings from .env (defaults here; .env overrides)
   logging.py         # JSON-lines logging
-  api/chat.py        # POST /api/chat: validation + SSE encoding
+  api/chat.py        # POST /api/chat: validation, dependencies, SSE encoding
   agent/             # UI-independent: yields events, knows nothing about HTTP
-    chat.py          # run_turn(): one streamed Claude call
-    events.py        # TextEvent, ErrorEvent, DoneEvent
+    chat.py          # run_turn(): the tool-use loop around streamed Claude calls
+    events.py        # TextEvent, StatusEvent, ErrorEvent, DoneEvent
     messages.py      # ChatRequest / ChatMessage + history validation
     prompts/system.md
+  tools/
+    base.py          # Tool, ToolOutput (model_result / is_error / geometry), ToolDeps
+    registry.py      # TOOLS list -> definitions for Claude, lookup by name
+    cadastral_unit.py  # get_cadastral_unit
+  wfs/
+    client.py        # WfsClient.get_features(): GeoJSON, timeout, one retry, logging
+    cache.py         # in-memory TTL cache keyed by the full request URL
+tests/               # no test calls the Anthropic API or the live services
+  fixtures/kataster/ # saved cadastre responses
 ```
+
+## The agent loop
+
+Each user turn runs `run_turn()`: stream Claude's answer, append its full content (thinking, text
+and `tool_use` blocks) unchanged, run any requested tools concurrently, send all `tool_result`
+blocks back in one user message, repeat. At most `MAX_TOOL_CALLS_PER_TURN` (6) tool calls per turn;
+after that, tool calls get an error result, and if the model still insists the turn ends with an
+`error` event. Tool calls live only inside one turn: the browser sends text-only history.
+
+Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, `tool_calls`), one
+`tool_call` per tool run and one `wfs_request` per WFS lookup (with `cache_hit`).
+
+## How to add a tool
+
+1. Add a module in `app/tools/`, e.g. `forest_stands.py`, that builds a `Tool`:
+   - `name`, `description` (English, for the model) and `input_schema` (JSON Schema with
+     `required` and `additionalProperties: false`; tools are sent with `strict: true` and
+     `eager_input_streaming: true`).
+   - `status_message(input) -> str`: the Estonian status line shown while it runs.
+   - `async run(input, deps) -> ToolOutput`. **Validate the input yourself first** (eager input
+     streaming skips the API's validation), and only put validated values into CQL filters.
+     Return compact JSON in `model_result` with `source` and `fetched_at`, or `error` + `message`
+     with `is_error=True`. Put any geometry in `geometry`, never in `model_result`.
+   - Use `deps.wfs` (shared client with cache and retry) and `deps.settings`.
+2. Add it to `TOOLS` in `app/tools/registry.py`.
+3. Mention it in `app/agent/prompts/system.md` (what it can answer, how to cite it).
+4. Test it with saved fixtures in `tests/fixtures/` and `tests.conftest.make_wfs` (an
+   `httpx.MockTransport`).

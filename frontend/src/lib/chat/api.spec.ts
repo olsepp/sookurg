@@ -25,15 +25,17 @@ async function collect(fetchFn: typeof fetch): Promise<ChatEvent[]> {
 }
 
 describe('streamChat', () => {
-	it('yields text, error and done events and skips unknown ones', async () => {
+	it('yields status, text, error and done events and skips unknown ones', async () => {
 		const events = await collect(
 			fakeFetch([
+				'event: status\ndata: {"message": "Otsin katastriüksust 21401:001:0123…"}\n\n',
 				'event: text\ndata: {"delta": "Kasvu"}\n\nevent: text\ndata: {"delta": "koht"}\n',
-				'\nevent: status\ndata: {"message": "Otsin…"}\n\n',
+				'\nevent: map\ndata: {"geojson": {}}\n\n',
 				'event: error\ndata: {"message": "Viga"}\n\nevent: done\ndata: {}\n\n'
 			])
 		);
 		expect(events).toEqual([
+			{ type: 'status', message: 'Otsin katastriüksust 21401:001:0123…' },
 			{ type: 'text', delta: 'Kasvu' },
 			{ type: 'text', delta: 'koht' },
 			{ type: 'error', message: 'Viga' },

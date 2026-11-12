@@ -20,7 +20,7 @@
 	/** Attachment: re-runs when a message is added or the last one grows. */
 	function autoScroll(el: HTMLElement) {
 		const last = messages.at(-1);
-		void [messages.length, last?.content, last?.error, last?.stopped];
+		void [messages.length, last?.content, last?.status, last?.error, last?.stopped];
 		if (last?.role === 'user') followBottom = true;
 		if (followBottom) el.scrollTop = el.scrollHeight;
 	}

@@ -8,6 +8,8 @@ export interface DisplayMessage {
 	content: string;
 	error?: string;
 	stopped?: boolean;
+	/** What the backend is doing while no text has arrived yet, e.g. "Otsin katastriüksust…". */
+	status?: string;
 }
 
 /** Must match the backend's CHAT_MAX_MESSAGES. Odd, so the trimmed history starts with 'user'. */
@@ -42,7 +44,10 @@ export class ChatStore {
 				history.slice(-MAX_HISTORY_MESSAGES),
 				controller.signal
 			)) {
-				if (event.type === 'text') reply.content += event.delta;
+				if (event.type === 'text') {
+					reply.content += event.delta;
+					reply.status = undefined;
+				} else if (event.type === 'status') reply.status = event.message;
 				else if (event.type === 'error') reply.error = event.message;
 			}
 		} catch (error) {
@@ -50,6 +55,7 @@ export class ChatStore {
 			else if (error instanceof ChatRequestError) reply.error = error.message;
 			else reply.error = 'Tekkis ootamatu viga. Proovi uuesti.';
 		} finally {
+			reply.status = undefined;
 			if (this.#controller === controller) {
 				this.#controller = null;
 				this.streaming = false;

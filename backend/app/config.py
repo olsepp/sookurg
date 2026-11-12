@@ -23,12 +23,14 @@ class Settings(BaseSettings):
     chat_max_messages: int = 40
     chat_max_message_chars: int = 4000
 
-    # External data services (used from spec 02 onwards)
-    cadastre_wfs_url: str = "https://gsavalik.envir.ee/geoserver/kataster/ows"
+    # External data services (WFS)
+    cadastre_wfs_url: str = "https://gsavalik.envir.ee/geoserver/kataster/wfs"
     forest_wfs_url: str = "https://gsavalik.envir.ee/geoserver/metsaregister/ows"
     http_timeout_seconds: float = 10.0
-    max_tool_calls_per_turn: int = 6
     cache_ttl_seconds: int = 3600
+
+    # Agent loop
+    max_tool_calls_per_turn: int = 6
 
     # Logging
     log_level: str = "INFO"

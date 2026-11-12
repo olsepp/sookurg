@@ -5,8 +5,9 @@ questions about a specific land parcel and its forest stands from live public re
 see [forest-chatbot-spec.md](forest-chatbot-spec.md). Implementation goes in small steps, each
 described in [specs/](specs/).
 
-Current state ([spec 01](specs/01-basic-chat.md)): a streaming chat that answers general forestry
-questions from Claude's own knowledge. No registry tools and no map yet.
+Current state ([spec 02](specs/02-cadastral-unit-tool.md)): a streaming chat that answers general
+forestry questions, and looks up a cadastral unit by its number in the live cadastre
+(Maa- ja Ruumiamet) through a tool. Forest stands and the map come in later specs.
 
 | Folder | What |
 | --- | --- |

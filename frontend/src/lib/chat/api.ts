@@ -8,7 +8,7 @@ export class ChatRequestError extends Error {}
  * Send the conversation to the backend and yield its events as they stream in.
  *
  * `EventSource` only supports GET, so this uses `fetch` and reads the body stream.
- * Unknown event types are skipped, so the backend can add new ones (status, map) safely.
+ * Unknown event types are skipped, so the backend can add new ones (e.g. map) safely.
  * Aborting `signal` stops the request; the caller handles the resulting AbortError.
  */
 export async function* streamChat(
@@ -62,6 +62,8 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 	switch (raw.event) {
 		case 'text':
 			return typeof data.delta === 'string' ? { type: 'text', delta: data.delta } : null;
+		case 'status':
+			return typeof data.message === 'string' ? { type: 'status', message: data.message } : null;
 		case 'error':
 			return typeof data.message === 'string' ? { type: 'error', message: data.message } : null;
 		case 'done':

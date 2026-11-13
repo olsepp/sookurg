@@ -1,14 +1,23 @@
 """list_forest_stands: the forest stands (eraldised) of a cadastral unit, from the forest register.
 
 Field names and units: docs/data-notes.md §2. Codes are turned into names with the code lists
-(§4). Missing values stay null, never 0. Geometry goes to ``ToolOutput.geometry`` only.
+(§4). Missing values stay null, never 0. Geometry goes to ``ToolOutput.map`` only.
 """
 
 import asyncio
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
 
-from app.tools.base import Tool, ToolDeps, ToolOutput, round_ha, to_date, utc_timestamp
+from app.tools.base import (
+    MapUpdate,
+    Tool,
+    ToolDeps,
+    ToolOutput,
+    feature_collection,
+    round_ha,
+    to_date,
+    utc_timestamp,
+)
 from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
@@ -109,18 +118,19 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
 
     rows = [f.get("properties") or {} for f in features]
     model_result = summarize(rows, cadastral_id, deps, fetched_at)
-    geometry = {
-        "type": "FeatureCollection",
-        "features": [
-            {
-                "type": "Feature",
-                "geometry": feature.get("geometry"),
-                "properties": {"stand": stand_name(row.get("kvartali_nr"), row.get("eraldise_nr"))},
-            }
+    polygons = feature_collection(
+        [
+            (
+                feature.get("geometry"),
+                {"stand": stand_name(row.get("kvartali_nr"), row.get("eraldise_nr"))},
+            )
             for feature, row in zip(features, rows, strict=True)
-        ],
-    }
-    return ToolOutput(model_result=model_result, geometry=geometry)
+        ]
+    )
+    return ToolOutput(
+        model_result=model_result,
+        map=MapUpdate("stands", cadastral_id, polygons) if polygons else None,
+    )
 
 
 def summarize(rows: list[dict], cadastral_id: str, deps: ToolDeps, fetched_at: str) -> dict:

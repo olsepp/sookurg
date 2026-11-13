@@ -1,6 +1,10 @@
-from app.api.chat import get_anthropic_client, get_tool_deps
+import json
+
+from app.agent.events import MapEvent
+from app.api.chat import to_sse
+from app.api.deps import get_anthropic_client, get_tool_deps
 from app.main import app
-from tests.conftest import text, tool_call
+from tests.conftest import load_fixture, text, tool_call
 
 ONE_MESSAGE = {"messages": [{"role": "user", "content": "Tere"}]}
 
@@ -39,8 +43,38 @@ def test_chat_streams_status_while_a_tool_runs(api, fake_client, deps) -> None:
         "/api/chat",
         json={"messages": [{"role": "user", "content": "Räägi katastriüksusest 21401:001:0123"}]},
     )
+    geometry = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")["features"][0]["geometry"]
+    map_data = {
+        "layer": "parcel",
+        "cadastral_id": "21401:001:0123",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": geometry,
+                    "properties": {"cadastral_id": "21401:001:0123"},
+                }
+            ],
+        },
+        "highlight": None,
+    }
     assert response.text == (
         'event: status\ndata: {"message": "Otsin katastriüksust 21401:001:0123…"}\n\n'
+        f"event: map\ndata: {json.dumps(map_data)}\n\n"
         'event: text\ndata: {"delta": "Pindala on 634,88 ha."}\n\n'
         "event: done\ndata: {}\n\n"
+    )
+
+
+def test_to_sse_for_a_map_event() -> None:
+    event = MapEvent(
+        layer="stand",
+        cadastral_id="21401:001:0123",
+        geojson={"type": "FeatureCollection", "features": []},
+        highlight="SJ286-14",
+    )
+    assert to_sse(event) == (
+        'event: map\ndata: {"layer": "stand", "cadastral_id": "21401:001:0123", '
+        '"geojson": {"type": "FeatureCollection", "features": []}, "highlight": "SJ286-14"}\n\n'
     )

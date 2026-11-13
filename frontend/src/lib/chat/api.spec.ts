@@ -25,21 +25,62 @@ async function collect(fetchFn: typeof fetch): Promise<ChatEvent[]> {
 }
 
 describe('streamChat', () => {
-	it('yields status, text, error and done events and skips unknown ones', async () => {
+	it('yields status, map, text, error and done events and skips unknown ones', async () => {
+		const parcel = {
+			layer: 'parcel',
+			cadastral_id: '21401:001:0123',
+			geojson: {
+				type: 'FeatureCollection',
+				features: [
+					{
+						type: 'Feature',
+						geometry: { type: 'Polygon', coordinates: [[[24.49, 58.2]]] },
+						properties: { cadastral_id: '21401:001:0123' }
+					}
+				]
+			},
+			highlight: null
+		};
 		const events = await collect(
 			fakeFetch([
 				'event: status\ndata: {"message": "Otsin katastriüksust 21401:001:0123…"}\n\n',
+				`event: map\ndata: ${JSON.stringify(parcel)}\n\n`,
 				'event: text\ndata: {"delta": "Kasvu"}\n\nevent: text\ndata: {"delta": "koht"}\n',
-				'\nevent: map\ndata: {"geojson": {}}\n\n',
+				'\nevent: map\ndata: {"geojson": {}}\n\n', // malformed: skipped
+				'event: future\ndata: {"x": 1}\n\n', // unknown type: skipped
 				'event: error\ndata: {"message": "Viga"}\n\nevent: done\ndata: {}\n\n'
 			])
 		);
 		expect(events).toEqual([
 			{ type: 'status', message: 'Otsin katastriüksust 21401:001:0123…' },
+			{ type: 'map', ...parcel },
 			{ type: 'text', delta: 'Kasvu' },
 			{ type: 'text', delta: 'koht' },
 			{ type: 'error', message: 'Viga' },
 			{ type: 'done' }
+		]);
+	});
+
+	it('parses a stand highlight and skips malformed or unknown map events', async () => {
+		const geojson = { type: 'FeatureCollection', features: [] };
+		const map = (data: object) => `event: map\ndata: ${JSON.stringify(data)}\n\n`;
+		const id = '21401:001:0123';
+		const events = await collect(
+			fakeFetch([
+				map({ layer: 'stand', cadastral_id: id, geojson, highlight: 'SJ286-14' }),
+				map({ layer: 'stands', cadastral_id: id, geojson }), // highlight left out: null
+				map({ layer: 'notifications', cadastral_id: id, geojson, highlight: null }),
+				map({ layer: 'stand', cadastral_id: id, geojson, highlight: null }),
+				map({ layer: 'parcel', geojson, highlight: null }),
+				map({ layer: 'parcel', cadastral_id: id, geojson: { type: 'Feature' } }),
+				map({ layer: 'parcel', cadastral_id: id, geojson: { type: 'FeatureCollection' } }),
+				'event: map\ndata: not json\n\n',
+				'event: map\ndata: null\n\n'
+			])
+		);
+		expect(events).toEqual([
+			{ type: 'map', layer: 'stand', cadastral_id: id, geojson, highlight: 'SJ286-14' },
+			{ type: 'map', layer: 'stands', cadastral_id: id, geojson, highlight: null }
 		]);
 	});
 

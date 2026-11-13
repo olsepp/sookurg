@@ -132,12 +132,27 @@ async def test_geometry_stays_out_of_the_model_result(settings) -> None:
     serialized = json.dumps(output.model_result, ensure_ascii=False)
     for leaked in ("coordinates", "1688553", "sys_id", "tagavara_y", "tuleohu", "puude_arv"):
         assert leaked not in serialized
-    geometry = output.geometry
-    assert geometry["type"] == "FeatureCollection"
-    assert len(geometry["features"]) == 255
-    names = {f["properties"]["stand"] for f in geometry["features"]}
-    assert "SJ286-14" in names
-    assert all(f["geometry"]["type"] == "MultiPolygon" for f in geometry["features"])
+    # The polygons are kept separately, for the map: only the stand name goes with them.
+    update = output.map
+    assert (update.layer, update.cadastral_id, update.highlight) == ("stands", STATE, None)
+    assert update.geojson["type"] == "FeatureCollection"
+    features = update.geojson["features"]
+    assert len(features) == 255
+    assert all(set(f) == {"type", "geometry", "properties"} for f in features)
+    assert all(set(f["properties"]) == {"stand"} for f in features)
+    assert "SJ286-14" in {f["properties"]["stand"] for f in features}
+    assert all(f["geometry"]["type"] == "MultiPolygon" for f in features)
+
+
+async def test_stands_without_geometry_are_left_off_the_map(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        data = json.loads(fixture_server(request).content)
+        data["features"][0]["geometry"] = None
+        return httpx.Response(200, json=data)
+
+    output, _ = await run(PRIVATE, settings, handler=handler)
+    assert output.model_result["stand_count"] == 7  # still counted for the model
+    assert len(output.map.geojson["features"]) == 6
 
 
 async def test_private_stands_are_named_by_number_and_keep_nulls(settings) -> None:
@@ -178,7 +193,7 @@ async def test_no_stands(settings) -> None:
     output, _ = await run(NO_STANDS, settings)
 
     assert output.is_error is False
-    assert output.geometry is None
+    assert output.map is None
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
     assert result == {
@@ -204,6 +219,7 @@ async def test_invalid_ids_are_rejected_without_a_request(bad, settings) -> None
 async def test_service_failure(settings) -> None:
     output, _ = await run(STATE, settings, handler=lambda r: httpx.Response(503))
     assert output.is_error is True
+    assert output.map is None
     assert output.model_result == {
         "error": "service_unavailable",
         "message": "The forest register service did not respond. Try again later.",

@@ -5,29 +5,17 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 
 from anthropic import AsyncAnthropic
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from app.agent.chat import run_turn
 from app.agent.events import Event
 from app.agent.messages import ChatRequest
+from app.api.deps import get_anthropic_client, get_tool_deps
 from app.config import Settings, get_settings
 from app.tools.base import ToolDeps
 
 router = APIRouter()
-
-
-def get_anthropic_client(request: Request) -> AsyncAnthropic | None:
-    """The shared client created at startup, or None when no API key is configured."""
-    return request.app.state.anthropic
-
-
-def get_tool_deps(
-    request: Request, settings: Annotated[Settings, Depends(get_settings)]
-) -> ToolDeps:
-    """Shared resources for tools: the WFS client and code lists created at startup, and the
-    settings."""
-    return ToolDeps(wfs=request.app.state.wfs, settings=settings, codes=request.app.state.codes)
 
 
 def to_sse(event: Event) -> str:

@@ -170,3 +170,16 @@ a register data issue to point out, not something to resolve (§3).
 1. **A parcel with no forest:** fetch one as a fixture (`mets` null or 0, no stands).
 2. ~~Quarter name format~~: answered 2026-11-13 (§2).
 3. **`KS` as a site type code** (§4): a register data issue or an old code? Not in `kl_kasvukoht`.
+
+## 5. Basemap tiles (Maa- ja Ruumiamet)
+
+Checked 2026-11-13. Tile service at `https://tiles.maaamet.ee/tm/tms/1.0.0/` (list of layers at
+that URL; WMTS capabilities at `https://tiles.maaamet.ee/tm/wmts?service=WMTS&request=GetCapabilities`).
+
+- Each map comes in two projections: `@LEST` (EPSG:3301, the Estonian grid) and, for some, `@GMC`
+  (EPSG:3857, Web Mercator). Web Mercator layers: `kaart` (map, .png), `hallkaart` (grey map),
+  `foto` (orthophoto, .jpg), `hybriid` (labels for over the photo, .png). Only-`@LEST` layers
+  include `epk_v` (Põhikaart), `reljeef`, `topo`.
+- **TMS y-axis** (counted from the bottom): the sample parcel's zoom-10 tile is
+  `kaart@GMC/10/581/716.png`; the XYZ index 307 returns an empty 116-byte PNG. Zoom 18 works.
+- `Access-Control-Allow-Origin: *`, `Cache-Control: max-age=432000` (5 days).

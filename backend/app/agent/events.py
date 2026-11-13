@@ -17,6 +17,20 @@ class StatusEvent(BaseModel):
     message: str  # Estonian, safe to show to the user
 
 
+class MapEvent(BaseModel):
+    """Something for the map panel: a parcel boundary, its stands, or one stand to highlight.
+
+    For the UI only; it is never sent to the model. ``geojson`` is a FeatureCollection in
+    EPSG:4326 (see ``app.tools.base.MapUpdate``).
+    """
+
+    type: Literal["map"] = "map"
+    layer: Literal["parcel", "stands", "stand"]
+    cadastral_id: str
+    geojson: dict
+    highlight: str | None = None  # the stand name for layer "stand"
+
+
 class ErrorEvent(BaseModel):
     type: Literal["error"] = "error"
     message: str  # Estonian, safe to show to the user
@@ -26,4 +40,4 @@ class DoneEvent(BaseModel):
     type: Literal["done"] = "done"
 
 
-Event = TextEvent | StatusEvent | ErrorEvent | DoneEvent
+Event = TextEvent | StatusEvent | MapEvent | ErrorEvent | DoneEvent

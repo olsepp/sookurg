@@ -1,3 +1,4 @@
+import { MapState } from '../map/state.svelte';
 import { ChatRequestError, streamChat } from './api';
 import type { ChatMessage } from './types';
 
@@ -21,6 +22,8 @@ export const MAX_INPUT_CHARS = 4000;
 export class ChatStore {
 	messages = $state<DisplayMessage[]>([]);
 	streaming = $state(false);
+	/** What the map panel shows: fed by the `map` events of this conversation. */
+	readonly map = new MapState();
 
 	#controller: AbortController | null = null;
 	#nextId = 0;
@@ -48,7 +51,10 @@ export class ChatStore {
 					reply.content += event.delta;
 					reply.status = undefined;
 				} else if (event.type === 'status') reply.status = event.message;
-				else if (event.type === 'error') reply.error = event.message;
+				else if (event.type === 'map') {
+					// Not after a stop or "Uus vestlus": events already read may still come out.
+					if (!controller.signal.aborted) this.map.apply(event);
+				} else if (event.type === 'error') reply.error = event.message;
 			}
 		} catch (error) {
 			if (controller.signal.aborted) reply.stopped = true;
@@ -70,6 +76,7 @@ export class ChatStore {
 	reset(): void {
 		this.stop();
 		this.messages = [];
+		this.map.clear();
 	}
 }
 

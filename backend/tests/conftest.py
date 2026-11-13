@@ -15,7 +15,7 @@ from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from fastapi.testclient import TestClient
 
 from app import main as app_main
-from app.api.chat import get_anthropic_client
+from app.api.deps import get_anthropic_client
 from app.codes import LAYERS, CodeLists, parse_layer
 from app.config import Settings
 from app.main import app
@@ -58,15 +58,30 @@ def fixture_or_empty(name: str) -> dict:
 
 
 def select_properties(data: dict, names: str | None) -> dict:
-    """Emulate ``propertyName``: keep only these attributes and drop the geometry."""
+    """Emulate ``propertyName``: keep only these attributes. The geometry is dropped unless
+    its field (``geometry_name``: ``shape`` in the forest register) is one of them."""
     if not names:
         return data
     keep = names.split(",")
     features = [
-        {**f, "geometry": None, "properties": {k: f["properties"].get(k) for k in keep}}
+        {
+            **f,
+            "geometry": f.get("geometry") if f.get("geometry_name") in keep else None,
+            "properties": {k: f["properties"][k] for k in keep if k in f["properties"]},
+        }
         for f in data["features"]
     ]
     return {**data, "features": features}
+
+
+def saved_stand_lookup(match: re.Match, names: str | None) -> dict | None:
+    """The saved response of a single-stand lookup with geometry (the exact request
+    get_stand_composition sends), if there is one: ``eraldis_<id>_<quarter>-<nr>.json``."""
+    if not (match["nr"] and match["quarter"] and names and "shape" in names.split(",")):
+        return None
+    name = f"eraldis_{match['id'].replace(':', '-')}_{match['quarter']}-{match['nr']}.json"
+    path = FIXTURES / "metsaregister" / name
+    return json.loads(path.read_bytes()) if path.exists() else None
 
 
 def fixture_server(request: httpx.Request) -> httpx.Response:
@@ -84,6 +99,8 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
     elif layer.startswith("metsaregister:kl_") and cql is None:
         data = load_fixture(f"metsaregister/{layer.split(':')[1]}.json")
     elif layer == "metsaregister:eraldis" and cql and (m := STANDS_FILTER.match(cql)):
+        if saved := saved_stand_lookup(m, params.get("propertyName")):
+            return httpx.Response(200, json=saved)
         data = fixture_or_empty(f"metsaregister/eraldis_{m['id'].replace(':', '-')}.json")
         data["features"] = [
             f

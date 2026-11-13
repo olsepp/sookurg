@@ -2,7 +2,8 @@
 
 The stand is named as list_forest_stands shows it (``SJ286-14`` or ``14``); internal stand
 IDs never reach the model. Data: docs/data-notes.md §3. Values are passed through as the
-register has them, even when they disagree with the stand (e.g. ages).
+register has them, even when they disagree with the stand (e.g. ages). The stand's polygon
+goes to the map (``ToolOutput.map``) so it can be highlighted.
 """
 
 import asyncio
@@ -10,7 +11,16 @@ import math
 import re
 from collections import defaultdict
 
-from app.tools.base import Tool, ToolDeps, ToolOutput, round_ha, to_date, utc_timestamp
+from app.tools.base import (
+    MapUpdate,
+    Tool,
+    ToolDeps,
+    ToolOutput,
+    feature_collection,
+    round_ha,
+    to_date,
+    utc_timestamp,
+)
 from app.tools.forest_stands import SOURCE, service_unavailable, stand_name
 from app.tools.validation import invalid_cadastral_id, normalize_id, shown
 from app.wfs.client import WfsError
@@ -18,7 +28,18 @@ from app.wfs.client import WfsError
 NAME = "get_stand_composition"
 STAND_LAYER = "metsaregister:eraldis"
 ELEMENT_LAYER = "metsaregister:eraldis_element"
-STAND_FIELDS = ("id", "kvartali_nr", "eraldise_nr", "pindala", "keskm_vanus", "invent_kp")
+# ``shape`` is the forest register's geometry field (the cadastre's is ``geom``): naming it in
+# propertyName makes the stand come back with its polygon, for the map.
+GEOMETRY_FIELD = "shape"
+STAND_FIELDS = (
+    "id",
+    "kvartali_nr",
+    "eraldise_nr",
+    "pindala",
+    "keskm_vanus",
+    "invent_kp",
+    GEOMETRY_FIELD,
+)
 
 # Quarter names seen in the register: SJ286, T12, T208 (checked 2026-11-13 on 25k stands).
 STAND = re.compile(r"^(?:([A-Z]{1,4}\d{1,5})-)?(\d{1,5})$", re.ASCII)
@@ -168,7 +189,13 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     result["source"] = SOURCE
     # The older of the two requests: the data is at least as fresh as this.
     result["fetched_at"] = utc_timestamp(min(found.fetched_at, elements.fetched_at))
-    return ToolOutput(model_result=result)
+
+    name = result["stand"]
+    polygon = feature_collection([(found.features[0].get("geometry"), {"stand": name})])
+    return ToolOutput(
+        model_result=result,
+        map=MapUpdate("stand", cadastral_id, polygon, highlight=name) if polygon else None,
+    )
 
 
 def storeys(rows: list[dict], deps: ToolDeps) -> list[dict]:

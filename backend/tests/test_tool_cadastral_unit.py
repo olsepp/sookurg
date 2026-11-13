@@ -74,16 +74,28 @@ async def test_taxable_value_admin_ids_and_geometry_stay_out_of_model_result(set
     for leaked in ("maks_hind", "317439", "kinnistu", "5765750", "CU03725370", "hkood"):
         assert leaked not in serialized
     assert "coordinates" not in serialized
-    # The geometry is kept separately, for the map.
-    assert output.geometry == FOUND["features"][0]["geometry"]
-    assert output.geometry["type"] == "Polygon"
+    # The boundary is kept separately, for the map.
+    update = output.map
+    assert (update.layer, update.cadastral_id, update.highlight) == (
+        "parcel",
+        "21401:001:0123",
+        None,
+    )
+    assert update.geojson["type"] == "FeatureCollection"
+    (feature,) = update.geojson["features"]
+    assert feature == {
+        "type": "Feature",
+        "geometry": FOUND["features"][0]["geometry"],
+        "properties": {"cadastral_id": "21401:001:0123"},  # nothing else
+    }
+    assert feature["geometry"]["type"] == "Polygon"
 
 
 async def test_not_found(settings) -> None:
     output, _ = await run("00000:000:0000", serve(NOT_FOUND), settings)
 
     assert output.is_error is False
-    assert output.geometry is None
+    assert output.map is None
     assert output.model_result["found"] is False
     assert output.model_result["cadastral_id"] == "00000:000:0000"
     assert "No valid cadastral unit" in output.model_result["message"]
@@ -134,6 +146,7 @@ async def test_service_failure(settings) -> None:
 
     assert len(requests) == 2  # one retry
     assert output.is_error is True
+    assert output.map is None
     assert output.model_result == {
         "error": "service_unavailable",
         "message": "The cadastre service did not respond. Try again later.",

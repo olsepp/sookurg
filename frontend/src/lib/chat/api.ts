@@ -1,5 +1,12 @@
 import { SseParser } from './sse';
-import type { ChatEvent, ChatMessage, SseEvent } from './types';
+import type {
+	ChatEvent,
+	ChatMessage,
+	FeatureCollection,
+	MapEvent,
+	MapLayer,
+	SseEvent
+} from './types';
 
 /** An error whose message is safe to show to the user (Estonian). */
 export class ChatRequestError extends Error {}
@@ -8,7 +15,7 @@ export class ChatRequestError extends Error {}
  * Send the conversation to the backend and yield its events as they stream in.
  *
  * `EventSource` only supports GET, so this uses `fetch` and reads the body stream.
- * Unknown event types are skipped, so the backend can add new ones (e.g. map) safely.
+ * Unknown event types and malformed events are skipped, so the backend can add new ones safely.
  * Aborting `signal` stops the request; the caller handles the resulting AbortError.
  */
 export async function* streamChat(
@@ -59,11 +66,14 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 	} catch {
 		return null;
 	}
+	if (typeof data !== 'object' || data === null) return null;
 	switch (raw.event) {
 		case 'text':
 			return typeof data.delta === 'string' ? { type: 'text', delta: data.delta } : null;
 		case 'status':
 			return typeof data.message === 'string' ? { type: 'status', message: data.message } : null;
+		case 'map':
+			return toMapEvent(data);
 		case 'error':
 			return typeof data.message === 'string' ? { type: 'error', message: data.message } : null;
 		case 'done':
@@ -71,4 +81,29 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 		default:
 			return null;
 	}
+}
+
+const MAP_LAYERS: readonly string[] = ['parcel', 'stands', 'stand'] satisfies MapLayer[];
+
+/** A `map` event, or null if it is malformed or has a layer this client doesn't know. */
+function toMapEvent(data: Record<string, unknown>): MapEvent | null {
+	const { layer, cadastral_id, geojson, highlight } = data;
+	if (typeof layer !== 'string' || !MAP_LAYERS.includes(layer)) return null;
+	if (typeof cadastral_id !== 'string' || !cadastral_id) return null;
+	if (!isFeatureCollection(geojson)) return null;
+	// A stand to highlight needs its name.
+	if (layer === 'stand' && typeof highlight !== 'string') return null;
+	return {
+		type: 'map',
+		layer: layer as MapLayer,
+		cadastral_id,
+		geojson,
+		highlight: typeof highlight === 'string' ? highlight : null
+	};
+}
+
+export function isFeatureCollection(value: unknown): value is FeatureCollection {
+	if (typeof value !== 'object' || value === null) return false;
+	const { type, features } = value as Record<string, unknown>;
+	return type === 'FeatureCollection' && Array.isArray(features);
 }

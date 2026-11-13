@@ -21,10 +21,33 @@ curl -N -X POST http://localhost:8000/api/chat \
 ```
 
 The response is a Server-Sent Events stream: `text` events (`{"delta": "..."}`), `status` events
-while a tool runs (`{"message": "Otsin katastriüksust 21401:001:0123…"}`), an optional `error`
-event (`{"message": "..."}`), and always a final `done` event. Try a parcel lookup with
+while a tool runs (`{"message": "Otsin katastriüksust 21401:001:0123…"}`), `map` events after a
+tool run that found something to show (see below), an optional `error` event
+(`{"message": "..."}`), and always a final `done` event. Try a parcel lookup with
 `"content": "Räägi katastriüksusest 21401:001:0123"`, or forest stands with
 `"content": "Millised eraldised on katastriüksusel 21401:001:0123?"`.
+
+A `map` event carries geometry for the map panel; it goes to the browser only, never to the model:
+
+```json
+{"layer": "parcel", "cadastral_id": "21401:001:0123", "geojson": {"type": "FeatureCollection", "features": [...]}, "highlight": null}
+```
+
+`layer` is `parcel` (the boundary; features have `properties.cadastral_id`), `stands` (all stand
+polygons; `properties.stand` is the stand name) or `stand` (one stand to highlight, its name in
+`highlight`). Coordinates are EPSG:4326, `[lon, lat]`. The 255-stand sample parcel is about 350 KB
+as one event.
+
+The map's "Eraldised" checkbox gets the stand polygons without a model call:
+
+```sh
+curl http://localhost:8000/api/map/stands/21401:001:0123
+# 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if no stands>}
+# 422 invalid cadastral number, 503 the forest register did not respond
+```
+
+It runs the `list_forest_stands` tool with the same WFS client and cache as the chat, so the
+forest register is asked once whichever comes first.
 
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
@@ -38,14 +61,17 @@ app/
   config.py          # settings from .env (defaults here; .env overrides)
   codes.py           # forest register code lists (kl_*) + development classes; lazy reload
   logging.py         # JSON-lines logging
-  api/chat.py        # POST /api/chat: validation, dependencies, SSE encoding
+  api/
+    chat.py          # POST /api/chat: validation, SSE encoding
+    map.py           # GET /api/map/stands/{cadastral_id}: stand polygons for the map
+    deps.py          # shared dependencies (Anthropic client, ToolDeps); tests override them
   agent/             # UI-independent: yields events, knows nothing about HTTP
     chat.py          # run_turn(): the tool-use loop around streamed Claude calls
-    events.py        # TextEvent, StatusEvent, ErrorEvent, DoneEvent
+    events.py        # TextEvent, StatusEvent, MapEvent, ErrorEvent, DoneEvent
     messages.py      # ChatRequest / ChatMessage + history validation
     prompts/system.md
   tools/
-    base.py          # Tool, ToolOutput (model_result / is_error / geometry), ToolDeps
+    base.py          # Tool, ToolOutput (model_result / is_error / map), MapUpdate, ToolDeps
     registry.py      # TOOLS list -> definitions for Claude, lookup by name
     validation.py    # shared cadastral number check (only validated values go into CQL)
     cadastral_unit.py     # get_cadastral_unit
@@ -64,13 +90,16 @@ tests/               # no test calls the Anthropic API or the live services
 ## The agent loop
 
 Each user turn runs `run_turn()`: stream Claude's answer, append its full content (thinking, text
-and `tool_use` blocks) unchanged, run any requested tools concurrently, send all `tool_result`
-blocks back in one user message, repeat. At most `MAX_TOOL_CALLS_PER_TURN` (6) tool calls per turn;
+and `tool_use` blocks) unchanged, run any requested tools concurrently, yield a `map` event for
+each tool output that has a map update (in `tool_use` order), send all `tool_result` blocks back
+in one user message, repeat. At most `MAX_TOOL_CALLS_PER_TURN` (6) tool calls per turn;
 after that, tool calls get an error result, and if the model still insists the turn ends with an
 `error` event. Tool calls live only inside one turn: the browser sends text-only history.
 
 Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, `tool_calls`), one
-`tool_call` per tool run and one `wfs_request` per WFS lookup (with `cache_hit`).
+`tool_call` per tool run, one `wfs_request` per WFS lookup (with `cache_hit`), one `map` per map
+event (`layer`, `feature_count`, `bytes`; no coordinates) and one `map_stands` per request to the
+stands endpoint.
 
 ## How to add a tool
 
@@ -82,7 +111,8 @@ Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, 
    - `async run(input, deps) -> ToolOutput`. **Validate the input yourself first** (eager input
      streaming skips the API's validation), and only put validated values into CQL filters.
      Return compact JSON in `model_result` with `source` and `fetched_at`, or `error` + `message`
-     with `is_error=True`. Put any geometry in `geometry`, never in `model_result`.
+     with `is_error=True`. Put any geometry in `map` (a `MapUpdate`: layer, cadastral number,
+     FeatureCollection), never in `model_result`; it reaches the browser as a `map` event.
    - Use `deps.wfs` (shared client with cache and retry), `deps.settings` and `deps.codes`
      (code lists; call `deps.codes.ensure_loaded(...)` before using them).
 2. Add it to `TOOLS` in `app/tools/registry.py`.

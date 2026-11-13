@@ -4,6 +4,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
 from app.codes import CodeLists
 from app.config import Settings
@@ -11,17 +12,45 @@ from app.wfs.client import WfsClient
 
 
 @dataclass(frozen=True)
+class MapUpdate:
+    """What a tool run puts on the map. Goes to the browser as a ``map`` event, never to Claude.
+
+    ``geojson`` is a FeatureCollection in EPSG:4326 (``[lon, lat]``). ``parcel`` features have
+    ``properties.cadastral_id``; ``stands`` and ``stand`` features have ``properties.stand``
+    (the stand name). ``highlight`` is the stand name for ``layer="stand"``.
+    """
+
+    layer: Literal["parcel", "stands", "stand"]
+    cadastral_id: str
+    geojson: dict
+    highlight: str | None = None
+
+
+def feature_collection(features: list[tuple[dict | None, dict]]) -> dict | None:
+    """A FeatureCollection from ``(geometry, properties)`` pairs.
+
+    Features without geometry are dropped; None if nothing is left.
+    """
+    kept = [
+        {"type": "Feature", "geometry": geometry, "properties": properties}
+        for geometry, properties in features
+        if geometry
+    ]
+    return {"type": "FeatureCollection", "features": kept} if kept else None
+
+
+@dataclass(frozen=True)
 class ToolOutput:
     """The result of one tool run.
 
     ``model_result`` is the compact JSON sent to Claude: data with ``source`` and
-    ``fetched_at``, or ``error`` + ``message``. ``geometry`` (GeoJSON) is for the map
-    and is never sent to Claude.
+    ``fetched_at``, or ``error`` + ``message``. ``map`` is for the map panel and is never
+    sent to Claude; errors and not-found results have none.
     """
 
     model_result: dict
     is_error: bool = False
-    geometry: dict | None = None
+    map: MapUpdate | None = None
 
 
 @dataclass(frozen=True)

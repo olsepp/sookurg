@@ -7,7 +7,7 @@ import pytest
 from app.tools import stand_composition
 from app.tools.base import ToolDeps
 from app.tools.stand_composition import composition, parse_stand
-from tests.conftest import fixture_server, load_codes, make_wfs
+from tests.conftest import fixture_server, load_codes, load_fixture, make_wfs
 
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 STATE = "21401:001:0123"
@@ -26,7 +26,6 @@ async def test_sj286_14(settings) -> None:
     output, requests = await run({"cadastral_id": STATE, "stand": "SJ286-14"}, settings)
 
     assert output.is_error is False
-    assert output.geometry is None
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
     assert result == {
@@ -62,11 +61,42 @@ async def test_sj286_14(settings) -> None:
     assert lookup.url.params["CQL_FILTER"] == (
         "katastri_nr='21401:001:0123' AND eraldise_nr=14 AND kvartali_nr='SJ286'"
     )
-    assert "geom" not in lookup.url.params["propertyName"]  # no geometry needed
+    # "shape" is the forest register's geometry field: the stand comes back with its polygon.
+    assert lookup.url.params["propertyName"] == (
+        "id,kvartali_nr,eraldise_nr,pindala,keskm_vanus,invent_kp,shape"
+    )
     assert elements.url.params["typeNames"] == "metsaregister:eraldis_element"
     assert elements.url.params["CQL_FILTER"] == "eraldis_id=1688553"
-    # The internal stand id never reaches the model.
-    assert "1688553" not in json.dumps(output.model_result)
+    # Neither the internal stand id nor the polygon reaches the model.
+    serialized = json.dumps(output.model_result)
+    assert "1688553" not in serialized
+    assert "coordinates" not in serialized and "shape" not in serialized
+
+
+async def test_stand_polygon_goes_to_the_map(settings) -> None:
+    output, _ = await run({"cadastral_id": STATE, "stand": "sj286-14"}, settings)
+
+    update = output.map
+    assert (update.layer, update.cadastral_id, update.highlight) == ("stand", STATE, "SJ286-14")
+    assert update.geojson["type"] == "FeatureCollection"
+    (feature,) = update.geojson["features"]
+    # The saved response of this exact request (propertyName with "shape").
+    saved = load_fixture("metsaregister/eraldis_21401-001-0123_SJ286-14.json")["features"][0]
+    assert saved["geometry"]["type"] == "MultiPolygon"
+    assert feature == {
+        "type": "Feature",
+        "geometry": saved["geometry"],
+        "properties": {"stand": "SJ286-14"},  # nothing else
+    }
+
+
+async def test_stand_without_a_quarter_goes_to_the_map(settings) -> None:
+    output, _ = await run({"cadastral_id": PRIVATE, "stand": "4"}, settings)
+    update = output.map
+    assert (update.layer, update.cadastral_id, update.highlight) == ("stand", PRIVATE, "4")
+    (feature,) = update.geojson["features"]
+    assert feature["properties"] == {"stand": "4"}
+    assert feature["geometry"]["coordinates"]
 
 
 async def test_lower_case_and_spaces_are_accepted(settings) -> None:
@@ -120,6 +150,7 @@ async def test_not_found(settings) -> None:
 
     assert len(requests) == 1  # no composition request
     assert output.is_error is False
+    assert output.map is None
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
     assert result == {
@@ -135,8 +166,10 @@ async def test_number_without_quarter_is_ambiguous_on_state_land(settings) -> No
     output, requests = await run({"cadastral_id": STATE, "stand": "14"}, settings)
 
     assert len(requests) == 1
+    assert output.map is None
     result = output.model_result
     assert result["error"] == "ambiguous_stand"
+    assert "coordinates" not in json.dumps(result)
     assert sorted(c["stand"] for c in result["candidates"]) == [
         "SJ263-14",
         "SJ264-14",
@@ -201,6 +234,7 @@ async def test_service_failure(failing, settings) -> None:
 
     output, _ = await run({"cadastral_id": STATE, "stand": "SJ286-14"}, settings, handler)
     assert output.is_error is True
+    assert output.map is None
     assert output.model_result["error"] == "service_unavailable"
 
 

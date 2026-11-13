@@ -1,10 +1,18 @@
 """get_cadastral_unit: look up one cadastral unit in the Maa- ja Ruumiamet cadastre.
 
 Field names and units: docs/data-notes.md §1. The taxable value (maks_hind), admin IDs and
-the geometry never go into the model result.
+the geometry never go into the model result; the boundary goes to the map (``ToolOutput.map``).
 """
 
-from app.tools.base import Tool, ToolDeps, ToolOutput, to_date, utc_timestamp
+from app.tools.base import (
+    MapUpdate,
+    Tool,
+    ToolDeps,
+    ToolOutput,
+    feature_collection,
+    to_date,
+    utc_timestamp,
+)
 from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
@@ -90,9 +98,10 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
         )
 
     feature = result.features[0]
+    boundary = feature_collection([(feature.get("geometry"), {"cadastral_id": cadastral_id})])
     return ToolOutput(
         model_result=summarize(feature.get("properties") or {}, cadastral_id, fetched_at),
-        geometry=feature.get("geometry"),
+        map=MapUpdate("parcel", cadastral_id, boundary) if boundary else None,
     )
 
 

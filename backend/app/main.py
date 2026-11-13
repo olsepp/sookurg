@@ -9,6 +9,7 @@ from anthropic import AsyncAnthropic
 from fastapi import FastAPI
 
 from app.api.chat import router as chat_router
+from app.api.map import router as map_router
 from app.codes import CodeLists
 from app.config import get_settings
 from app.logging import setup_logging
@@ -55,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Forest chatbot API", lifespan=lifespan)
 app.include_router(chat_router)
+app.include_router(map_router)
 
 
 @app.get("/api/health")

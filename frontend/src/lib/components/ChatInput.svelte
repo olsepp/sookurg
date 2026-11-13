@@ -1,13 +1,16 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { MAX_INPUT_CHARS } from '#lib/chat/store.svelte.js';
 
 	interface Props {
 		streaming: boolean;
 		onsend: (text: string) => void;
 		onstop: () => void;
+		/** Extra buttons between the message box and the send button. */
+		actions?: Snippet;
 	}
 
-	let { streaming, onsend, onstop }: Props = $props();
+	let { streaming, onsend, onstop, actions }: Props = $props();
 
 	let text = $state('');
 
@@ -47,6 +50,7 @@
 			placeholder="Küsi metsanduse kohta…"
 			class="field-sizing-content max-h-48 min-h-11 flex-1 resize-none rounded-xl border-stone-300 px-3.5 py-2.5 focus:border-emerald-700 focus:ring-emerald-700"
 		></textarea>
+		{@render actions?.()}
 		{#if streaming}
 			<button
 				type="button"

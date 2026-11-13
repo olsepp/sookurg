@@ -1,0 +1,105 @@
+import httpx
+import pytest
+
+from app.api.deps import get_tool_deps
+from app.main import app
+from app.tools.base import ToolDeps
+from tests.conftest import fixture_server, load_codes, make_wfs
+
+STATE = "21401:001:0123"  # 255 stands
+NO_STANDS = "20301:001:0027"
+
+
+def stand_requests(requests: list[httpx.Request]) -> list[httpx.Request]:
+    return [r for r in requests if r.url.params["typeNames"] == "metsaregister:eraldis"]
+
+
+def test_stands_of_a_parcel(api, deps, wfs_requests, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/stands/{STATE}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"cadastral_id", "geojson"}  # the tool's result for the model is not here
+    assert body["cadastral_id"] == STATE
+    assert body["geojson"]["type"] == "FeatureCollection"
+    features = body["geojson"]["features"]
+    assert len(features) == 255
+    assert all(set(f["properties"]) == {"stand"} for f in features)
+    assert "SJ286-14" in {f["properties"]["stand"] for f in features}
+    assert all(f["geometry"]["type"] == "MultiPolygon" for f in features)
+
+    (request,) = wfs_requests
+    assert request.url.params["CQL_FILTER"] == "katastri_nr='21401:001:0123'"
+    (log,) = app_logs("map_stands")
+    assert (log["cadastral_id"], log["feature_count"], log["status"]) == (STATE, 255, 200)
+    assert isinstance(log["duration_ms"], int)
+    assert len(app_logs("wfs_request")) == 1
+
+
+def test_url_encoded_id_is_accepted(api, deps) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get("/api/map/stands/21401%3A001%3A0123")
+    assert response.status_code == 200
+    assert response.json()["cadastral_id"] == STATE
+
+
+def test_repeated_request_uses_the_cache(api, deps, wfs_requests) -> None:
+    """Same deps as the chat tools: the checkbox and a stands question share one WFS request."""
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    first = api.get(f"/api/map/stands/{STATE}")
+    second = api.get(f"/api/map/stands/{STATE}")
+    assert first.json() == second.json()
+    assert len(stand_requests(wfs_requests)) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "21401:1:123",
+        "abc",
+        "21401:001:0123' OR '1'='1",
+        "２１４０１:００１:０１２３",
+        "21401:001:01234",
+    ],
+)
+def test_invalid_id_is_422_without_a_request(api, deps, wfs_requests, app_logs, bad) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/stands/{bad}")
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Vigane katastritunnus."}
+    assert wfs_requests == []
+    (log,) = app_logs("map_stands")
+    assert log["status"] == 422
+    assert log["cadastral_id"] is None  # the raw value is not logged
+
+
+def test_parcel_without_stands_gives_an_empty_collection(api, deps, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/stands/{NO_STANDS}")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "cadastral_id": NO_STANDS,
+        "geojson": {"type": "FeatureCollection", "features": []},
+    }
+    (log,) = app_logs("map_stands")
+    assert (log["feature_count"], log["status"]) == (0, 200)
+
+
+def test_service_failure_is_503(api, settings, app_logs) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["typeNames"] == "metsaregister:eraldis":
+            return httpx.Response(503)
+        return fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    failing = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    app.dependency_overrides[get_tool_deps] = lambda: failing
+    response = api.get(f"/api/map/stands/{STATE}")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."}
+    (log,) = app_logs("map_stands")
+    assert (log["cadastral_id"], log["status"]) == (STATE, 503)

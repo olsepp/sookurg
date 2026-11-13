@@ -7,12 +7,12 @@ from anthropic import APIConnectionError, AuthenticationError, RateLimitError
 
 from app.agent import chat as agent
 from app.agent.chat import run_turn
-from app.agent.events import DoneEvent, ErrorEvent, StatusEvent, TextEvent
+from app.agent.events import DoneEvent, ErrorEvent, MapEvent, StatusEvent, TextEvent
 from app.agent.messages import ChatMessage
 from app.agent.prompts import load_prompt
-from app.tools.base import Tool, ToolOutput
+from app.tools.base import MapUpdate, Tool, ToolOutput
 from app.tools.registry import ToolRegistry, default_registry
-from tests.conftest import FakeResponse, text, tool_call
+from tests.conftest import FakeResponse, load_fixture, text, tool_call
 
 HISTORY = [ChatMessage(role="user", content="Mis on eraldis?")]
 REQUEST = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -91,6 +91,21 @@ async def test_api_errors_become_error_events(fake_client, settings, deps, error
 # --- Tool loop ------------------------------------------------------------------------------
 
 LOOKUP = ("tu_1", "get_cadastral_unit", {"cadastral_id": "21401:001:0123"})
+PARCEL_GEOMETRY = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")["features"][0]["geometry"]
+PARCEL_MAP = MapEvent(
+    layer="parcel",
+    cadastral_id="21401:001:0123",
+    geojson={
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": PARCEL_GEOMETRY,
+                "properties": {"cadastral_id": "21401:001:0123"},
+            }
+        ],
+    },
+)
 
 
 def tool_results(call: dict) -> list[dict]:
@@ -124,6 +139,7 @@ async def test_one_tool_call_then_answer(fake_client, settings, deps, wfs_reques
     assert events == [
         TextEvent(delta="Vaatan järele."),
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
+        PARCEL_MAP,  # after the tool run, before the next model call
         TextEvent(delta="\n\nKatastriüksuse pindala "),  # separated from the earlier text
         TextEvent(delta="on 634,88 ha."),
         DoneEvent(),
@@ -279,6 +295,7 @@ async def test_api_error_after_a_tool_call(fake_client, settings, deps) -> None:
 
     assert events == [
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
+        PARCEL_MAP,  # what already arrived stays on the map
         TextEvent(delta="Katastri"),
         ErrorEvent(message=agent.MSG_RATE_LIMIT),
         DoneEvent(),
@@ -321,12 +338,22 @@ async def test_parcel_question_calls_unit_and_stands_together(
     )
     events = await collect(fake_client, settings, deps)
 
+    stands_map = events[3]
     assert events == [
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         StatusEvent(message="Otsin metsaeraldisi katastriüksusel 21401:001:0123…"),
+        PARCEL_MAP,  # map events in tool_use order: unit, then stands
+        stands_map,
         TextEvent(delta="Katastriüksusel on 255 eraldist."),
         DoneEvent(),
     ]
+    assert isinstance(stands_map, MapEvent)
+    assert (stands_map.layer, stands_map.cadastral_id, stands_map.highlight) == (
+        "stands",
+        "21401:001:0123",
+        None,
+    )
+    assert len(stands_map.geojson["features"]) == 255
     layers = sorted(r.url.params["typeNames"] for r in wfs_requests)
     assert layers == ["kataster:ky_kehtiv", "metsaregister:eraldis"]
 
@@ -347,10 +374,123 @@ async def test_stand_composition_call(fake_client, settings, deps) -> None:
     events = await collect(fake_client, settings, deps)
 
     assert events[0] == StatusEvent(message="Otsin eraldise SJ286-14 koosseisu…")
+    stand_map = events[1]
+    assert isinstance(stand_map, MapEvent)
+    assert (stand_map.layer, stand_map.cadastral_id, stand_map.highlight) == (
+        "stand",
+        "21401:001:0123",
+        "SJ286-14",
+    )
+    (feature,) = stand_map.geojson["features"]
+    assert feature["properties"] == {"stand": "SJ286-14"}
+    assert feature["geometry"]["type"] == "MultiPolygon"
+
     (result,) = tool_results(fake_client.messages.calls[1])
     payload = json.loads(result["content"])
     assert payload["found"] is True
     assert payload["storeys"][0]["composition"] == "10MA"
+    assert "coordinates" not in result["content"]
+
+
+# --- Map events (spec 04) -------------------------------------------------------------------
+
+EMPTY_COLLECTION = {"type": "FeatureCollection", "features": []}
+
+
+async def test_no_geometry_reaches_the_model(fake_client, settings, deps) -> None:
+    fake_client.script(tool_call(LOOKUP, STANDS), tool_call(COMPOSITION), text("Vastus."))
+    events = await collect(fake_client, settings, deps)
+
+    assert [e.layer for e in events if isinstance(e, MapEvent)] == ["parcel", "stands", "stand"]
+    # Everything the model was sent in this turn.
+    sent = "\n".join(str(call["messages"]) for call in fake_client.messages.calls)
+    assert "tool_result" in sent
+    for leaked in ("coordinates", "FeatureCollection", "MultiPolygon", "geojson", "24.51239342"):
+        assert leaked not in sent
+
+
+async def test_map_events_follow_tool_use_order_not_finish_order(
+    fake_client, settings, deps
+) -> None:
+    second_finished = asyncio.Event()
+
+    async def slow(tool_input, deps) -> ToolOutput:
+        await asyncio.wait_for(second_finished.wait(), timeout=1)
+        return ToolOutput(
+            model_result={"tool": "slow"},
+            map=MapUpdate("parcel", "21401:001:0123", EMPTY_COLLECTION),
+        )
+
+    async def fast(tool_input, deps) -> ToolOutput:
+        second_finished.set()
+        return ToolOutput(
+            model_result={"tool": "fast"},
+            map=MapUpdate("stands", "21401:001:0123", EMPTY_COLLECTION),
+        )
+
+    registry = ToolRegistry([fake_tool("slow", slow), fake_tool("fast", fast)])
+    fake_client.script(tool_call(("tu_a", "slow", {}), ("tu_b", "fast", {})), text("Valmis."))
+    events = await collect(fake_client, settings, deps, registry)
+
+    assert [e.type for e in events] == ["status", "status", "map", "map", "text", "done"]
+    assert [e.layer for e in events[2:4]] == ["parcel", "stands"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        ("tu_1", "get_cadastral_unit", {"cadastral_id": "21401:1:123"}),
+        ("tu_1", "get_cadastral_unit", {"cadastral_id": "00000:000:0000"}),
+        ("tu_1", "list_forest_stands", {"cadastral_id": "20301:001:0027"}),
+        ("tu_1", "get_stand_composition", {"cadastral_id": "21401:001:0123", "stand": "14"}),
+        ("tu_1", "no_such_tool", {}),
+    ],
+    ids=["tool-error", "not-found", "no-stands", "ambiguous", "unknown-tool"],
+)
+async def test_no_map_event_without_map_data(fake_client, settings, deps, call) -> None:
+    fake_client.script(tool_call(call), text("Vastus."))
+    events = await collect(fake_client, settings, deps)
+    assert "map" not in [e.type for e in events]
+    assert events[-2:] == [TextEvent(delta="Vastus."), DoneEvent()]
+
+
+async def test_no_map_event_from_a_failed_or_crashed_tool(fake_client, settings, deps) -> None:
+    async def failed(tool_input, deps) -> ToolOutput:
+        return ToolOutput(
+            model_result={"error": "x", "message": "y"},
+            is_error=True,
+            map=MapUpdate("parcel", "21401:001:0123", EMPTY_COLLECTION),
+        )
+
+    async def crashed(tool_input, deps) -> ToolOutput:
+        raise RuntimeError("boom")
+
+    registry = ToolRegistry([fake_tool("failed", failed), fake_tool("crashed", crashed)])
+    fake_client.script(
+        tool_call(("tu_a", "failed", {}), ("tu_b", "crashed", {})), text("Ei õnnestunud.")
+    )
+    events = await collect(fake_client, settings, deps, registry)
+    assert "map" not in [e.type for e in events]
+
+
+async def test_logs_one_map_line_per_event_without_coordinates(
+    fake_client, settings, deps, app_logs
+) -> None:
+    fake_client.script(tool_call(LOOKUP, STANDS), text("Vastus."))
+    await collect(fake_client, settings, deps)
+
+    parcel, stands = app_logs("map")
+    assert set(parcel) == {"layer", "cadastral_id", "feature_count", "bytes"}
+    assert (parcel["layer"], stands["layer"]) == ("parcel", "stands")
+    assert parcel["cadastral_id"] == stands["cadastral_id"] == "21401:001:0123"
+    assert (parcel["feature_count"], stands["feature_count"]) == (1, 255)
+    assert 1000 < parcel["bytes"] < stands["bytes"]
+
+
+def test_system_prompt_mentions_the_map_panel() -> None:
+    prompt = load_prompt("system")
+    assert "Näita kaardil" in prompt and "Eraldised" in prompt
+    assert "register.metsad.ee" in prompt
 
 
 def test_system_prompt_covers_the_forest_tools() -> None:

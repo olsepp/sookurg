@@ -5,14 +5,17 @@ questions about a specific land parcel and its forest stands from live public re
 see [forest-chatbot-spec.md](forest-chatbot-spec.md). Implementation goes in small steps, each
 described in [specs/](specs/).
 
-Current state ([spec 02](specs/02-cadastral-unit-tool.md)): a streaming chat that answers general
-forestry questions, and looks up a cadastral unit by its number in the live cadastre
-(Maa- ja Ruumiamet) through a tool. Forest stands and the map come in later specs.
+Current state ([spec 04](specs/04-map.md)): a streaming chat that answers general forestry
+questions and, through tools, looks up a cadastral unit by its number in the live cadastre
+(Maa- ja Ruumiamet) and its forest stands and their species composition in the forest register
+(Keskkonnaagentuur). After a lookup, the "Näita kaardil" button opens a map panel next to the chat
+with the parcel boundary, its stands (the "Eraldised" checkbox) and the stand being discussed
+highlighted, on Maa- ja Ruumiamet basemaps. Geometry goes to the browser only, never to the model.
 
 | Folder | What |
 | --- | --- |
-| [backend/](backend/) | FastAPI + Anthropic SDK. `POST /api/chat` streams the answer as Server-Sent Events. |
-| [frontend/](frontend/) | SvelteKit chat UI. The dev server proxies `/api` to the backend. |
+| [backend/](backend/) | FastAPI + Anthropic SDK. `POST /api/chat` streams the answer as Server-Sent Events; `GET /api/map/stands/{cadastral_id}` serves stand polygons to the map. |
+| [frontend/](frontend/) | SvelteKit chat UI with an OpenLayers map panel. The dev server proxies `/api` to the backend; the browser loads only the basemap tiles from outside. |
 
 ## Run locally
 

@@ -15,11 +15,11 @@ import anthropic
 from anthropic import AsyncAnthropic
 from anthropic.types import Message, ToolUseBlock
 
-from app.agent.events import DoneEvent, ErrorEvent, Event, StatusEvent, TextEvent
+from app.agent.events import DoneEvent, ErrorEvent, Event, MapEvent, StatusEvent, TextEvent
 from app.agent.messages import ChatMessage
 from app.agent.prompts import load_prompt
 from app.config import Settings
-from app.tools.base import Tool, ToolDeps
+from app.tools.base import MapUpdate, Tool, ToolDeps, ToolOutput
 from app.tools.registry import ToolRegistry, default_registry
 
 log = logging.getLogger("app.agent")
@@ -131,9 +131,14 @@ async def run_turn(
             pending.append((len(results) - 1, block, tool))
 
         # Several calls from one response run concurrently.
-        outputs = await asyncio.gather(*(_run_tool(b, t, deps) for _, b, t in pending))
-        for (index, _, _), result in zip(pending, outputs, strict=True):
+        outcomes = await asyncio.gather(*(_run_tool(b, t, deps) for _, b, t in pending))
+        for (index, _, _), (result, _) in zip(pending, outcomes, strict=True):
             results[index] = result
+
+        # Map updates go to the UI only, in tool_use order, before the next model call.
+        for _, output in outcomes:
+            if output is not None and output.map is not None and not output.is_error:
+                yield _map_event(output.map)
 
         # All tool_result blocks of one response go back in one user message.
         working.append({"role": "user", "content": results})
@@ -207,14 +212,18 @@ async def _call_model(
         log.log(level, "llm_call", extra={"fields": record})
 
 
-async def _run_tool(block: ToolUseBlock, tool: Tool | None, deps: ToolDeps) -> dict:
-    """Run one tool call and return its tool_result block. Never raises (except cancel).
+async def _run_tool(
+    block: ToolUseBlock, tool: Tool | None, deps: ToolDeps
+) -> tuple[dict, ToolOutput | None]:
+    """Run one tool call. Returns its tool_result block and the tool's output (None for an
+    unknown tool, bad input or a crash). Never raises (except cancel).
 
-    Writes one ``tool_call`` log line. The tool's geometry stays here: it is never sent
-    to the model (the map gets it in spec 04).
+    Writes one ``tool_call`` log line. Only ``model_result`` goes into the tool_result block:
+    the output's map update is for the UI and never reaches the model.
     """
     started = time.perf_counter()
     record: dict = {"name": block.name, "input": block.input}
+    output: ToolOutput | None = None
     try:
         if tool is None:
             record["error"] = "unknown tool"
@@ -230,11 +239,30 @@ async def _run_tool(block: ToolUseBlock, tool: Tool | None, deps: ToolDeps) -> d
     except Exception as exc:  # noqa: BLE001 - a broken tool must not crash the turn
         record["error"] = _describe(exc)
         log.exception("tool failed", extra={"fields": {"name": block.name}})
+        output = None
         result, is_error = TOOL_FAILED_RESULT, True
     record["is_error"] = is_error
     record["duration_ms"] = round((time.perf_counter() - started) * 1000)
     log.log(logging.WARNING if is_error else logging.INFO, "tool_call", extra={"fields": record})
-    return _tool_result(block.id, result, is_error=is_error)
+    return _tool_result(block.id, result, is_error=is_error), output
+
+
+def _map_event(update: MapUpdate) -> MapEvent:
+    """The map event for a tool's map update. Writes one ``map`` log line (no coordinates)."""
+    event = MapEvent(
+        layer=update.layer,
+        cadastral_id=update.cadastral_id,
+        geojson=update.geojson,
+        highlight=update.highlight,
+    )
+    record = {
+        "layer": update.layer,
+        "cadastral_id": update.cadastral_id,
+        "feature_count": len(update.geojson.get("features") or []),
+        "bytes": len(json.dumps(update.geojson, ensure_ascii=False).encode()),
+    }
+    log.info("map", extra={"fields": record})
+    return event
 
 
 def _tool_result(tool_use_id: str, result: dict, *, is_error: bool) -> dict:

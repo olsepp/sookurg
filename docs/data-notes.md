@@ -46,9 +46,10 @@ Fixtures: `kataster/ky_kehtiv_21401-001-0123.json` (found), `kataster/ky_kehtiv_
 **Not found:** a valid-format number that doesn't exist returns `200` with `"features": []` and
 `numberMatched: 0`, not an error.
 
-**Ownership vs. stand visibility:** `omvorm` helps explain an empty stand list. If a parcel has
-forest land (`mets` > 0) but no stands, the most likely reason is that the owner's inventory isn't
-public; for state land it means no data. Confirm this with a real private parcel (open question 1).
+**Ownership vs. stand visibility:** a parcel with forest land (`mets` > 0) can still have no stands
+in the forest register (§2, "Private stands"). Cadastre `omvorm` values seen: Eraomand, Riigiomand,
+Munitsipaalomand, Kinnistamata eraomand, Segaomand, Avalik-õiguslik omand (also spelled
+Avalik-oiguslik omand), Omandi ulatus selgitamisel, and empty.
 
 ## 2. Forest stands: `metsaregister:eraldis` (Keskkonnaagentuur)
 
@@ -74,17 +75,37 @@ Sample: 21401:001:0123 (state forest) → 255 stands in 27 quarters, 354 KB with
 | `kasvukoht_kood` | site type | `SM` | code (kl_kasvukoht) |
 | `omandivorm_kood` | ownership form | `R` | code (kl_omandivorm) |
 | `boniteedi_kood` | site class | `4` | |
-| `arengukl_kood` | development class | `K` | code |
-| `keskm_vanus` | mean age | `98` | see open question 2 |
+| `arengukl_kood` | development class | `K` | code, no classifier layer (§4) |
+| `keskm_vanus` | mean age | `98` | can differ from the composition rows' `vanus` (§3) |
 | `korgus` | height, m | `17.5` | |
 | `taius_1`, `rpindala_1` | stocking %, basal area (1st storey) | `48`, `15.5` | `_2` = 2nd storey |
-| `tagavara_1_ha`, `_2_ha`, `_y_ha`, `_s_ha`, `_l_ha` | growing stock m³/ha (storeys, total, dead…) | `125` | not public for private forests (spec 5) |
+| `tagavara_1_ha`, `_2_ha`, `_y_ha`, `_s_ha`, `_l_ha` | growing stock m³/ha | `125` | `_1`/`_2` = storeys. `_y` is **not** a total (SJ286-14: `_1` 125, `_y` 0); probably single trees (storey code Y). `_s`, `_l` unconfirmed. Mostly empty for private persons' stands (below) |
 | `keskm_raievanus`, `juurdekasv`, `kuivendatud`, `tuleohu_kood`, `liitus_a`, `puude_arv*` | felling age, increment, drained, fire risk, closure, tree counts | | |
 | `sys_id`, `versioon`, `registreerimise_kp`, `vkood`, `mkood` | system fields | | not needed |
 
 **Stand numbers repeat across quarters.** On the sample parcel, stand number 14 appears 6 times;
-quarter + number is unique (0 duplicates of 255). Private parcels usually sit in one quarter, so
-the number alone is usually enough, but tools must handle the ambiguous case.
+quarter + number is unique (0 duplicates of 255). Private stands have no quarter (below), so the
+number is all there is, and it can repeat too.
+
+**Private stands** (checked 2026-11-13 on samples of 200–300 stands and 120 private parcels):
+- They are present. Stands by ownership code: R 653k, F (private person) 576k, J (company) 522k,
+  A 7.9k, Y 6.5k, M 4.8k, others < 300; 1.77M in total.
+- **F stands lack most measurements**, for old and new inventories alike: `taius_*`, `rpindala_*`,
+  `tagavara_1_ha`, `juurdekasv`, `keskm_raievanus` are filled in ~2 % of rows. Filled: area,
+  inventory date, site type, main species, site class, development class, height (~98 %), mean
+  age (~90 %). J stands are nearly as complete as state stands.
+- **`kvartali_nr` is null or `-`** for private stands, so a stand is named by its number alone.
+- **Stand numbers can repeat** within a private parcel: 2 of 120 parcels, both an old and a newer
+  row with the same number (e.g. 30101:001:0044: stand 13 inventoried 2002-06-20 with quarter `-`,
+  and 2021-02-26 with quarter null).
+- **No stands at all** for 13 of 120 private parcels with ≥ 3 ha forest land (e.g. 20301:001:0027).
+  Also common for municipal, mixed and "Omandi ulatus selgitamisel" parcels. The register just has
+  no stand data for them; there is no flag that says why.
+- Sample private parcels with stands: 10501:001:0003 (7 F stands).
+
+**Quarter names** (checked 2026-11-13 on 25,000 stands sampled across the register): `SJ286`
+style (two letters + 3 digits) by far most common, also `T12`, `T208`, `T3`; otherwise null or
+`-`. The stand name pattern `^[A-Z]{1,4}\d{1,5}$` for the quarter covers all of them.
 
 ## 3. Stand composition: `metsaregister:eraldis_element`
 
@@ -100,19 +121,52 @@ Fields: `eraldis_id` (= `eraldis.id`), `rinne_kood` (storey), `puuliik_kood` (sp
 
 Sample SJ286-14: one row, storey 1, `MA` 100 %, age 87, 16 m, 24 cm, 125 m³/ha, enamus = true.
 
+**Ages can disagree with the stand.** SJ286-14 has `keskm_vanus` = 98 on the stand but `vanus` = 87
+here (inventory 2012); 87 + 14 years would be 101, so neither is simply "projected to today". This
+is the register's data, not ours to fix: show the values as they are, with the inventory date, and
+point out the difference when both are shown.
+
+**Private persons' stands:** composition rows are present with species, share, age and height
+(~90–100 %), but `diameeter`, `rinnaspindala`, `tagavara` and `arv` are filled in only ~5 %.
+`osakaal` is a percentage: a storey's shares add up to 100, and values 1–9 occur.
+
+**The same species can appear twice in one storey**, as separate generations with their own age
+(e.g. 30101:001:0044 stand 24: storey 1 has MA 75 % age 65 and MA 5 % age 90). The tool keeps them
+as separate rows and adds them up for the composition formula, so each code appears once.
+
+Storey `A` (põõsa, shrubs) holds shrub species such as `KD` kadakas, `PK` paakspuu, `SP` sarapuu,
+usually at 100 % with no age.
+
 ## 4. Code lists
 
-The forest register uses codes everywhere (`MA`, `SM`, `R`, …). The main spec names the classifier
-layers `kl_puuliik`, `kl_rinne`, `kl_kasvukoht`, `kl_omandivorm` in the same service. Load them once
-at startup (spec 03). Cadastre purpose codes (`siht*`) are upper-case Estonian names with
-underscores; check whether any contain letters like Ä, or whether a lookup table is needed (spec 02).
+The forest register uses codes everywhere. The service has four classifier layers, each a small
+table of `kood` → `kirjeldus` without geometry (checked 2026-11-13):
+
+| Layer | Rows | Used by | Examples |
+| --- | --- | --- | --- |
+| `metsaregister:kl_puuliik` | 30 | `peapuuliik_kood`, `puuliik_kood` | MA mänd, KU kuusk, KS kask, HB haab, LM sanglepp, LV hall lepp |
+| `metsaregister:kl_kasvukoht` | 28 | `kasvukoht_kood` | SM sambliku, PH pohla, MS mustika, JK jänesekapsa, MO mustika-kõdusoo |
+| `metsaregister:kl_omandivorm` | 12 | `omandivorm_kood` | R Riigiomand, F Eraomand, füüsiline isik, J Eraomand, juriidiline isik, M Munitsipaalomand |
+| `metsaregister:kl_rinne` | 6 | `rinne_kood` | 1 esimene, 2 teine, J järelkasvu, Y üksikpuude, A põõsa, `-` |
+
+Names are lower case except ownership forms. There is **no layer for `arengukl_kood`**
+(development class). Codes in use: `A`, `S`, `N`, `L`, `K`, `V`, `Y`, `-`. Per the forest
+management guide (Metsa korraldamise juhend): A lage ala, S selguseta ala (confirmed 2026-11-13:
+the guide's annex defines it as a regenerating area with at least 500 viable saplings per ha),
+N noorendik, L latimets, **K keskealine mets**, V valmiv mets, **Y küps mets**.
+
+**Codes outside the lists occur.** 10501:001:0003 has stands with `kasvukoht_kood` = `KS`, which
+is not in `kl_kasvukoht` (it is the species code for kask). The tools pass unknown codes through
+as they are.
+
+Cadastre purpose codes (`siht*`) are ASCII upper case with the diacritics dropped (`ARIMAA`,
+`ULDKASUTATAV_MAA`); spec 02 maps them with a generic rule plus 6 overrides.
 
 ## Open questions
 
-1. **How do private, non-public stands look?** Absent from `eraldis`, or present with empty
-   fields? Needs a private forest parcel to test. Blocks the "not public" logic (spec 03).
-2. **Which age is current?** SJ286-14 has `keskm_vanus` = 98 on the stand but `vanus` = 87 in its
-   composition row (inventory 2012). Probably one is the age at inventory and the other is
-   projected forward, but it's unconfirmed. Must be settled before the bot states an age (spec 03).
-3. **Classifier layers:** confirm the names and fields of the `kl_*` layers (spec 03).
-4. **A parcel with no forest:** fetch one as a fixture (`mets` null or 0, no stands).
+Answered 2026-11-13: private stands (§2), classifier layers (§4). Ages that disagree are treated as
+a register data issue to point out, not something to resolve (§3).
+
+1. **A parcel with no forest:** fetch one as a fixture (`mets` null or 0, no stands).
+2. ~~Quarter name format~~: answered 2026-11-13 (§2).
+3. **`KS` as a site type code** (§4): a register data issue or an old code? Not in `kl_kasvukoht`.

@@ -121,3 +121,16 @@ def test_cache_drops_oldest_when_full() -> None:
     cache.set("c", 3)
     assert cache.get("a") is None
     assert (cache.get("b"), cache.get("c")) == (2, 3)
+
+
+async def test_without_filter_and_with_property_names() -> None:
+    client, requests = make_wfs(lambda r: httpx.Response(200, json=FOUND))
+    await client.get_features(URL, "metsaregister:kl_rinne")
+    await client.get_features(URL, LAYER, FILTER, property_names=["id", "pindala"])
+
+    no_filter, with_names = requests
+    assert "CQL_FILTER" not in no_filter.url.params
+    assert "propertyName" not in no_filter.url.params
+    assert no_filter.url.params["srsName"] == "EPSG:4326"
+    assert with_names.url.params["CQL_FILTER"] == FILTER
+    assert with_names.url.params["propertyName"] == "id,pindala"

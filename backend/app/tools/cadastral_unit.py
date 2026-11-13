@@ -4,17 +4,13 @@ Field names and units: docs/data-notes.md §1. The taxable value (maks_hind), ad
 the geometry never go into the model result.
 """
 
-import re
-
-from app.tools.base import Tool, ToolDeps, ToolOutput, utc_timestamp
+from app.tools.base import Tool, ToolDeps, ToolOutput, to_date, utc_timestamp
+from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
 NAME = "get_cadastral_unit"
 LAYER = "kataster:ky_kehtiv"
 SOURCE = "Maa- ja Ruumiamet, katastriregister"
-
-# ASCII digits only: \d alone would also accept other Unicode digits.
-CADASTRAL_ID = re.compile(r"^\d{5}:\d{3}:\d{4}$", re.ASCII)
 
 DESCRIPTION = (
     "Looks up an Estonian cadastral unit (katastriüksus) by its cadastral number in the "
@@ -56,14 +52,6 @@ PURPOSE_NAMES = {
 }
 
 
-def normalize_id(value: object) -> str | None:
-    """The validated cadastral number, or None. Only surrounding spaces are forgiven."""
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value if CADASTRAL_ID.fullmatch(value) else None
-
-
 def status_message(tool_input: dict) -> str:
     cadastral_id = normalize_id(tool_input.get("cadastral_id"))
     return f"Otsin katastriüksust {cadastral_id}…" if cadastral_id else "Otsin katastriüksust…"
@@ -73,17 +61,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     raw = tool_input.get("cadastral_id")
     cadastral_id = normalize_id(raw)
     if cadastral_id is None:
-        shown = raw if isinstance(raw, str) else repr(raw)
-        return ToolOutput(
-            is_error=True,
-            model_result={
-                "error": "invalid_cadastral_id",
-                "message": (
-                    "Cadastral number must have the format NNNNN:NNN:NNNN, e.g. "
-                    f"21401:001:0123. Got: '{shown[:60]}'."
-                ),
-            },
-        )
+        return invalid_cadastral_id(raw)
 
     # Safe to quote: the value matched the strict pattern above (digits and colons only).
     cql_filter = f"tunnus='{cadastral_id}'"
@@ -144,14 +122,6 @@ def m2_to_ha(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     return round(value / 10_000, 2)
-
-
-def to_date(value: object) -> str | None:
-    """``2019-04-16Z`` or ``2024-04-15T11:34:45.031Z`` -> ``2019-04-16``."""
-    if not isinstance(value, str):
-        return None
-    match = re.match(r"\d{4}-\d{2}-\d{2}", value, re.ASCII)
-    return match.group(0) if match else None
 
 
 def purposes(props: dict) -> list[dict]:

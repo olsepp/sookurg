@@ -41,8 +41,19 @@ class WfsClient:
         self._http = http
         self._cache = cache
 
-    async def get_features(self, url: str, type_name: str, cql_filter: str) -> WfsResult:
-        """GetFeature as GeoJSON in EPSG:4326 (``[lon, lat]``). Raises WfsError."""
+    async def get_features(
+        self,
+        url: str,
+        type_name: str,
+        cql_filter: str | None = None,
+        property_names: list[str] | tuple[str, ...] | None = None,
+    ) -> WfsResult:
+        """GetFeature as GeoJSON in EPSG:4326 (``[lon, lat]``). Raises WfsError.
+
+        Without a filter, the whole layer is fetched (used for the small code lists).
+        ``property_names`` limits the attributes returned; leaving out the geometry
+        field makes the features come back without geometry.
+        """
         params = {
             "service": "WFS",
             "version": "2.0.0",
@@ -50,8 +61,11 @@ class WfsClient:
             "typeNames": type_name,
             "outputFormat": "application/json",
             "srsName": "EPSG:4326",
-            "CQL_FILTER": cql_filter,
         }
+        if cql_filter is not None:
+            params["CQL_FILTER"] = cql_filter
+        if property_names:
+            params["propertyName"] = ",".join(property_names)
         request = self._http.build_request("GET", url, params=params)
         key = str(request.url)
 

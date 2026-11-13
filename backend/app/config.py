@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # Agent loop
     max_tool_calls_per_turn: int = 6
 
+    # Forest tools: at most this many stands in a list_forest_stands result (largest first)
+    max_stands_in_result: int = 60
+
     # Logging
     log_level: str = "INFO"
     log_message_content: bool = False

@@ -25,8 +25,9 @@ def get_anthropic_client(request: Request) -> AsyncAnthropic | None:
 def get_tool_deps(
     request: Request, settings: Annotated[Settings, Depends(get_settings)]
 ) -> ToolDeps:
-    """Shared resources for tools: the WFS client created at startup, and the settings."""
-    return ToolDeps(wfs=request.app.state.wfs, settings=settings)
+    """Shared resources for tools: the WFS client and code lists created at startup, and the
+    settings."""
+    return ToolDeps(wfs=request.app.state.wfs, settings=settings, codes=request.app.state.codes)
 
 
 def to_sse(event: Event) -> str:

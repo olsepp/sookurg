@@ -3,6 +3,7 @@
 import copy
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +14,9 @@ import pytest
 from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from fastapi.testclient import TestClient
 
+from app import main as app_main
 from app.api.chat import get_anthropic_client
+from app.codes import LAYERS, CodeLists, parse_layer
 from app.config import Settings
 from app.main import app
 from app.tools.base import ToolDeps
@@ -25,6 +28,74 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def load_fixture(name: str) -> dict:
     return json.loads((FIXTURES / name).read_bytes())
+
+
+def load_codes() -> CodeLists:
+    """Code lists from the saved classifier layers."""
+    return CodeLists(
+        {
+            name: parse_layer(load_fixture(f"metsaregister/{layer.split(':')[1]}.json"))
+            for name, layer in LAYERS.items()
+        }
+    )
+
+
+# --- A fake WFS server over the saved fixtures ---------------------------------------------
+
+CADASTRE_FILTER = re.compile(r"^tunnus='(?P<id>[\d:]+)'$")
+STANDS_FILTER = re.compile(
+    r"^katastri_nr='(?P<id>[\d:]+)'"
+    r"(?: AND eraldise_nr=(?P<nr>\d+))?"
+    r"(?: AND kvartali_nr='(?P<quarter>\w+)')?$"
+)
+ELEMENTS_FILTER = re.compile(r"^eraldis_id=(?P<id>\d+)$")
+EMPTY = {"type": "FeatureCollection", "features": [], "numberMatched": 0}
+
+
+def fixture_or_empty(name: str) -> dict:
+    path = FIXTURES / name
+    return json.loads(path.read_bytes()) if path.exists() else copy.deepcopy(EMPTY)
+
+
+def select_properties(data: dict, names: str | None) -> dict:
+    """Emulate ``propertyName``: keep only these attributes and drop the geometry."""
+    if not names:
+        return data
+    keep = names.split(",")
+    features = [
+        {**f, "geometry": None, "properties": {k: f["properties"].get(k) for k in keep}}
+        for f in data["features"]
+    ]
+    return {**data, "features": features}
+
+
+def fixture_server(request: httpx.Request) -> httpx.Response:
+    """Answers cadastre and forest register requests from tests/fixtures/, like GeoServer:
+    unknown parcels and stands give an empty FeatureCollection. Only the filters our tools
+    send are understood; anything else is a 400."""
+    params = request.url.params
+    layer = params.get("typeNames", "")
+    cql = params.get("CQL_FILTER")
+
+    if layer == "kataster:ky_kehtiv" and cql and (m := CADASTRE_FILTER.match(cql)):
+        data = fixture_or_empty(f"kataster/ky_kehtiv_{m['id'].replace(':', '-')}.json")
+        if not data["features"]:
+            data = load_fixture("kataster/ky_kehtiv_not_found.json")
+    elif layer.startswith("metsaregister:kl_") and cql is None:
+        data = load_fixture(f"metsaregister/{layer.split(':')[1]}.json")
+    elif layer == "metsaregister:eraldis" and cql and (m := STANDS_FILTER.match(cql)):
+        data = fixture_or_empty(f"metsaregister/eraldis_{m['id'].replace(':', '-')}.json")
+        data["features"] = [
+            f
+            for f in data["features"]
+            if (m["nr"] is None or f["properties"]["eraldise_nr"] == int(m["nr"]))
+            and (m["quarter"] is None or f["properties"]["kvartali_nr"] == m["quarter"])
+        ]
+    elif layer == "metsaregister:eraldis_element" and cql and (m := ELEMENTS_FILTER.match(cql)):
+        data = fixture_or_empty(f"metsaregister/eraldis_element_{m['id']}.json")
+    else:
+        return httpx.Response(400, text=f"unexpected request: {request.url}")
+    return httpx.Response(200, json=select_properties(data, params.get("propertyName")))
 
 
 def make_wfs(
@@ -139,11 +210,24 @@ def fake_client() -> FakeClient:
 
 
 @pytest.fixture
-def api(fake_client: FakeClient) -> Iterator[TestClient]:
-    with TestClient(app) as client:
+def api(fake_client: FakeClient, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    with offline_app(monkeypatch, fixture_server) as client:
         app.dependency_overrides[get_anthropic_client] = lambda: fake_client
         yield client
     app.dependency_overrides.clear()
+
+
+def offline_app(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+) -> TestClient:
+    """A TestClient whose app talks to ``handler`` instead of the real WFS services
+    (startup loads the code lists through it)."""
+
+    def make_http_client(timeout: float) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
+
+    monkeypatch.setattr(app_main, "make_http_client", make_http_client)
+    return TestClient(app)
 
 
 @pytest.fixture
@@ -176,15 +260,8 @@ def wfs_requests() -> list[httpx.Request]:
 
 @pytest.fixture
 def wfs_handler() -> Callable[[httpx.Request], httpx.Response]:
-    """Serves the saved cadastre fixtures by cadastral number. Override per test."""
-    found = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")
-    not_found = load_fixture("kataster/ky_kehtiv_not_found.json")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        hit = request.url.params.get("CQL_FILTER") == "tunnus='21401:001:0123'"
-        return httpx.Response(200, json=found if hit else not_found)
-
-    return handler
+    """Serves the saved fixtures (cadastre and forest register). Override per test."""
+    return fixture_server
 
 
 @pytest.fixture
@@ -194,4 +271,4 @@ def deps(settings, wfs_handler, wfs_requests) -> ToolDeps:
         return wfs_handler(request)
 
     wfs, _ = make_wfs(handler)
-    return ToolDeps(wfs=wfs, settings=settings)
+    return ToolDeps(wfs=wfs, settings=settings, codes=load_codes())

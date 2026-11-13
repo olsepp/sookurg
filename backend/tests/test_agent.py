@@ -300,3 +300,61 @@ async def test_logs_llm_and_tool_calls(fake_client, settings, deps, app_logs) ->
     assert isinstance(tool_log["duration_ms"], int)
     (wfs_log,) = app_logs("wfs_request")
     assert wfs_log["feature_count"] == 1
+
+
+# --- Forest stands (spec 03) ----------------------------------------------------------------
+
+STANDS = ("tu_2", "list_forest_stands", {"cadastral_id": "21401:001:0123"})
+COMPOSITION = (
+    "tu_3",
+    "get_stand_composition",
+    {"cadastral_id": "21401:001:0123", "stand": "SJ286-14"},
+)
+
+
+async def test_parcel_question_calls_unit_and_stands_together(
+    fake_client, settings, deps, wfs_requests
+) -> None:
+    fake_client.script(
+        tool_call(LOOKUP, STANDS),
+        text("Katastriüksusel on 255 eraldist."),
+    )
+    events = await collect(fake_client, settings, deps)
+
+    assert events == [
+        StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
+        StatusEvent(message="Otsin metsaeraldisi katastriüksusel 21401:001:0123…"),
+        TextEvent(delta="Katastriüksusel on 255 eraldist."),
+        DoneEvent(),
+    ]
+    layers = sorted(r.url.params["typeNames"] for r in wfs_requests)
+    assert layers == ["kataster:ky_kehtiv", "metsaregister:eraldis"]
+
+    _, second = fake_client.messages.calls
+    assert len(second["messages"]) == 3  # both results in one user message
+    unit, stands = tool_results(second)
+    assert (unit["tool_use_id"], stands["tool_use_id"]) == ("tu_1", "tu_2")
+    assert (unit["is_error"], stands["is_error"]) == (False, False)
+    payload = json.loads(stands["content"])
+    assert payload["stand_count"] == 255
+    assert payload["truncated"] is True
+    assert len(payload["stands"]) == settings.max_stands_in_result
+    assert "coordinates" not in stands["content"]
+
+
+async def test_stand_composition_call(fake_client, settings, deps) -> None:
+    fake_client.script(tool_call(COMPOSITION), text("Eraldise koosseis on 10MA."))
+    events = await collect(fake_client, settings, deps)
+
+    assert events[0] == StatusEvent(message="Otsin eraldise SJ286-14 koosseisu…")
+    (result,) = tool_results(fake_client.messages.calls[1])
+    payload = json.loads(result["content"])
+    assert payload["found"] is True
+    assert payload["storeys"][0]["composition"] == "10MA"
+
+
+def test_system_prompt_covers_the_forest_tools() -> None:
+    prompt = load_prompt("system")
+    for name in ("list_forest_stands", "get_stand_composition", "Keskkonnaagentuur"):
+        assert name in prompt
+    assert "cannot look up forest stands" not in prompt

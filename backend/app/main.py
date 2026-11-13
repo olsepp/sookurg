@@ -9,6 +9,7 @@ from anthropic import AsyncAnthropic
 from fastapi import FastAPI
 
 from app.api.chat import router as chat_router
+from app.codes import CodeLists
 from app.config import get_settings
 from app.logging import setup_logging
 from app.wfs.cache import TtlCache
@@ -17,17 +18,22 @@ from app.wfs.client import WfsClient
 log = logging.getLogger("app")
 
 
+def make_http_client(timeout: float) -> httpx.AsyncClient:
+    """The shared HTTP client for the WFS services. Tests replace this to stay offline."""
+    return httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "sookurg-forest-chatbot"})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
     key = settings.anthropic_api_key
     app.state.anthropic = AsyncAnthropic(api_key=key.get_secret_value()) if key else None
-    http = httpx.AsyncClient(
-        timeout=settings.http_timeout_seconds,
-        headers={"User-Agent": "sookurg-forest-chatbot"},
-    )
+    http = make_http_client(settings.http_timeout_seconds)
     app.state.wfs = WfsClient(http, TtlCache(ttl_seconds=settings.cache_ttl_seconds))
+    # Never fails: if the forest register is down, tools retry loading later.
+    app.state.codes = CodeLists()
+    await app.state.codes.load(app.state.wfs, settings.forest_wfs_url)
     log.info(
         "startup",
         extra={
@@ -36,6 +42,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "effort": settings.anthropic_effort,
                 "api_key_set": key is not None,
                 "cadastre_wfs_url": settings.cadastre_wfs_url,
+                "forest_wfs_url": settings.forest_wfs_url,
+                "code_lists_loaded": app.state.codes.loaded,
             }
         },
     )

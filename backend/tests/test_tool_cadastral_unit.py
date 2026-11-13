@@ -174,8 +174,13 @@ def test_status_message() -> None:
 
 
 def test_registry_builds_definitions() -> None:
-    (definition,) = default_registry.definitions()
-    assert definition == {
+    definitions = default_registry.definitions()
+    assert [d["name"] for d in definitions] == [
+        "get_cadastral_unit",
+        "list_forest_stands",
+        "get_stand_composition",
+    ]
+    assert definitions[0] == {
         "name": "get_cadastral_unit",
         "description": cadastral_unit.DESCRIPTION,
         "input_schema": {

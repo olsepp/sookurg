@@ -21,6 +21,8 @@ export interface DisplayMessage {
 	status?: string;
 	/** Where the answer's data came from, grouped by register, in arrival order. */
 	sources?: MessageSource[];
+	/** The parcel whose stands this answer listed (its `stands` map event), for stand links. */
+	standsParcel?: string;
 }
 
 /**
@@ -90,7 +92,10 @@ export class ChatStore {
 				} else if (event.type === 'status') reply.status = event.message;
 				else if (event.type === 'map') {
 					// Not after a stop or "Uus vestlus": events already read may still come out.
-					if (!controller.signal.aborted) this.map.apply(event);
+					if (!controller.signal.aborted) {
+						this.map.apply(event);
+						if (event.layer === 'stands') reply.standsParcel = event.cadastral_id;
+					}
 				} else if (event.type === 'source') {
 					reply.sources = addSource(reply.sources ?? [], event.source, event.detail);
 				} else if (event.type === 'error') reply.error = event.message;
@@ -106,6 +111,26 @@ export class ChatStore {
 				this.streaming = false;
 			}
 		}
+	}
+
+	/** The last answer failed (not stopped) and nothing is streaming: it can be retried. */
+	get canRetry(): boolean {
+		const [question, answer] = this.messages.slice(-2);
+		return (
+			!this.streaming &&
+			question?.role === 'user' &&
+			answer?.role === 'assistant' &&
+			Boolean(answer.error) &&
+			!answer.stopped
+		);
+	}
+
+	/** "Proovi uuesti": drop the failed question and answer, ask the same question again. */
+	async retry(): Promise<void> {
+		if (!this.canRetry) return;
+		const question = this.messages[this.messages.length - 2];
+		this.messages.splice(-2, 2);
+		await this.send(question.content);
 	}
 
 	stop(): void {

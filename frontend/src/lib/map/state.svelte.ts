@@ -44,6 +44,17 @@ export class MapState {
 		this.#fetchStands = fetchStands;
 	}
 
+	/** The names of the loaded stands, for the stand links in answers. */
+	readonly standNames: ReadonlySet<string> = $derived(
+		// Rebuilt when the stands change and never mutated, so a plain Set is enough.
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity
+		new Set(
+			(this.stands?.features ?? [])
+				.map((feature) => feature.properties?.stand)
+				.filter((name): name is string => typeof name === 'string' && name !== '')
+		)
+	);
+
 	/** There is something to show, so the "Näita kaardil" button makes sense. */
 	get hasContent(): boolean {
 		return this.parcel !== null || this.highlight !== null;
@@ -80,6 +91,32 @@ export class MapState {
 		this.standsVisible = true;
 		if (this.stands) this.fitTarget = 'stands';
 		else if (this.standsStatus !== 'loading') void this.#loadStands(this.cadastralId);
+	}
+
+	/**
+	 * A stand name was clicked in an answer: highlight it (every stand with that name), zoom
+	 * to it and open the panel. Does nothing if the loaded stands have no such stand.
+	 */
+	focusStand(name: string): void {
+		if (!this.highlightStand(name)) return;
+		this.fitTarget = 'stand';
+		this.show();
+	}
+
+	/**
+	 * Highlight every loaded stand with this name, without moving the map (a stand clicked on
+	 * the map). Returns false, and changes nothing, if the loaded stands have no such stand.
+	 */
+	highlightStand(name: string): boolean {
+		const features = (this.stands?.features ?? []).filter((f) => f.properties?.stand === name);
+		if (features.length === 0) return false;
+		this.highlight = { name, geojson: { type: 'FeatureCollection', features } };
+		return true;
+	}
+
+	/** The highlight chip's ✕: remove the highlight, leave the view as it is. */
+	clearHighlight(): void {
+		this.highlight = null;
 	}
 
 	show(): void {

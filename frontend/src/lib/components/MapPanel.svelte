@@ -244,6 +244,8 @@
 				return;
 			}
 			const props = feature.getProperties();
+			// Mark the clicked stand too; no zoom: the user is already looking at it.
+			if (typeof props.stand === 'string') map.highlightStand(props.stand);
 			openPopup(
 				{
 					stand: props.stand,
@@ -403,6 +405,27 @@
 						</li>
 					{/each}
 				</ul>
+			{/if}
+
+			{#if map.highlight}
+				<div class="flex items-center gap-2 border-t border-stone-200 px-0.5 pt-2 text-xs">
+					<span
+						class="size-3 shrink-0 rounded-sm border-2 border-red-600 bg-white"
+						aria-hidden="true"
+					></span>
+					<span class="flex-1">
+						Esile tõstetud: <span class="font-medium">{map.highlight.name}</span>
+					</span>
+					<button
+						type="button"
+						onclick={() => map.clearHighlight()}
+						aria-label="Eemalda esiletõstmine"
+						title="Eemalda esiletõstmine"
+						class="rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+					>
+						✕
+					</button>
+				</div>
 			{/if}
 		</div>
 

@@ -349,3 +349,70 @@ describe('MapState "Eraldised" checkbox', () => {
 		expect(map.standsVisible).toBe(true);
 	});
 });
+
+describe('MapState.focusStand', () => {
+	it('highlights every stand with the name, zooms to it and opens the panel', () => {
+		const map = new MapState();
+		map.apply(event('stands', A, collection('SJ1-1', '13', '13')));
+		map.consumeFit();
+
+		map.focusStand('13');
+		expect(map.highlight?.name).toBe('13');
+		expect(map.highlight?.geojson.features).toHaveLength(2);
+		expect(map.fitTarget).toBe('stand');
+		expect(map.open).toBe(true);
+		expect(map.unseen).toBe(false);
+	});
+
+	it('does nothing for a name that is not loaded', () => {
+		const map = new MapState();
+		map.apply(event('stands', A, collection('SJ1-1')));
+		map.consumeFit();
+
+		map.focusStand('SJ1-2');
+		expect(map.highlight).toBeNull();
+		expect(map.fitTarget).toBeNull();
+		expect(map.open).toBe(false);
+
+		new MapState().focusStand('SJ1-1'); // no stands at all: no error
+	});
+
+	it('knows the names of the loaded stands', () => {
+		const map = new MapState();
+		expect([...map.standNames]).toEqual([]);
+		map.apply(event('stands', A, collection('SJ1-1', '4', '4')));
+		expect([...map.standNames]).toEqual(['SJ1-1', '4']);
+		map.apply(event('parcel', B));
+		expect([...map.standNames]).toEqual([]);
+	});
+});
+
+describe('MapState highlight from the map', () => {
+	it('highlights a clicked stand without zooming or touching the panel', () => {
+		const map = new MapState();
+		map.apply(event('stands', A, collection('SJ1-1', '4', '4')));
+		map.consumeFit();
+
+		expect(map.highlightStand('4')).toBe(true);
+		expect(map.highlight?.name).toBe('4');
+		expect(map.highlight?.geojson.features).toHaveLength(2);
+		expect(map.fitTarget).toBeNull();
+		expect(map.open).toBe(false);
+
+		expect(map.highlightStand('SJ1-9')).toBe(false); // unknown: the highlight stays
+		expect(map.highlight?.name).toBe('4');
+	});
+
+	it('clears the highlight and leaves the rest', () => {
+		const map = new MapState();
+		map.apply(event('stands', A, collection('SJ1-1')));
+		map.apply(event('stand', A, collection('SJ1-1')));
+		map.consumeFit();
+
+		map.clearHighlight();
+		expect(map.highlight).toBeNull();
+		expect(map.stands?.features).toHaveLength(1);
+		expect(map.cadastralId).toBe(A);
+		expect(map.fitTarget).toBeNull();
+	});
+});

@@ -69,7 +69,12 @@
 				</div>
 			</div>
 		{:else}
-			<MessageList messages={chat.messages} streaming={chat.streaming} />
+			<MessageList
+				messages={chat.messages}
+				streaming={chat.streaming}
+				map={chat.map}
+				onretry={chat.canRetry ? () => chat.retry() : undefined}
+			/>
 		{/if}
 
 		<ChatInput

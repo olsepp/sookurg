@@ -57,6 +57,13 @@ describe('speciesLine', () => {
 			speciesLine(species({ species: null, share_pct: null, age: null, height_m: null }))
 		).toBe('teadmata');
 	});
+
+	it('shows a share of 0 as below 1 %', () => {
+		// 22401:003:0169 stand 12: one old black alder among the single trees.
+		expect(speciesLine(species({ species: 'sanglepp', share_pct: 0, age: 75, height_m: 20 }))).toBe(
+			'sanglepp < 1 % · 75 a · 20 m'
+		);
+	});
 });
 
 describe('popupStoreys', () => {
@@ -70,12 +77,18 @@ describe('popupStoreys', () => {
 		]);
 	});
 
-	it('copes with an unnamed storey', () => {
+	it('calls a stand without storeys ("-") its composition', () => {
 		const composition = {
 			...SJ286_14,
-			storeys: [{ storey: '-', composition: '10KS', species: [] }]
+			storeys: [
+				{ storey: '-', composition: '6LM4KS', species: [] },
+				{ storey: null, composition: null, species: [] }
+			]
 		};
-		expect(popupStoreys(composition)).toEqual([{ heading: 'Rinne · 10KS', species: [] }]);
+		expect(popupStoreys(composition)).toEqual([
+			{ heading: 'Koosseis · 6LM4KS', species: [] },
+			{ heading: 'Koosseis', species: [] }
+		]);
 	});
 });
 

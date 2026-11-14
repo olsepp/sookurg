@@ -46,7 +46,9 @@ STAND_FIELDS = (
 
 # Quarter names seen in the register: SJ286, T12, T208 (checked 2026-11-13 on 25k stands).
 STAND = re.compile(r"^(?:([A-Z]{1,4}\d{1,5})-)?(\d{1,5})$", re.ASCII)
-STOREY_ORDER = ("1", "2", "J", "Y", "A")
+# "-" is a stand not divided into storeys (e.g. a young stand); it is the stand itself, so it
+# comes first, before single trees (Y) left from the previous stand.
+STOREY_ORDER = ("-", "1", "2", "J", "Y", "A")
 
 DESCRIPTION = (
     "Returns the species composition of one forest stand by storey (species, share, age, "

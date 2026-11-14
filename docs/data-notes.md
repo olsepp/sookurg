@@ -137,6 +137,14 @@ as separate rows and adds them up for the composition formula, so each code appe
 Storey `A` (põõsa, shrubs) holds shrub species such as `KD` kadakas, `PK` paakspuu, `SP` sarapuu,
 usually at 100 % with no age.
 
+Storey `-` is a stand **not divided into storeys**, e.g. a young stand on a regeneration area
+(22401:003:0169 stand 12, inventory 2024: `-` LM 60 % + KS 40 %, age 2, 1000 trees, `enamus` on
+LM; `keskm_vanus` null). It is the stand itself, so the tool lists it first, before the single
+trees (`Y`: three 75-year-old birches and one alder left from the previous stand).
+
+`osakaal` = 0 occurs: a species present below 1 % (the one alder above, `arv` = 1). It is left
+out of the composition formula; the popup shows it as "< 1 %".
+
 ## 4. Code lists
 
 The forest register uses codes everywhere. The service has four classifier layers, each a small

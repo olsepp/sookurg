@@ -1,12 +1,13 @@
 import json
 import re
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from app.tools import stand_composition
 from app.tools.base import Citation, ToolDeps
-from app.tools.stand_composition import composition, parse_stand
+from app.tools.stand_composition import composition, parse_stand, storeys
 from tests.conftest import fixture_server, load_codes, load_fixture, make_wfs
 
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -300,3 +301,20 @@ async def test_no_citation_without_data(settings) -> None:
     assert not_found.citation is None
     assert ambiguous.citation is None
     assert invalid.citation is None
+
+
+def test_undivided_stand_comes_before_single_trees() -> None:
+    """22401:003:0169 stand 12 (live data 2026-11-14): a young stand without storeys ("-")
+    and three old single trees (Y) left from the previous stand. The stand itself comes first."""
+    rows = [
+        {"rinne_kood": "-", "puuliik_kood": "LM", "osakaal": 60, "vanus": 2, "korgus": 1},
+        {"rinne_kood": "Y", "puuliik_kood": "KS", "osakaal": 100, "vanus": 75, "korgus": 20},
+        {"rinne_kood": "-", "puuliik_kood": "KS", "osakaal": 40, "vanus": 2, "korgus": 0.5},
+        {"rinne_kood": "Y", "puuliik_kood": "LM", "osakaal": 0, "vanus": 75, "korgus": 20},
+    ]
+    result = storeys(rows, SimpleNamespace(codes=load_codes()))
+    assert [(s["storey"], s["composition"]) for s in result] == [
+        ("-", "6LM4KS"),
+        ("üksikpuude", "10KS"),
+    ]
+    assert [r["species"] for r in result[1]["species"]] == ["kask", "sanglepp"]

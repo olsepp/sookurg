@@ -14,13 +14,16 @@ export function standSummary(props: Partial<StandProperties>): string {
 	return parts.join(' · ');
 }
 
-/** "mänd 70 % · 65 a · 22 m"; missing values are left out. */
+/**
+ * "mänd 70 % · 65 a · 22 m"; missing values are left out. Shares are whole percents, so a
+ * share of 0 is a species present below 1 % (e.g. one old tree): "< 1 %".
+ */
 export function speciesLine(row: StandSpecies): string {
 	const parts: string[] = [];
 	const name = row.species ?? 'teadmata';
-	parts.push(
-		typeof row.share_pct === 'number' ? `${name} ${NUMBER.format(row.share_pct)} %` : name
-	);
+	const share = row.share_pct;
+	if (typeof share !== 'number') parts.push(name);
+	else parts.push(`${name} ${share === 0 ? '< 1' : NUMBER.format(share)} %`);
 	if (typeof row.age === 'number') parts.push(`${NUMBER.format(row.age)} a`);
 	if (typeof row.height_m === 'number') parts.push(`${NUMBER.format(row.height_m)} m`);
 	return parts.join(' · ');
@@ -35,9 +38,10 @@ export interface PopupStorey {
 /** The storeys of a composition, ready to show. */
 export function popupStoreys(composition: StandComposition): PopupStorey[] {
 	return composition.storeys.map((storey) => {
-		// Register names fit before "rinne": "esimene", "järelkasvu", "põõsa"; "-" is no name.
+		// Register names fit before "rinne": "esimene", "järelkasvu", "põõsa". "-" is a stand
+		// not divided into storeys (e.g. a young stand): its composition, not a storey.
 		const known = storey.storey && storey.storey !== '-';
-		const name = known ? `${capitalize(storey.storey!)} rinne` : 'Rinne';
+		const name = known ? `${capitalize(storey.storey!)} rinne` : 'Koosseis';
 		return {
 			heading: storey.composition ? `${name} · ${storey.composition}` : name,
 			species: storey.species.map(speciesLine)

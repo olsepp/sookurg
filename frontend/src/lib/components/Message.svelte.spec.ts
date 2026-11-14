@@ -1,0 +1,191 @@
+import { tick } from 'svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+import type { DisplayMessage } from '#lib/chat/store.svelte.js';
+import type { FeatureCollection } from '#lib/chat/types.js';
+import { MapState } from '#lib/map/state.svelte.js';
+import Message from './Message.svelte';
+
+const A = '10501:001:0003';
+const B = '21401:001:0123';
+
+function stands(...names: string[]): FeatureCollection {
+	return {
+		type: 'FeatureCollection',
+		features: names.map((stand) => ({
+			type: 'Feature',
+			geometry: { type: 'Polygon', coordinates: [] },
+			properties: { stand }
+		}))
+	};
+}
+
+function mapWithStands(cadastralId = A, ...names: string[]): MapState {
+	const map = new MapState(async () => stands());
+	const geojson = stands(...(names.length ? names : ['1', '2', '3', '4']));
+	map.apply({ type: 'map', layer: 'stands', cadastral_id: cadastralId, geojson, highlight: null });
+	return map;
+}
+
+function answer(content: string, extra: Partial<DisplayMessage> = {}): DisplayMessage {
+	const message = $state<DisplayMessage>({ id: 1, role: 'assistant', content, ...extra });
+	return message;
+}
+
+/** A Markdown table: the header row, then the body rows. */
+function table(header: string[], rows: string[][]): string {
+	const line = (cells: string[]) => `| ${cells.join(' | ')} |`;
+	return [line(header), line(header.map(() => '---')), ...rows.map(line)].join('\n');
+}
+
+const STAND_TABLE = table(
+	['Eraldis', 'pindala (ha)', 'vanus'],
+	[
+		['4', '3,2', '45'],
+		['3', '4', '30'], // a "4" in the area column
+		['99', '1', '4'] // not a stand of this parcel
+	]
+);
+const OTHER_TABLE = table(['Puuliik', 'Eraldis'], [['4', '4']]);
+
+function links(container: HTMLElement): string[] {
+	return Array.from(container.querySelectorAll<HTMLElement>('button.stand-link')).map(
+		(button) => button.dataset.stand ?? ''
+	);
+}
+
+function visibleRows(container: HTMLElement): number {
+	return Array.from(container.querySelectorAll('tbody tr')).filter(
+		(row) => !(row as HTMLElement).hidden
+	).length;
+}
+
+function toggle(container: HTMLElement): HTMLButtonElement | null {
+	return container.querySelector('button.table-toggle');
+}
+
+describe('stand links', () => {
+	it('links only first-column cells of stand tables that name a stand of this parcel', async () => {
+		const map = mapWithStands();
+		const message = answer(`${STAND_TABLE}\n\n${OTHER_TABLE}`, { standsParcel: A });
+		const { container } = await render(Message, { props: { message, map } });
+		await tick();
+
+		expect(links(container)).toEqual(['4', '3']);
+		const areaCell = container.querySelectorAll('tbody tr')[1].children[1];
+		expect(areaCell.textContent).toBe('4');
+		expect(areaCell.querySelector('button')).toBeNull();
+	});
+
+	it('shows a clicked stand on the map', async () => {
+		const map = mapWithStands(A, '1', '4', '4');
+		const message = answer(STAND_TABLE, { standsParcel: A });
+		const { container } = await render(Message, { props: { message, map } });
+		await tick();
+
+		container.querySelector<HTMLButtonElement>('button[data-stand="4"]')!.click();
+		expect(map.highlight?.name).toBe('4');
+		expect(map.highlight?.geojson.features).toHaveLength(2); // both stands named "4"
+		expect(map.fitTarget).toBe('stand');
+		expect(map.open).toBe(true);
+	});
+
+	it('turns the links back into text when the map moves to another parcel', async () => {
+		const map = mapWithStands();
+		const message = answer(STAND_TABLE, { standsParcel: A });
+		const { container } = await render(Message, { props: { message, map } });
+		await tick();
+		expect(links(container)).toEqual(['4', '3']);
+
+		map.apply({
+			type: 'map',
+			layer: 'parcel',
+			cadastral_id: B,
+			geojson: stands(),
+			highlight: null
+		});
+		await tick();
+		expect(links(container)).toEqual([]);
+		expect(container.querySelector('tbody td')?.textContent).toBe('4');
+	});
+
+	it('has no links for an answer about another parcel', async () => {
+		const map = mapWithStands(B);
+		const message = answer(STAND_TABLE, { standsParcel: A });
+		const { container } = await render(Message, { props: { message, map } });
+		await tick();
+		expect(links(container)).toEqual([]);
+	});
+});
+
+describe('long tables', () => {
+	const rows = Array.from({ length: 60 }, (_, i) => [`SJ1-${i + 1}`, '1,0']);
+	const LONG_TABLE = table(['Eraldis', 'pindala (ha)'], rows);
+
+	it('scroll sideways in their own box', async () => {
+		const { container } = await render(Message, { props: { message: answer(OTHER_TABLE) } });
+		await tick();
+		const table = container.querySelector('table')!;
+		expect(table.parentElement?.classList.contains('overflow-x-auto')).toBe(true);
+	});
+
+	it('collapse to 10 rows, expand, and stay expanded across a re-render', async () => {
+		const message = answer(LONG_TABLE);
+		const { container } = await render(Message, { props: { message } });
+		await tick();
+
+		expect(visibleRows(container)).toBe(10);
+		expect(toggle(container)?.textContent).toBe('Näita kõiki (60)');
+
+		toggle(container)!.click();
+		await tick();
+		expect(visibleRows(container)).toBe(60);
+		expect(toggle(container)?.textContent).toBe('Näita vähem');
+
+		message.content += '\n\nLisainfo.'; // the HTML is rendered again
+		await tick();
+		expect(container.textContent).toContain('Lisainfo.');
+		expect(visibleRows(container)).toBe(60);
+		expect(toggle(container)?.textContent).toBe('Näita vähem');
+
+		toggle(container)!.click();
+		await tick();
+		expect(visibleRows(container)).toBe(10);
+	});
+
+	it('are not collapsed while the answer streams', async () => {
+		const message = answer(LONG_TABLE);
+		const screen = await render(Message, { props: { message, streaming: true } });
+		await tick();
+		expect(visibleRows(screen.container)).toBe(60);
+		expect(toggle(screen.container)).toBeNull();
+
+		await screen.rerender({ message, streaming: false });
+		await tick();
+		expect(visibleRows(screen.container)).toBe(10);
+	});
+
+	it('leave short tables alone', async () => {
+		const { container } = await render(Message, { props: { message: answer(STAND_TABLE) } });
+		await tick();
+		expect(visibleRows(container)).toBe(3);
+		expect(toggle(container)).toBeNull();
+	});
+});
+
+describe('retry', () => {
+	it('shows "Proovi uuesti" under a failed answer when it can be retried', async () => {
+		const onretry = vi.fn();
+		const message = answer('', { error: 'Keelemudeli teenus andis vea. Proovi uuesti.' });
+		const screen = await render(Message, { props: { message, onretry } });
+
+		await screen.getByRole('button', { name: 'Proovi uuesti' }).click();
+		expect(onretry).toHaveBeenCalledOnce();
+	});
+
+	it('has no retry button without a handler', async () => {
+		const message = answer('', { error: 'Viga.' });
+		const { container } = await render(Message, { props: { message } });
+		expect(container.textContent).not.toContain('Proovi uuesti');
+	});
+});

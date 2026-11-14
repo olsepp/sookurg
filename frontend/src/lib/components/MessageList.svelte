@@ -1,13 +1,18 @@
 <script lang="ts">
 	import type { DisplayMessage } from '#lib/chat/store.svelte.js';
+	import type { MapState } from '#lib/map/state.svelte.js';
 	import Message from './Message.svelte';
 
 	interface Props {
 		messages: DisplayMessage[];
 		streaming: boolean;
+		/** The conversation's map, for stand links in answers. */
+		map?: MapState;
+		/** Set when the last answer failed and can be asked again. */
+		onretry?: () => void;
 	}
 
-	let { messages, streaming }: Props = $props();
+	let { messages, streaming, map, onretry }: Props = $props();
 
 	/** Follow new text only while the user is at the bottom; don't fight them scrolling up. */
 	let followBottom = true;
@@ -29,8 +34,14 @@
 <div {@attach autoScroll} {onscroll} class="min-h-0 flex-1 overflow-y-auto">
 	<ol class="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6" aria-label="Vestlus">
 		{#each messages as message, i (message.id)}
+			{@const last = i === messages.length - 1}
 			<li>
-				<Message {message} streaming={streaming && i === messages.length - 1} />
+				<Message
+					{message}
+					{map}
+					streaming={streaming && last}
+					onretry={last ? onretry : undefined}
+				/>
 			</li>
 		{/each}
 	</ol>

@@ -13,8 +13,19 @@ export interface FeatureCollection {
 export interface GeoFeature {
 	type: 'Feature';
 	geometry: { type: string; coordinates: unknown } | null;
-	/** `stand` (the stand name) on stand features, `cadastral_id` on the parcel feature. */
-	properties: { stand?: string; cadastral_id?: string } | null;
+	/** `StandProperties` on stand features, `cadastral_id` on the parcel feature. */
+	properties: (Partial<StandProperties> & { cadastral_id?: string }) | null;
+}
+
+/** What a stand feature carries besides its polygon. */
+export interface StandProperties {
+	/** The stand name, e.g. "SJ286-14" or "4". */
+	stand: string;
+	/** The register's main species code, e.g. "MA"; null if missing. */
+	main_species_code: string | null;
+	/** Its name, e.g. "mänd" (the raw code if the code list doesn't know it); null if missing. */
+	main_species: string | null;
+	area_ha: number | null;
 }
 
 /** What a `map` event carries: the parcel boundary, all its stands, or one stand to highlight. */
@@ -30,11 +41,21 @@ export interface MapEvent {
 	highlight: string | null;
 }
 
+/** Where a tool's data came from, for the sources line. Never sent back to the backend. */
+export interface SourceEvent {
+	type: 'source';
+	/** The register, e.g. "Keskkonnaagentuur, metsaregister". */
+	source: string;
+	/** A short note on the data date, e.g. "inventeeritud 2012–2022"; null if there is none. */
+	detail: string | null;
+}
+
 /** Events streamed by POST /api/chat. Unknown event types are ignored by the client. */
 export type ChatEvent =
 	| { type: 'text'; delta: string }
 	| { type: 'status'; message: string }
 	| MapEvent
+	| SourceEvent
 	| { type: 'error'; message: string }
 	| { type: 'done' };
 

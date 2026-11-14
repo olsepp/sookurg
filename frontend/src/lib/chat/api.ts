@@ -74,6 +74,13 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 			return typeof data.message === 'string' ? { type: 'status', message: data.message } : null;
 		case 'map':
 			return toMapEvent(data);
+		case 'source':
+			if (typeof data.source !== 'string' || !data.source) return null;
+			return {
+				type: 'source',
+				source: data.source,
+				detail: typeof data.detail === 'string' && data.detail ? data.detail : null
+			};
 		case 'error':
 			return typeof data.message === 'string' ? { type: 'error', message: data.message } : null;
 		case 'done':

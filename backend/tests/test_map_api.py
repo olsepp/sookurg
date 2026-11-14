@@ -106,3 +106,103 @@ def test_service_failure_is_503(api, settings, app_logs) -> None:
     assert response.json() == {"detail": "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."}
     (log,) = app_logs("map_stands")
     assert (log["cadastral_id"], log["status"]) == (STATE, 503)
+
+
+# --- One stand's composition, for the map popup ---------------------------------------------
+
+
+def test_stand_composition(api, deps, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/stands/{STATE}/SJ286-14")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "cadastral_id": STATE,
+        "stand": "SJ286-14",
+        "area_ha": 1.1,
+        "mean_age": 98,
+        "inventory_date": "2012-01-01",
+        "storeys": [
+            {
+                "storey": "esimene",
+                "composition": "10MA",
+                "species": [
+                    {
+                        "species": "mänd",
+                        "share_pct": 100,
+                        "age": 87,
+                        "height_m": 16,
+                        "diameter_cm": 24,
+                        "basal_area_m2_ha": 0,
+                        "growing_stock_m3_ha": 125,
+                        "dominant": True,
+                    }
+                ],
+            }
+        ],
+    }
+    (log,) = app_logs("map_stand")
+    assert (log["cadastral_id"], log["stand"], log["status"]) == (STATE, "SJ286-14", 200)
+    assert isinstance(log["duration_ms"], int)
+
+
+def test_stand_without_a_quarter(api, deps) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get("/api/map/stands/10501:001:0003/4")
+    assert response.status_code == 200
+    assert response.json()["storeys"][0]["composition"] == "8KS1KU1MA"
+
+
+@pytest.mark.parametrize(
+    ("path", "detail"),
+    [
+        ("21401:1:123/SJ286-14", "Vigane katastritunnus."),
+        (f"{STATE}/SJ286 14", "Vigane eraldise nimi."),
+        (f"{STATE}/14' OR '1'='1", "Vigane eraldise nimi."),
+    ],
+)
+def test_invalid_stand_request_is_422_without_a_request(
+    api, deps, wfs_requests, app_logs, path, detail
+) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/stands/{path}")
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail}
+    assert wfs_requests == []
+    (log,) = app_logs("map_stand")
+    assert (log["stand"], log["status"]) == (None, 422)
+
+
+def test_unknown_stand_is_404(api, deps, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/stands/{STATE}/SJ286-999")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Sellel katastriüksusel pole selle nimega eraldist."}
+    (log,) = app_logs("map_stand")
+    assert log["status"] == 404
+
+
+def test_ambiguous_stand_is_409(api, deps) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get("/api/map/stands/30101:001:0044/13")  # two records named "13"
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Registris on selle nimega mitu eraldist."}
+
+
+@pytest.mark.parametrize("failing", ["metsaregister:eraldis", "metsaregister:eraldis_element"])
+def test_stand_service_failure_is_503(api, settings, app_logs, failing) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["typeNames"] == failing:
+            return httpx.Response(503)
+        return fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    failing_deps = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    app.dependency_overrides[get_tool_deps] = lambda: failing_deps
+    response = api.get(f"/api/map/stands/{STATE}/SJ286-14")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."}
+    (log,) = app_logs("map_stand")
+    assert log["status"] == 503

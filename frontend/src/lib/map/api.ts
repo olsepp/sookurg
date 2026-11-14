@@ -3,6 +3,71 @@ import type { FeatureCollection } from '../chat/types';
 
 export type FetchStands = (cadastralId: string, signal?: AbortSignal) => Promise<FeatureCollection>;
 
+/** One species row of a storey, as the forest register has it; null = not in the public data. */
+export interface StandSpecies {
+	species: string | null;
+	share_pct: number | null;
+	age: number | null;
+	height_m: number | null;
+	diameter_cm: number | null;
+	basal_area_m2_ha: number | null;
+	growing_stock_m3_ha: number | null;
+	dominant: boolean | null;
+}
+
+export interface StandStorey {
+	/** E.g. "esimene". */
+	storey: string | null;
+	/** The composition formula, e.g. "7MA3KU+KS"; null if it can't be built from the data. */
+	composition: string | null;
+	species: StandSpecies[];
+}
+
+/** A stand's composition from GET /api/map/stands/{id}/{stand}. */
+export interface StandComposition {
+	cadastral_id: string;
+	stand: string;
+	area_ha: number | null;
+	mean_age: number | null;
+	/** `YYYY-MM-DD`. */
+	inventory_date: string | null;
+	storeys: StandStorey[];
+}
+
+/** A failed composition request; the message is safe to show (Estonian). */
+export class StandRequestError extends Error {}
+
+const STAND_REQUEST_FAILED = 'Koosseisu ei õnnestunud laadida.';
+
+/**
+ * One stand's composition, for the map popup (no model call). Throws `StandRequestError` with
+ * the backend's Estonian message when there is one; aborting `signal` rejects with an AbortError.
+ */
+export async function fetchComposition(
+	cadastralId: string,
+	stand: string,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<StandComposition> {
+	const url = `/api/map/stands/${encodeURIComponent(cadastralId)}/${encodeURIComponent(stand)}`;
+	let response: Response;
+	try {
+		response = await fetchFn(url, { headers: { Accept: 'application/json' }, signal });
+	} catch (error) {
+		if (signal?.aborted) throw error;
+		throw new StandRequestError(STAND_REQUEST_FAILED);
+	}
+	const body: unknown = await response.json().catch(() => null);
+	if (!response.ok) {
+		const detail = (body as { detail?: unknown } | null)?.detail;
+		throw new StandRequestError(typeof detail === 'string' ? detail : STAND_REQUEST_FAILED);
+	}
+	if (!Array.isArray((body as { storeys?: unknown } | null)?.storeys)) {
+		throw new StandRequestError(STAND_REQUEST_FAILED);
+	}
+	return body as StandComposition;
+}
+
 /**
  * The stand polygons of a parcel, for the "Eraldised" checkbox (no model call). A parcel
  * without stands gives an empty FeatureCollection. Throws when the request fails or the answer

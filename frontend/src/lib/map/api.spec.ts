@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchStands } from './api';
+import { fetchComposition, fetchStands, StandRequestError } from './api';
 
 const stands = {
 	type: 'FeatureCollection',
@@ -32,5 +32,44 @@ describe('fetchStands', () => {
 		await expect(fetchStands('21401:001:0123', undefined, fetchFn)).rejects.toThrow(
 			'FeatureCollection'
 		);
+	});
+});
+
+describe('fetchComposition', () => {
+	const composition = {
+		cadastral_id: '21401:001:0123',
+		stand: 'SJ286-14',
+		area_ha: 1.1,
+		mean_age: 98,
+		inventory_date: '2012-01-01',
+		storeys: [{ storey: 'esimene', composition: '10MA', species: [] }]
+	};
+
+	it("gets one stand's composition from the backend", async () => {
+		const { fetchFn, urls } = fakeFetch(composition);
+		expect(await fetchComposition('21401:001:0123', 'SJ286-14', undefined, fetchFn)).toEqual(
+			composition
+		);
+		expect(urls).toEqual(['/api/map/stands/21401%3A001%3A0123/SJ286-14']);
+	});
+
+	it("throws the backend's message on an error response", async () => {
+		const { fetchFn } = fakeFetch({ detail: 'Registris on selle nimega mitu eraldist.' }, 409);
+		const request = fetchComposition('30101:001:0044', '13', undefined, fetchFn);
+		await expect(request).rejects.toBeInstanceOf(StandRequestError);
+		await expect(request).rejects.toThrow('Registris on selle nimega mitu eraldist.');
+	});
+
+	it('throws a general message when there is no usable answer', async () => {
+		const { fetchFn } = fakeFetch({ stand: 'SJ286-14' }); // no storeys
+		await expect(
+			fetchComposition('21401:001:0123', 'SJ286-14', undefined, fetchFn)
+		).rejects.toThrow('Koosseisu ei õnnestunud laadida.');
+		const failing: typeof fetch = async () => {
+			throw new TypeError('Failed to fetch');
+		};
+		await expect(
+			fetchComposition('21401:001:0123', 'SJ286-14', undefined, failing)
+		).rejects.toThrow('Koosseisu ei õnnestunud laadida.');
 	});
 });

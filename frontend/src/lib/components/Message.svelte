@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { renderMarkdown } from '#lib/chat/markdown.js';
-	import type { DisplayMessage } from '#lib/chat/store.svelte.js';
+	import { formatSources, type DisplayMessage } from '#lib/chat/store.svelte.js';
 
 	interface Props {
 		message: DisplayMessage;
@@ -47,6 +47,12 @@
 					role="alert"
 				>
 					{message.error}
+				</p>
+			{/if}
+			{#if message.sources?.length}
+				<p class="mt-2 text-xs text-stone-500">
+					<span class="font-medium">Allikad:</span>
+					{formatSources(message.sources)}
 				</p>
 			{/if}
 		</div>

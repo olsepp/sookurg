@@ -84,6 +84,28 @@ describe('streamChat', () => {
 		]);
 	});
 
+	it('parses source events and skips malformed ones', async () => {
+		const source = (data: object) => `event: source\ndata: ${JSON.stringify(data)}\n\n`;
+		const events = await collect(
+			fakeFetch([
+				source({ source: 'Keskkonnaagentuur, metsaregister', detail: 'inventeeritud 2012–2022' }),
+				source({ source: 'Maa- ja Ruumiamet, katastriregister', detail: null }),
+				source({ source: 'Maa- ja Ruumiamet, katastriregister' }), // detail left out: null
+				source({ detail: 'inventeeritud 2012' }), // no source: skipped
+				source({ source: '', detail: 'x' }) // empty source: skipped
+			])
+		);
+		expect(events).toEqual([
+			{
+				type: 'source',
+				source: 'Keskkonnaagentuur, metsaregister',
+				detail: 'inventeeritud 2012–2022'
+			},
+			{ type: 'source', source: 'Maa- ja Ruumiamet, katastriregister', detail: null },
+			{ type: 'source', source: 'Maa- ja Ruumiamet, katastriregister', detail: null }
+		]);
+	});
+
 	it('decodes multi-byte characters split across chunks', async () => {
 		const bytes = new TextEncoder().encode('event: text\ndata: {"delta": "õüäö"}\n\n');
 		const fetchFn: typeof fetch = async () =>

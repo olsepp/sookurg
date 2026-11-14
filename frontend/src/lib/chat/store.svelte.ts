@@ -1,8 +1,16 @@
 import { MapState } from '../map/state.svelte';
-import { ChatRequestError, streamChat } from './api';
+import { ChatRequestError, streamChat as streamChatFromBackend } from './api';
 import type { ChatMessage } from './types';
 
-/** A message as shown in the UI. Errors and stop markers are display-only. */
+export type StreamChat = typeof streamChatFromBackend;
+
+/** One register an answer's data came from, with its date notes (each kept once). */
+export interface MessageSource {
+	source: string;
+	details: string[];
+}
+
+/** A message as shown in the UI. Errors, stop markers and sources are display-only. */
 export interface DisplayMessage {
 	id: number;
 	role: 'user' | 'assistant';
@@ -11,6 +19,30 @@ export interface DisplayMessage {
 	stopped?: boolean;
 	/** What the backend is doing while no text has arrived yet, e.g. "Otsin katastriüksust…". */
 	status?: string;
+	/** Where the answer's data came from, grouped by register, in arrival order. */
+	sources?: MessageSource[];
+}
+
+/**
+ * Add a `source` event to a message's sources: grouped by register, each detail kept once,
+ * in arrival order.
+ */
+export function addSource(
+	sources: MessageSource[],
+	source: string,
+	detail: string | null
+): MessageSource[] {
+	const existing = sources.find((s) => s.source === source);
+	if (!existing) return [...sources, { source, details: detail ? [detail] : [] }];
+	if (!detail || existing.details.includes(detail)) return sources;
+	return sources.map((s) => (s === existing ? { source, details: [...s.details, detail] } : s));
+}
+
+/** "Maa- ja Ruumiamet, katastriregister (muudetud 17.10.2026) · Keskkonnaagentuur, …". */
+export function formatSources(sources: MessageSource[]): string {
+	return sources
+		.map(({ source, details }) => (details.length ? `${source} (${details.join('; ')})` : source))
+		.join(' · ');
 }
 
 /** Must match the backend's CHAT_MAX_MESSAGES. Odd, so the trimmed history starts with 'user'. */
@@ -25,8 +57,13 @@ export class ChatStore {
 	/** What the map panel shows: fed by the `map` events of this conversation. */
 	readonly map = new MapState();
 
+	readonly #streamChat: StreamChat;
 	#controller: AbortController | null = null;
 	#nextId = 0;
+
+	constructor(streamChat: StreamChat = streamChatFromBackend) {
+		this.#streamChat = streamChat;
+	}
 
 	async send(text: string): Promise<void> {
 		const content = text.trim();
@@ -43,7 +80,7 @@ export class ChatStore {
 		this.#controller = controller;
 		this.streaming = true;
 		try {
-			for await (const event of streamChat(
+			for await (const event of this.#streamChat(
 				history.slice(-MAX_HISTORY_MESSAGES),
 				controller.signal
 			)) {
@@ -54,6 +91,8 @@ export class ChatStore {
 				else if (event.type === 'map') {
 					// Not after a stop or "Uus vestlus": events already read may still come out.
 					if (!controller.signal.aborted) this.map.apply(event);
+				} else if (event.type === 'source') {
+					reply.sources = addSource(reply.sources ?? [], event.source, event.detail);
 				} else if (event.type === 'error') reply.error = event.message;
 			}
 		} catch (error) {

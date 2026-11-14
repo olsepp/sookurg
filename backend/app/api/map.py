@@ -1,6 +1,7 @@
-"""GET /api/map/stands/{cadastral_id}: stand polygons for the map's "Eraldised" checkbox.
+"""Map data the panel fetches itself, without a model call and without SSE.
 
-No model call and no SSE: the map panel fetches the stands itself when the bot hasn't.
+- ``GET /api/map/stands/{cadastral_id}``: stand polygons for the "Eraldised" checkbox.
+- ``GET /api/map/stands/{cadastral_id}/{stand}``: one stand's composition for the map popup.
 """
 
 import logging
@@ -10,7 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.deps import get_tool_deps
-from app.tools import forest_stands
+from app.tools import forest_stands, stand_composition
 from app.tools.base import ToolDeps
 from app.tools.validation import normalize_id
 
@@ -18,7 +19,13 @@ log = logging.getLogger("app.api.map")
 router = APIRouter()
 
 MSG_INVALID_ID = "Vigane katastritunnus."
+MSG_INVALID_STAND = "Vigane eraldise nimi."
+MSG_STAND_NOT_FOUND = "Sellel katastriüksusel pole selle nimega eraldist."
+MSG_STAND_AMBIGUOUS = "Registris on selle nimega mitu eraldist."
 MSG_SERVICE_DOWN = "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."
+
+# The composition result's fields the popup gets (no source, fetch time or ``found`` flag).
+COMPOSITION_FIELDS = ("stand", "area_ha", "mean_age", "inventory_date", "storeys")
 
 
 @router.get("/api/map/stands/{cadastral_id}")
@@ -52,3 +59,45 @@ async def stands(cadastral_id: str, deps: Annotated[ToolDeps, Depends(get_tool_d
         record["duration_ms"] = round((time.perf_counter() - started) * 1000)
         level = logging.INFO if record["status"] == 200 else logging.WARNING
         log.log(level, "map_stands", extra={"fields": record})
+
+
+@router.get("/api/map/stands/{cadastral_id}/{stand}")
+async def stand(
+    cadastral_id: str, stand: str, deps: Annotated[ToolDeps, Depends(get_tool_deps)]
+) -> dict:
+    """One stand's species composition by storey, for the map popup.
+
+    Runs the get_stand_composition tool (same WFS client, cache and code lists as the chat).
+    Only the composition is returned, not the tool's map update or citation.
+    """
+    started = time.perf_counter()
+    record: dict = {"cadastral_id": None, "stand": None, "status": 200}
+    try:
+        valid_id = normalize_id(cadastral_id)
+        if valid_id is None:  # the raw values are not logged
+            record["status"] = 422
+            raise HTTPException(status_code=422, detail=MSG_INVALID_ID)
+        record["cadastral_id"] = valid_id
+        if stand_composition.parse_stand(stand) is None:
+            record["status"] = 422
+            raise HTTPException(status_code=422, detail=MSG_INVALID_STAND)
+
+        output = await stand_composition.run({"cadastral_id": valid_id, "stand": stand}, deps)
+        result = output.model_result
+        record["stand"] = result.get("stand")
+        error = result.get("error")
+        if error == "ambiguous_stand":
+            record["status"] = 409
+            raise HTTPException(status_code=409, detail=MSG_STAND_AMBIGUOUS)
+        if output.is_error:
+            record["status"] = 503
+            raise HTTPException(status_code=503, detail=MSG_SERVICE_DOWN)
+        if not result.get("found"):
+            record["status"] = 404
+            raise HTTPException(status_code=404, detail=MSG_STAND_NOT_FOUND)
+
+        return {"cadastral_id": valid_id, **{key: result[key] for key in COMPOSITION_FIELDS}}
+    finally:
+        record["duration_ms"] = round((time.perf_counter() - started) * 1000)
+        level = logging.INFO if record["status"] == 200 else logging.WARNING
+        log.log(level, "map_stand", extra={"fields": record})

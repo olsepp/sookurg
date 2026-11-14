@@ -6,13 +6,17 @@
 	import TileLayer from 'ol/layer/Tile';
 	import VectorLayer from 'ol/layer/Vector';
 	import OlMap from 'ol/Map';
+	import Overlay from 'ol/Overlay';
+	import type { Pixel } from 'ol/pixel';
 	import { fromLonLat } from 'ol/proj';
 	import VectorSource from 'ol/source/Vector';
 	import XYZ from 'ol/source/XYZ';
 	import { Fill, Stroke, Style, Text } from 'ol/style';
 	import View from 'ol/View';
-	import { untrack } from 'svelte';
-	import type { FeatureCollection, MapLayer } from '#lib/chat/types.js';
+	import { tick, untrack } from 'svelte';
+	import { on } from 'svelte/events';
+	import type { FeatureCollection, MapLayer, StandProperties } from '#lib/chat/types.js';
+	import { fetchComposition, StandRequestError, type StandComposition } from '#lib/map/api.js';
 	import {
 		BASEMAP_ATTRIBUTION,
 		BASEMAP_MAX_ZOOM,
@@ -20,6 +24,14 @@
 		DEFAULT_BASEMAP,
 		type BasemapId
 	} from '#lib/map/basemaps.js';
+	import { compositionFooter, popupStoreys, standSummary } from '#lib/map/popup.js';
+	import {
+		darken,
+		legendRows,
+		speciesGroup,
+		withAlpha,
+		type SpeciesGroupId
+	} from '#lib/map/species.js';
 	import type { MapState } from '#lib/map/state.svelte.js';
 
 	interface Props {
@@ -30,6 +42,76 @@
 	let { map, onclose }: Props = $props();
 
 	let basemap = $state<BasemapId>(DEFAULT_BASEMAP);
+
+	/** The legend of the stands on the map: species groups by total area. */
+	const legend = $derived(map.stands ? legendRows(map.stands.features) : []);
+
+	/** The open stand popup: the clicked stand's properties, then its composition. */
+	interface Popup {
+		props: Partial<StandProperties>;
+		status: 'loading' | 'ready' | 'error';
+		composition: StandComposition | null;
+		error: string | null;
+	}
+	let popup = $state.raw<Popup | null>(null);
+	/** Set once the map exists; the popup's overlay is attached to it. */
+	let olMap = $state.raw<OlMap | null>(null);
+	let popupOverlay: Overlay | null = null;
+	let popupRequest: AbortController | null = null;
+
+	/** Open the popup for a stand at `coordinate` and load its composition. */
+	function openPopup(props: Partial<StandProperties>, coordinate: number[]) {
+		closePopup();
+		const cadastralId = map.cadastralId;
+		if (!props.stand || !cadastralId) return;
+
+		const controller = new AbortController();
+		popupRequest = controller;
+		popup = { props, status: 'loading', composition: null, error: null };
+		popupOverlay?.setPosition(coordinate);
+
+		fetchComposition(cadastralId, props.stand, controller.signal).then(
+			async (composition) => {
+				if (popupRequest !== controller || !popup) return;
+				popup = { ...popup, status: 'ready', composition };
+				// The popup grew: keep it inside the map.
+				await tick();
+				popupOverlay?.panIntoView({ animation: { duration: 200 }, margin: 16 });
+			},
+			(error: unknown) => {
+				if (popupRequest !== controller || !popup) return;
+				const message =
+					error instanceof StandRequestError ? error.message : 'Koosseisu ei õnnestunud laadida.';
+				popup = { ...popup, status: 'error', error: message };
+			}
+		);
+	}
+
+	function closePopup() {
+		popupRequest?.abort();
+		popupRequest = null;
+		popup = null;
+		popupOverlay?.setPosition(undefined);
+	}
+
+	/** Attachment: the popup element becomes an OpenLayers overlay once the map exists. */
+	function attachPopup(element: HTMLElement) {
+		const target = olMap;
+		if (!target) return;
+		const overlay = new Overlay({
+			element,
+			positioning: 'bottom-center',
+			offset: [0, -12],
+			autoPan: { animation: { duration: 200 }, margin: 16 }
+		});
+		target.addOverlay(overlay);
+		popupOverlay = overlay;
+		return () => {
+			closePopup();
+			target.removeOverlay(overlay);
+			popupOverlay = null;
+		};
+	}
 
 	const ESTONIA = [25.0, 58.6]; // lon, lat
 	const LABEL_MIN_ZOOM = 14;
@@ -90,12 +172,17 @@
 			)
 		}));
 
-		// Stands: thin emerald outlines, names only when zoomed in.
+		// Stands: filled by main species group (spec 05 §4), a darker outline of the same colour
+		// so borders show on both basemaps, names only when zoomed in.
 		const labelMaxResolution = view.getResolutionForZoom(LABEL_MIN_ZOOM) * 1.001;
-		const standShape = new Style({
-			stroke: new Stroke({ color: '#047857', width: 1 }),
-			fill: new Fill({ color: 'rgba(16, 185, 129, 0.15)' })
-		});
+		const speciesStyles: Partial<Record<SpeciesGroupId, Style>> = {};
+		function standShape(feature: FeatureLike): Style {
+			const group = speciesGroup(feature.get('main_species_code'));
+			return (speciesStyles[group.id] ??= new Style({
+				fill: new Fill({ color: withAlpha(group.color, 0.45) }),
+				stroke: new Stroke({ color: darken(group.color, 0.6), width: 1 })
+			}));
+		}
 		const standName = standLabel();
 		const standsSource = new VectorSource();
 		const standsLayer = new VectorLayer({
@@ -103,7 +190,9 @@
 			visible: false,
 			declutter: true,
 			style: (feature, resolution) =>
-				resolution <= labelMaxResolution ? [standShape, withName(standName, feature)] : standShape
+				resolution <= labelMaxResolution
+					? [standShape(feature), withName(standName, feature)]
+					: standShape(feature)
 		});
 
 		// Parcel: a dark outline on a white halo, readable on the map and on the photo.
@@ -116,24 +205,58 @@
 			]
 		});
 
-		// Highlighted stand: amber, always named. Decluttered together with the stands layer
+		// Highlighted stand: a red outline on a white halo, no fill, so the species colour
+		// underneath stays visible; always named. Decluttered together with the stands layer
 		// and above it, so its name wins over the same stand's own label.
-		const highlightShape = new Style({
-			stroke: new Stroke({ color: '#d97706', width: 3 }),
-			fill: new Fill({ color: 'rgba(245, 158, 11, 0.3)' })
-		});
+		const highlightShape = [
+			new Style({ stroke: new Stroke({ color: '#ffffff', width: 7 }) }),
+			new Style({ stroke: new Stroke({ color: '#dc2626', width: 4 }) })
+		];
 		const highlightName = standLabel();
 		const highlightSource = new VectorSource();
 		const highlightLayer = new VectorLayer({
 			source: highlightSource,
 			declutter: true,
-			style: (feature) => [highlightShape, withName(highlightName, feature)]
+			style: (feature) => [...highlightShape, withName(highlightName, feature)]
 		});
 
-		const olMap = new OlMap({
+		const created = new OlMap({
 			target,
 			view,
 			layers: [...basemapLayers.flatMap((b) => b.layers), standsLayer, parcelLayer, highlightLayer]
+		});
+
+		/** The stand under `pixel`: the highlighted one first, then the visible stands. */
+		function standAt(pixel: Pixel): FeatureLike | null {
+			return (
+				created.forEachFeatureAtPixel(pixel, (feature) => feature, {
+					hitTolerance: 4,
+					layerFilter: (layer) =>
+						layer === highlightLayer || (layer === standsLayer && standsLayer.getVisible())
+				}) ?? null
+			);
+		}
+
+		created.on('singleclick', (event) => {
+			const feature = standAt(event.pixel);
+			if (!feature) {
+				closePopup();
+				return;
+			}
+			const props = feature.getProperties();
+			openPopup(
+				{
+					stand: props.stand,
+					main_species_code: props.main_species_code ?? null,
+					main_species: props.main_species ?? null,
+					area_ha: props.area_ha ?? null
+				},
+				event.coordinate
+			);
+		});
+		created.on('pointermove', (event) => {
+			if (event.dragging) return;
+			target.style.cursor = standAt(event.pixel) ? 'pointer' : '';
 		});
 
 		const sources: Record<MapLayer, VectorSource> = {
@@ -157,6 +280,11 @@
 		$effect(() => setFeatures(standsSource, map.stands));
 		$effect(() => standsLayer.setVisible(map.standsVisible));
 		$effect(() => setFeatures(highlightSource, map.highlight?.geojson ?? null));
+		// Another parcel (or a new conversation): the popup's stand is gone.
+		$effect(() => {
+			void map.cadastralId;
+			untrack(closePopup);
+		});
 
 		// Zooming. Runs after the effects above (they were created first), so the sources
 		// already hold the new features. Depends on `fitTarget` only: other state changes
@@ -176,11 +304,18 @@
 			});
 		});
 
-		return () => olMap.setTarget(undefined);
+		olMap = created;
+		return () => {
+			olMap = null;
+			created.setTarget(undefined);
+		};
 	}
 
 	function onkeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape') onclose();
+		if (event.key !== 'Escape') return;
+		// The popup first, the panel on the next Escape.
+		if (popup) closePopup();
+		else onclose();
 	}
 </script>
 
@@ -250,6 +385,81 @@
 					{/if}
 				</span>
 			</div>
+
+			{#if map.standsVisible && legend.length > 0}
+				<ul
+					class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
+					aria-label="Peapuuliigid"
+				>
+					{#each legend as row (row.group.id)}
+						<li class="flex items-center gap-2">
+							<span
+								class="size-3 shrink-0 rounded-sm border"
+								style:background-color={withAlpha(row.group.color, 0.7)}
+								style:border-color={darken(row.group.color, 0.6)}
+							></span>
+							<span class="flex-1">{row.group.label}</span>
+							<span class="text-stone-500 tabular-nums">{row.area}</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+
+		<!-- The stand popup: an OpenLayers overlay, positioned at the clicked point. -->
+		<div {@attach attachPopup}>
+			{#if popup}
+				{@const summary = standSummary(popup.props)}
+				<div
+					class="relative w-64 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
+					role="dialog"
+					aria-label="Eraldis {popup.props.stand}"
+				>
+					<button
+						type="button"
+						{@attach (button) => on(button, 'click', closePopup)}
+						aria-label="Sulge"
+						class="absolute top-1.5 right-1.5 rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+					>
+						✕
+					</button>
+					<p class="pr-6 font-semibold text-stone-900">{popup.props.stand}</p>
+					{#if summary}
+						<p class="text-stone-600">{summary}</p>
+					{/if}
+
+					<div
+						class="mt-2 max-h-64 overflow-y-auto border-t border-stone-100 pt-2"
+						aria-live="polite"
+					>
+						{#if popup.status === 'loading'}
+							<p class="text-stone-500">Laen koosseisu…</p>
+						{:else if popup.status === 'error'}
+							<p class="text-red-700">{popup.error}</p>
+						{:else if popup.composition}
+							{@const footer = compositionFooter(popup.composition)}
+							{#each popupStoreys(popup.composition) as storey, index (index)}
+								<p class="font-medium text-stone-800">{storey.heading}</p>
+								<ul class="mb-1.5 text-stone-600">
+									{#each storey.species as line, row (row)}
+										<li>{line}</li>
+									{/each}
+								</ul>
+							{:else}
+								<p class="text-stone-500">Registris pole koosseisu andmeid.</p>
+							{/each}
+							{#if footer}
+								<p class="mt-1 text-xs text-stone-500">{footer}</p>
+							{/if}
+						{/if}
+					</div>
+
+					<span
+						class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"
+						aria-hidden="true"
+					></span>
+				</div>
+			{/if}
 		</div>
 	</div>
 </aside>

@@ -71,7 +71,7 @@ One fill colour per main species group, defined once in `frontend/src/lib/map/sp
 | aspen | `HB` | haab | `#4fa3c7` |
 | black alder | `LM` | sanglepp | `#7b5ea7` |
 | grey alder | `LV` | hall lepp | `#c3a6e0` |
-| other conifers | `NU`, `LH`, `SD`, `TS`, `TO`, `JP` | muu okaspuu | `#5b7f2a` |
+| other conifers | `NU`, `LH`, `SD`, `TS`, `TO`, `JP`, `KD` | muu okaspuu | `#5b7f2a` |
 | other broadleaves | every other known code | muu lehtpuu | `#b8a98c` |
 | unknown | `null` or a code not in the list | teadmata | `#d6d3d1` |
 

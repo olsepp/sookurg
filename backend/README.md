@@ -52,6 +52,15 @@ curl http://localhost:8000/api/map/stands/21401:001:0123
 It runs the `list_forest_stands` tool with the same WFS client and cache as the chat, so the
 forest register is asked once whichever comes first.
 
+The map popup gets one stand's composition the same way, also without a model call:
+
+```sh
+curl http://localhost:8000/api/map/stands/21401:001:0123/SJ286-14
+# 200 {"cadastral_id", "stand", "area_ha", "mean_age", "inventory_date", "storeys": [...]}
+# 422 invalid cadastral number or stand name, 404 no such stand, 409 several stands with
+# this name, 503 the forest register did not respond
+```
+
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
 once per minute); until then they show raw codes.
@@ -66,7 +75,8 @@ app/
   logging.py         # JSON-lines logging
   api/
     chat.py          # POST /api/chat: validation, SSE encoding
-    map.py           # GET /api/map/stands/{cadastral_id}: stand polygons for the map
+    map.py           # GET /api/map/stands/{cadastral_id}[/{stand}]: stand polygons and one
+                     # stand's composition for the map
     deps.py          # shared dependencies (Anthropic client, ToolDeps); tests override them
   agent/             # UI-independent: yields events, knows nothing about HTTP
     chat.py          # run_turn(): the tool-use loop around streamed Claude calls
@@ -103,8 +113,8 @@ after that, tool calls get an error result, and if the model still insists the t
 
 Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, `tool_calls`), one
 `tool_call` per tool run, one `wfs_request` per WFS lookup (with `cache_hit`), one `map` per map
-event (`layer`, `feature_count`, `bytes`; no coordinates) and one `map_stands` per request to the
-stands endpoint.
+event (`layer`, `feature_count`, `bytes`; no coordinates), one `map_stands` per request to the
+stands endpoint and one `map_stand` per request to the composition endpoint.
 
 ## How to add a tool
 

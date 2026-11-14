@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from app.tools import stand_composition
-from app.tools.base import ToolDeps
+from app.tools.base import Citation, ToolDeps
 from app.tools.stand_composition import composition, parse_stand
 from tests.conftest import fixture_server, load_codes, load_fixture, make_wfs
 
@@ -63,7 +63,7 @@ async def test_sj286_14(settings) -> None:
     )
     # "shape" is the forest register's geometry field: the stand comes back with its polygon.
     assert lookup.url.params["propertyName"] == (
-        "id,kvartali_nr,eraldise_nr,pindala,keskm_vanus,invent_kp,shape"
+        "id,kvartali_nr,eraldise_nr,pindala,keskm_vanus,invent_kp,peapuuliik_kood,shape"
     )
     assert elements.url.params["typeNames"] == "metsaregister:eraldis_element"
     assert elements.url.params["CQL_FILTER"] == "eraldis_id=1688553"
@@ -86,7 +86,12 @@ async def test_stand_polygon_goes_to_the_map(settings) -> None:
     assert feature == {
         "type": "Feature",
         "geometry": saved["geometry"],
-        "properties": {"stand": "SJ286-14"},  # nothing else
+        "properties": {  # these four, nothing else
+            "stand": "SJ286-14",
+            "main_species_code": "MA",
+            "main_species": "mänd",
+            "area_ha": 1.1,
+        },
     }
 
 
@@ -95,7 +100,12 @@ async def test_stand_without_a_quarter_goes_to_the_map(settings) -> None:
     update = output.map
     assert (update.layer, update.cadastral_id, update.highlight) == ("stand", PRIVATE, "4")
     (feature,) = update.geojson["features"]
-    assert feature["properties"] == {"stand": "4"}
+    assert feature["properties"] == {
+        "stand": "4",
+        "main_species_code": "KS",
+        "main_species": "kask",
+        "area_ha": 3.2,
+    }
     assert feature["geometry"]["coordinates"]
 
 
@@ -274,3 +284,19 @@ def test_status_message() -> None:
     )
     assert status({"cadastral_id": STATE, "stand": "x' OR 1=1"}) == "Otsin eraldise koosseisu…"
     assert status({"cadastral_id": "bad", "stand": "14"}) == "Otsin eraldise koosseisu…"
+
+
+async def test_citation_gives_the_inventory_date(settings) -> None:
+    output, _ = await run({"cadastral_id": STATE, "stand": "SJ286-14"}, settings)
+    assert output.citation == Citation(
+        "Keskkonnaagentuur, metsaregister", "inventeeritud 01.01.2012"
+    )
+
+
+async def test_no_citation_without_data(settings) -> None:
+    not_found, _ = await run({"cadastral_id": STATE, "stand": "SJ286-999"}, settings)
+    ambiguous, _ = await run({"cadastral_id": STATE, "stand": "14"}, settings)
+    invalid, _ = await run({"cadastral_id": STATE, "stand": "SJ286 14"}, settings)
+    assert not_found.citation is None
+    assert ambiguous.citation is None
+    assert invalid.citation is None

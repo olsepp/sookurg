@@ -7,10 +7,17 @@ from anthropic import APIConnectionError, AuthenticationError, RateLimitError
 
 from app.agent import chat as agent
 from app.agent.chat import run_turn
-from app.agent.events import DoneEvent, ErrorEvent, MapEvent, StatusEvent, TextEvent
+from app.agent.events import (
+    DoneEvent,
+    ErrorEvent,
+    MapEvent,
+    SourceEvent,
+    StatusEvent,
+    TextEvent,
+)
 from app.agent.messages import ChatMessage
 from app.agent.prompts import load_prompt
-from app.tools.base import MapUpdate, Tool, ToolOutput
+from app.tools.base import Citation, MapUpdate, Tool, ToolOutput
 from app.tools.registry import ToolRegistry, default_registry
 from tests.conftest import FakeResponse, load_fixture, text, tool_call
 
@@ -106,6 +113,21 @@ PARCEL_MAP = MapEvent(
         ],
     },
 )
+CADASTRE_SOURCE = SourceEvent(
+    source="Maa- ja Ruumiamet, katastriregister", detail="muudetud 17.10.2026"
+)
+STANDS_SOURCE = SourceEvent(
+    source="Keskkonnaagentuur, metsaregister", detail="inventeeritud 2012–2022"
+)
+COMPOSITION_SOURCE = SourceEvent(
+    source="Keskkonnaagentuur, metsaregister", detail="inventeeritud 01.01.2012"
+)
+SJ286_14_PROPERTIES = {
+    "stand": "SJ286-14",
+    "main_species_code": "MA",
+    "main_species": "mänd",
+    "area_ha": 1.1,
+}
 
 
 def tool_results(call: dict) -> list[dict]:
@@ -140,6 +162,7 @@ async def test_one_tool_call_then_answer(fake_client, settings, deps, wfs_reques
         TextEvent(delta="Vaatan järele."),
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         PARCEL_MAP,  # after the tool run, before the next model call
+        CADASTRE_SOURCE,  # right after the tool's map event
         TextEvent(delta="\n\nKatastriüksuse pindala "),  # separated from the earlier text
         TextEvent(delta="on 634,88 ha."),
         DoneEvent(),
@@ -296,6 +319,7 @@ async def test_api_error_after_a_tool_call(fake_client, settings, deps) -> None:
     assert events == [
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         PARCEL_MAP,  # what already arrived stays on the map
+        CADASTRE_SOURCE,
         TextEvent(delta="Katastri"),
         ErrorEvent(message=agent.MSG_RATE_LIMIT),
         DoneEvent(),
@@ -338,12 +362,14 @@ async def test_parcel_question_calls_unit_and_stands_together(
     )
     events = await collect(fake_client, settings, deps)
 
-    stands_map = events[3]
+    stands_map = events[4]
     assert events == [
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         StatusEvent(message="Otsin metsaeraldisi katastriüksusel 21401:001:0123…"),
-        PARCEL_MAP,  # map events in tool_use order: unit, then stands
+        PARCEL_MAP,  # map and source events in tool_use order: unit, then stands
+        CADASTRE_SOURCE,
         stands_map,
+        STANDS_SOURCE,
         TextEvent(delta="Katastriüksusel on 255 eraldist."),
         DoneEvent(),
     ]
@@ -382,8 +408,9 @@ async def test_stand_composition_call(fake_client, settings, deps) -> None:
         "SJ286-14",
     )
     (feature,) = stand_map.geojson["features"]
-    assert feature["properties"] == {"stand": "SJ286-14"}
+    assert feature["properties"] == SJ286_14_PROPERTIES
     assert feature["geometry"]["type"] == "MultiPolygon"
+    assert events[2] == COMPOSITION_SOURCE
 
     (result,) = tool_results(fake_client.messages.calls[1])
     payload = json.loads(result["content"])
@@ -451,6 +478,7 @@ async def test_no_map_event_without_map_data(fake_client, settings, deps, call) 
     fake_client.script(tool_call(call), text("Vastus."))
     events = await collect(fake_client, settings, deps)
     assert "map" not in [e.type for e in events]
+    assert "source" not in [e.type for e in events]  # nothing found, nothing to cite
     assert events[-2:] == [TextEvent(delta="Vastus."), DoneEvent()]
 
 
@@ -471,6 +499,46 @@ async def test_no_map_event_from_a_failed_or_crashed_tool(fake_client, settings,
     )
     events = await collect(fake_client, settings, deps, registry)
     assert "map" not in [e.type for e in events]
+    assert "source" not in [e.type for e in events]
+
+
+async def test_source_events_follow_their_map_events_in_tool_use_order(
+    fake_client, settings, deps
+) -> None:
+    second_finished = asyncio.Event()
+
+    async def slow(tool_input, deps) -> ToolOutput:
+        await asyncio.wait_for(second_finished.wait(), timeout=1)
+        return ToolOutput(
+            model_result={"tool": "slow"},
+            map=MapUpdate("parcel", "21401:001:0123", EMPTY_COLLECTION),
+            citation=Citation("A", "muudetud 01.02.2026"),
+        )
+
+    async def fast(tool_input, deps) -> ToolOutput:
+        second_finished.set()
+        return ToolOutput(model_result={"tool": "fast"}, citation=Citation("B"))  # no map
+
+    registry = ToolRegistry([fake_tool("slow", slow), fake_tool("fast", fast)])
+    fake_client.script(tool_call(("tu_a", "slow", {}), ("tu_b", "fast", {})), text("Valmis."))
+    events = await collect(fake_client, settings, deps, registry)
+
+    assert [e.type for e in events] == [
+        "status",
+        "status",
+        "map",
+        "source",
+        "source",
+        "text",
+        "done",
+    ]
+    assert events[3:5] == [
+        SourceEvent(source="A", detail="muudetud 01.02.2026"),
+        SourceEvent(source="B", detail=None),
+    ]
+    # Citations are for the UI only.
+    sent = "\n".join(str(call["messages"]) for call in fake_client.messages.calls)
+    assert "muudetud 01.02.2026" not in sent
 
 
 async def test_logs_one_map_line_per_event_without_coordinates(
@@ -498,3 +566,10 @@ def test_system_prompt_covers_the_forest_tools() -> None:
     for name in ("list_forest_stands", "get_stand_composition", "Keskkonnaagentuur"):
         assert name in prompt
     assert "cannot look up forest stands" not in prompt
+
+
+def test_system_prompt_fixes_the_stand_table_format() -> None:
+    prompt = load_prompt("system")
+    assert 'header is exactly "Eraldis"' in prompt
+    assert "exactly as the tool returned it" in prompt
+    assert "do not add a separate sources section" in prompt

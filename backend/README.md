@@ -22,8 +22,10 @@ curl -N -X POST http://localhost:8000/api/chat \
 
 The response is a Server-Sent Events stream: `text` events (`{"delta": "..."}`), `status` events
 while a tool runs (`{"message": "Otsin katastriüksust 21401:001:0123…"}`), `map` events after a
-tool run that found something to show (see below), an optional `error` event
-(`{"message": "..."}`), and always a final `done` event. Try a parcel lookup with
+tool run that found something to show (see below), a `source` event after each tool run that
+found data (`{"source": "Keskkonnaagentuur, metsaregister", "detail": "inventeeritud 2012–2022"}`,
+for the sources line under the answer; right after that tool's `map` event), an optional `error`
+event (`{"message": "..."}`), and always a final `done` event. Try a parcel lookup with
 `"content": "Räägi katastriüksusest 21401:001:0123"`, or forest stands with
 `"content": "Millised eraldised on katastriüksusel 21401:001:0123?"`.
 
@@ -34,8 +36,9 @@ A `map` event carries geometry for the map panel; it goes to the browser only, n
 ```
 
 `layer` is `parcel` (the boundary; features have `properties.cadastral_id`), `stands` (all stand
-polygons; `properties.stand` is the stand name) or `stand` (one stand to highlight, its name in
-`highlight`). Coordinates are EPSG:4326, `[lon, lat]`. The 255-stand sample parcel is about 350 KB
+polygons) or `stand` (one stand to highlight, its name in `highlight`). Stand features have
+`properties.stand` (the name), `main_species_code` (`"MA"`), `main_species` (`"mänd"`) and
+`area_ha`. Coordinates are EPSG:4326, `[lon, lat]`. The 255-stand sample parcel is about 350 KB
 as one event.
 
 The map's "Eraldised" checkbox gets the stand polygons without a model call:
@@ -67,11 +70,12 @@ app/
     deps.py          # shared dependencies (Anthropic client, ToolDeps); tests override them
   agent/             # UI-independent: yields events, knows nothing about HTTP
     chat.py          # run_turn(): the tool-use loop around streamed Claude calls
-    events.py        # TextEvent, StatusEvent, MapEvent, ErrorEvent, DoneEvent
+    events.py        # TextEvent, StatusEvent, MapEvent, SourceEvent, ErrorEvent, DoneEvent
     messages.py      # ChatRequest / ChatMessage + history validation
     prompts/system.md
   tools/
-    base.py          # Tool, ToolOutput (model_result / is_error / map), MapUpdate, ToolDeps
+    base.py          # Tool, ToolOutput (model_result / is_error / map / citation), MapUpdate,
+                     # Citation, ToolDeps
     registry.py      # TOOLS list -> definitions for Claude, lookup by name
     validation.py    # shared cadastral number check (only validated values go into CQL)
     cadastral_unit.py     # get_cadastral_unit
@@ -90,8 +94,9 @@ tests/               # no test calls the Anthropic API or the live services
 ## The agent loop
 
 Each user turn runs `run_turn()`: stream Claude's answer, append its full content (thinking, text
-and `tool_use` blocks) unchanged, run any requested tools concurrently, yield a `map` event for
-each tool output that has a map update (in `tool_use` order), send all `tool_result` blocks back
+and `tool_use` blocks) unchanged, run any requested tools concurrently, yield a `map` event and
+then a `source` event for each tool output that has a map update or citation (in `tool_use`
+order), send all `tool_result` blocks back
 in one user message, repeat. At most `MAX_TOOL_CALLS_PER_TURN` (6) tool calls per turn;
 after that, tool calls get an error result, and if the model still insists the turn ends with an
 `error` event. Tool calls live only inside one turn: the browser sends text-only history.
@@ -113,6 +118,8 @@ stands endpoint.
      Return compact JSON in `model_result` with `source` and `fetched_at`, or `error` + `message`
      with `is_error=True`. Put any geometry in `map` (a `MapUpdate`: layer, cadastral number,
      FeatureCollection), never in `model_result`; it reaches the browser as a `map` event.
+     For found data, set `citation` (a `Citation`: source name and an Estonian date note); it
+     reaches the browser as a `source` event.
    - Use `deps.wfs` (shared client with cache and retry), `deps.settings` and `deps.codes`
      (code lists; call `deps.codes.ensure_loaded(...)` before using them).
 2. Add it to `TOOLS` in `app/tools/registry.py`.

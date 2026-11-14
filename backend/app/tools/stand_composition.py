@@ -12,16 +12,18 @@ import re
 from collections import defaultdict
 
 from app.tools.base import (
+    Citation,
     MapUpdate,
     Tool,
     ToolDeps,
     ToolOutput,
+    estonian_date,
     feature_collection,
     round_ha,
     to_date,
     utc_timestamp,
 )
-from app.tools.forest_stands import SOURCE, service_unavailable, stand_name
+from app.tools.forest_stands import SOURCE, map_properties, service_unavailable, stand_name
 from app.tools.validation import invalid_cadastral_id, normalize_id, shown
 from app.wfs.client import WfsError
 
@@ -38,6 +40,7 @@ STAND_FIELDS = (
     "pindala",
     "keskm_vanus",
     "invent_kp",
+    "peapuuliik_kood",
     GEOMETRY_FIELD,
 )
 
@@ -191,10 +194,12 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     result["fetched_at"] = utc_timestamp(min(found.fetched_at, elements.fetched_at))
 
     name = result["stand"]
-    polygon = feature_collection([(found.features[0].get("geometry"), {"stand": name})])
+    polygon = feature_collection([(found.features[0].get("geometry"), map_properties(stand, deps))])
+    inventory = estonian_date(result["inventory_date"])
     return ToolOutput(
         model_result=result,
         map=MapUpdate("stand", cadastral_id, polygon, highlight=name) if polygon else None,
+        citation=Citation(SOURCE, f"inventeeritud {inventory}" if inventory else None),
     )
 
 

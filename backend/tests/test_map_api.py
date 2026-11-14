@@ -25,7 +25,10 @@ def test_stands_of_a_parcel(api, deps, wfs_requests, app_logs) -> None:
     assert body["geojson"]["type"] == "FeatureCollection"
     features = body["geojson"]["features"]
     assert len(features) == 255
-    assert all(set(f["properties"]) == {"stand"} for f in features)
+    assert all(
+        set(f["properties"]) == {"stand", "main_species_code", "main_species", "area_ha"}
+        for f in features
+    )
     assert "SJ286-14" in {f["properties"]["stand"] for f in features}
     assert all(f["geometry"]["type"] == "MultiPolygon" for f in features)
 

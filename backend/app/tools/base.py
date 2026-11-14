@@ -17,7 +17,8 @@ class MapUpdate:
 
     ``geojson`` is a FeatureCollection in EPSG:4326 (``[lon, lat]``). ``parcel`` features have
     ``properties.cadastral_id``; ``stands`` and ``stand`` features have ``properties.stand``
-    (the stand name). ``highlight`` is the stand name for ``layer="stand"``.
+    (the stand name), ``main_species_code``, ``main_species`` and ``area_ha``.
+    ``highlight`` is the stand name for ``layer="stand"``.
     """
 
     layer: Literal["parcel", "stands", "stand"]
@@ -40,17 +41,31 @@ def feature_collection(features: list[tuple[dict | None, dict]]) -> dict | None:
 
 
 @dataclass(frozen=True)
+class Citation:
+    """Where a tool's data came from, shown under the answer. Goes to the browser as a
+    ``source`` event, never to Claude.
+
+    ``source`` names the register (``Keskkonnaagentuur, metsaregister``); ``detail`` is a short
+    Estonian note on the data date (``muudetud 17.10.2026``, ``inventeeritud 2012–2022``).
+    """
+
+    source: str
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
 class ToolOutput:
     """The result of one tool run.
 
     ``model_result`` is the compact JSON sent to Claude: data with ``source`` and
-    ``fetched_at``, or ``error`` + ``message``. ``map`` is for the map panel and is never
-    sent to Claude; errors and not-found results have none.
+    ``fetched_at``, or ``error`` + ``message``. ``map`` and ``citation`` are for the UI and
+    are never sent to Claude; errors and not-found results have neither.
     """
 
     model_result: dict
     is_error: bool = False
     map: MapUpdate | None = None
+    citation: Citation | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +113,14 @@ def to_date(value: object) -> str | None:
         return None
     match = re.match(r"\d{4}-\d{2}-\d{2}", value, re.ASCII)
     return match.group(0) if match else None
+
+
+def estonian_date(iso_date: str | None) -> str | None:
+    """``2026-10-17`` -> ``17.10.2026``; None stays None."""
+    if not iso_date:
+        return None
+    year, month, day = iso_date.split("-")
+    return f"{day}.{month}.{year}"
 
 
 def round_ha(value: object) -> float | None:

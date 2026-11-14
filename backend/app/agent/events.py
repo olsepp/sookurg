@@ -31,6 +31,17 @@ class MapEvent(BaseModel):
     highlight: str | None = None  # the stand name for layer "stand"
 
 
+class SourceEvent(BaseModel):
+    """Where a tool's data came from, for the sources line under the answer.
+
+    For the UI only; it is never sent to the model.
+    """
+
+    type: Literal["source"] = "source"
+    source: str  # e.g. "Keskkonnaagentuur, metsaregister"
+    detail: str | None = None  # Estonian, e.g. "inventeeritud 2012–2022"
+
+
 class ErrorEvent(BaseModel):
     type: Literal["error"] = "error"
     message: str  # Estonian, safe to show to the user
@@ -40,4 +51,4 @@ class DoneEvent(BaseModel):
     type: Literal["done"] = "done"
 
 
-Event = TextEvent | StatusEvent | MapEvent | ErrorEvent | DoneEvent
+Event = TextEvent | StatusEvent | MapEvent | SourceEvent | ErrorEvent | DoneEvent

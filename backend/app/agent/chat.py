@@ -15,7 +15,15 @@ import anthropic
 from anthropic import AsyncAnthropic
 from anthropic.types import Message, ToolUseBlock
 
-from app.agent.events import DoneEvent, ErrorEvent, Event, MapEvent, StatusEvent, TextEvent
+from app.agent.events import (
+    DoneEvent,
+    ErrorEvent,
+    Event,
+    MapEvent,
+    SourceEvent,
+    StatusEvent,
+    TextEvent,
+)
 from app.agent.messages import ChatMessage
 from app.agent.prompts import load_prompt
 from app.config import Settings
@@ -135,10 +143,15 @@ async def run_turn(
         for (index, _, _), (result, _) in zip(pending, outcomes, strict=True):
             results[index] = result
 
-        # Map updates go to the UI only, in tool_use order, before the next model call.
+        # Map updates and citations go to the UI only, in tool_use order, before the next
+        # model call: each tool's map event, then its source event.
         for _, output in outcomes:
-            if output is not None and output.map is not None and not output.is_error:
+            if output is None or output.is_error:
+                continue
+            if output.map is not None:
                 yield _map_event(output.map)
+            if output.citation is not None:
+                yield SourceEvent(source=output.citation.source, detail=output.citation.detail)
 
         # All tool_result blocks of one response go back in one user message.
         working.append({"role": "user", "content": results})

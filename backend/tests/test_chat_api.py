@@ -1,6 +1,6 @@
 import json
 
-from app.agent.events import MapEvent
+from app.agent.events import MapEvent, SourceEvent
 from app.api.chat import to_sse
 from app.api.deps import get_anthropic_client, get_tool_deps
 from app.main import app
@@ -62,6 +62,8 @@ def test_chat_streams_status_while_a_tool_runs(api, fake_client, deps) -> None:
     assert response.text == (
         'event: status\ndata: {"message": "Otsin katastriüksust 21401:001:0123…"}\n\n'
         f"event: map\ndata: {json.dumps(map_data)}\n\n"
+        'event: source\ndata: {"source": "Maa- ja Ruumiamet, katastriregister", '
+        '"detail": "muudetud 17.10.2026"}\n\n'
         'event: text\ndata: {"delta": "Pindala on 634,88 ha."}\n\n'
         "event: done\ndata: {}\n\n"
     )
@@ -77,4 +79,12 @@ def test_to_sse_for_a_map_event() -> None:
     assert to_sse(event) == (
         'event: map\ndata: {"layer": "stand", "cadastral_id": "21401:001:0123", '
         '"geojson": {"type": "FeatureCollection", "features": []}, "highlight": "SJ286-14"}\n\n'
+    )
+
+
+def test_to_sse_for_a_source_event() -> None:
+    event = SourceEvent(source="Keskkonnaagentuur, metsaregister", detail="inventeeritud 2012–2022")
+    assert to_sse(event) == (
+        'event: source\ndata: {"source": "Keskkonnaagentuur, metsaregister", '
+        '"detail": "inventeeritud 2012–2022"}\n\n'
     )

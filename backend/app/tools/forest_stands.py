@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
 
 from app.tools.base import (
+    Citation,
     MapUpdate,
     Tool,
     ToolDeps,
@@ -59,6 +60,28 @@ def stand_name(quarter: object, number: object) -> str:
     if quarter in NO_QUARTER:
         return str(number)
     return f"{quarter}-{number}"
+
+
+def map_properties(row: dict, deps: ToolDeps) -> dict:
+    """A stand's properties on the map: name, main species (code and name) and area.
+
+    For the species colours, the legend and the popup; never sent to the model.
+    """
+    code = row.get("peapuuliik_kood")
+    return {
+        "stand": stand_name(row.get("kvartali_nr"), row.get("eraldise_nr")),
+        "main_species_code": code if isinstance(code, str) and code else None,
+        "main_species": deps.codes.name("species", code) if code else None,
+        "area_ha": round_ha(row.get("pindala")),
+    }
+
+
+def inventory_citation(first_year: str | None, last_year: str | None) -> Citation:
+    """``inventeeritud 2012–2022``, or one year when they are equal."""
+    if not first_year or not last_year:
+        return Citation(SOURCE)
+    years = first_year if first_year == last_year else f"{first_year}–{last_year}"
+    return Citation(SOURCE, f"inventeeritud {years}")
 
 
 def service_unavailable() -> ToolOutput:
@@ -120,16 +143,15 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     model_result = summarize(rows, cadastral_id, deps, fetched_at)
     polygons = feature_collection(
         [
-            (
-                feature.get("geometry"),
-                {"stand": stand_name(row.get("kvartali_nr"), row.get("eraldise_nr"))},
-            )
+            (feature.get("geometry"), map_properties(row, deps))
             for feature, row in zip(features, rows, strict=True)
         ]
     )
+    oldest, newest = model_result["oldest_inventory"], model_result["newest_inventory"]
     return ToolOutput(
         model_result=model_result,
         map=MapUpdate("stands", cadastral_id, polygons) if polygons else None,
+        citation=inventory_citation(oldest and oldest[:4], newest and newest[:4]),
     )
 
 

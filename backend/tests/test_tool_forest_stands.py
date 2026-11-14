@@ -7,7 +7,7 @@ import pytest
 
 from app.codes import CodeLists
 from app.tools import forest_stands
-from app.tools.base import ToolDeps
+from app.tools.base import Citation, ToolDeps
 from tests.conftest import fixture_server, load_codes, load_fixture, make_wfs
 
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -132,15 +132,24 @@ async def test_geometry_stays_out_of_the_model_result(settings) -> None:
     serialized = json.dumps(output.model_result, ensure_ascii=False)
     for leaked in ("coordinates", "1688553", "sys_id", "tagavara_y", "tuleohu", "puude_arv"):
         assert leaked not in serialized
-    # The polygons are kept separately, for the map: only the stand name goes with them.
+    # The polygons are kept separately, for the map: with the stand name, main species and area.
     update = output.map
     assert (update.layer, update.cadastral_id, update.highlight) == ("stands", STATE, None)
     assert update.geojson["type"] == "FeatureCollection"
     features = update.geojson["features"]
     assert len(features) == 255
     assert all(set(f) == {"type", "geometry", "properties"} for f in features)
-    assert all(set(f["properties"]) == {"stand"} for f in features)
-    assert "SJ286-14" in {f["properties"]["stand"] for f in features}
+    assert all(
+        set(f["properties"]) == {"stand", "main_species_code", "main_species", "area_ha"}
+        for f in features
+    )
+    by_stand = {f["properties"]["stand"]: f["properties"] for f in features}
+    assert by_stand["SJ286-14"] == {
+        "stand": "SJ286-14",
+        "main_species_code": "MA",
+        "main_species": "mänd",
+        "area_ha": 1.1,
+    }
     assert all(f["geometry"]["type"] == "MultiPolygon" for f in features)
 
 
@@ -279,3 +288,33 @@ def test_status_message() -> None:
 
 def fixture_stands(cadastral_id: str) -> list[dict]:
     return load_fixture(f"metsaregister/eraldis_{cadastral_id.replace(':', '-')}.json")["features"]
+
+
+async def test_citation_gives_the_inventory_years(settings) -> None:
+    output, _ = await run(STATE, settings)
+    assert output.citation == Citation(
+        "Keskkonnaagentuur, metsaregister", "inventeeritud 2012–2022"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "detail"),
+    [
+        ("2012", "2022", "inventeeritud 2012–2022"),
+        ("2019", "2019", "inventeeritud 2019"),
+        (None, None, None),
+    ],
+)
+def test_inventory_citation(first, last, detail) -> None:
+    assert forest_stands.inventory_citation(first, last) == Citation(
+        "Keskkonnaagentuur, metsaregister", detail
+    )
+
+
+async def test_no_citation_without_data(settings) -> None:
+    no_stands, _ = await run(NO_STANDS, settings)
+    invalid, _ = await run("21401:1:123", settings)
+    failed, _ = await run(STATE, settings, handler=lambda r: httpx.Response(503))
+    assert no_stands.citation is None
+    assert invalid.citation is None
+    assert failed.citation is None

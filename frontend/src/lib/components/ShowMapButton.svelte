@@ -15,7 +15,7 @@
 	<button
 		type="button"
 		onclick={() => map.show()}
-		class="relative flex h-11 shrink-0 items-center gap-2 rounded-xl border border-stone-300 bg-white px-3.5 font-medium text-stone-700 hover:border-emerald-700 hover:text-emerald-900"
+		class="relative flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium text-stone-600 hover:bg-stone-100 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
 		{...rest}
 	>
 		<svg

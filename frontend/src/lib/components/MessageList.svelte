@@ -32,7 +32,7 @@
 </script>
 
 <div {@attach autoScroll} {onscroll} class="min-h-0 flex-1 overflow-y-auto">
-	<ol class="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6" aria-label="Vestlus">
+	<ol class="mx-auto flex max-w-3xl flex-col gap-7 px-4 py-6" aria-label="Vestlus">
 		{#each messages as message, i (message.id)}
 			{@const last = i === messages.length - 1}
 			<li>

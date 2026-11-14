@@ -14,6 +14,8 @@
 	import { Fill, Stroke, Style, Text } from 'ol/style';
 	import View from 'ol/View';
 	import { tick, untrack } from 'svelte';
+	import { cubicOut } from 'svelte/easing';
+	import { fly, slide, type TransitionConfig } from 'svelte/transition';
 	import { on } from 'svelte/events';
 	import type { FeatureCollection, MapLayer, StandProperties } from '#lib/chat/types.js';
 	import { fetchComposition, StandRequestError, type StandComposition } from '#lib/map/api.js';
@@ -319,170 +321,190 @@
 		if (popup) closePopup();
 		else onclose();
 	}
+
+	/**
+	 * Opening and closing. Side by side (`lg`), the panel grows from the right edge while the
+	 * chat column narrows; its content keeps its final width (pinned right), so the map is
+	 * the right size from the first frame. Full screen, the panel slides in from the right.
+	 */
+	function panelTransition(node: HTMLElement): TransitionConfig {
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
+		if (matchMedia('(min-width: 64rem)').matches) {
+			return slide(node, { axis: 'x', duration: 280, easing: cubicOut });
+		}
+		return fly(node, { x: node.offsetWidth, opacity: 1, duration: 260, easing: cubicOut });
+	}
 </script>
 
 <svelte:window {onkeydown} />
 
+<!-- `global`: the panel is shown by an {#if} in the parent, not in this component. -->
 <aside
-	class="fixed inset-0 z-20 flex flex-col bg-white lg:static lg:z-auto lg:w-[min(56rem,55%)] lg:shrink-0 lg:border-l lg:border-stone-200"
+	transition:panelTransition|global
+	class="fixed inset-0 z-20 bg-white lg:relative lg:inset-auto lg:z-auto lg:w-[min(56rem,55%)] lg:shrink-0 lg:overflow-hidden lg:border-l lg:border-stone-200"
 	aria-labelledby="map-panel-title"
 >
-	<header class="flex items-center justify-between gap-4 border-b border-stone-200 px-4 py-3">
-		<h2 id="map-panel-title" class="truncate text-lg font-semibold text-stone-800">
-			Kaart
-			{#if map.cadastralId}
-				<span class="font-normal text-stone-500">· {map.cadastralId}</span>
-			{/if}
-		</h2>
-		<button
-			type="button"
-			onclick={onclose}
-			{@attach (button) => button.focus()}
-			aria-label="Sulge kaart"
-			class="rounded-lg px-2.5 py-1 text-stone-600 hover:bg-stone-100"
-		>
-			✕
-		</button>
-	</header>
+	<!-- At its final width from the start, pinned to the right edge while the panel opens. -->
+	<div class="flex h-full flex-col lg:absolute lg:inset-y-0 lg:right-0 lg:w-[min(56rem,55vw)]">
+		<header class="border-b border-spruce-950 bg-spruce-900 text-white">
+			<div class="flex h-15 items-center justify-between gap-4 px-4">
+				<h2 id="map-panel-title" class="truncate text-lg font-semibold">
+					Kaart
+					{#if map.cadastralId}
+						<span class="font-normal text-lichen-100/70">· {map.cadastralId}</span>
+					{/if}
+				</h2>
+				<button
+					type="button"
+					onclick={onclose}
+					{@attach (button) => button.focus()}
+					aria-label="Sulge kaart"
+					class="rounded-lg px-2.5 py-1 text-lichen-100 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-lichen-200"
+				>
+					✕
+				</button>
+			</div>
+		</header>
 
-	<div class="relative min-h-0 flex-1">
-		<div {@attach createMap} class="map h-full w-full" role="region" aria-label="Kaart"></div>
+		<div class="relative min-h-0 flex-1">
+			<div {@attach createMap} class="map h-full w-full" role="region" aria-label="Kaart"></div>
 
-		<div
-			class="absolute top-2 left-2 flex flex-col gap-2 rounded-lg border border-stone-200 bg-white/95 p-2 text-sm text-stone-700 shadow-sm"
-		>
 			<div
-				class="flex overflow-hidden rounded-md border border-stone-300"
-				role="group"
-				aria-label="Aluskaart"
+				class="absolute top-2 left-2 flex flex-col gap-2 rounded-lg border border-stone-200 bg-white/95 p-2 text-sm text-stone-700 shadow-sm"
 			>
-				{#each BASEMAPS as { id, label } (id)}
-					<button
-						type="button"
-						onclick={() => (basemap = id)}
-						aria-pressed={basemap === id}
-						class="px-3 py-1 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
-					>
-						{label}
-					</button>
-				{/each}
-			</div>
-
-			<div class="flex items-center gap-2 px-0.5">
-				<label class="flex items-center gap-2 has-disabled:text-stone-400">
-					<input
-						type="checkbox"
-						checked={map.standsVisible}
-						disabled={map.cadastralId === null || map.standsStatus === 'empty'}
-						onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
-						class="rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300"
-					/>
-					{map.standsStatus === 'loading' ? 'Eraldised (laen…)' : 'Eraldised'}
-				</label>
-				<span class="text-xs" aria-live="polite">
-					{#if map.standsStatus === 'empty'}
-						<span class="text-stone-500">Eraldisi pole</span>
-					{:else if map.standsStatus === 'error'}
-						<span class="text-red-700">Laadimine ebaõnnestus</span>
-					{/if}
-				</span>
-			</div>
-
-			{#if map.standsVisible && legend.length > 0}
-				<ul
-					class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
-					aria-label="Peapuuliigid"
-				>
-					{#each legend as row (row.group.id)}
-						<li class="flex items-center gap-2">
-							<span
-								class="size-3 shrink-0 rounded-sm border"
-								style:background-color={withAlpha(row.group.color, 0.7)}
-								style:border-color={darken(row.group.color, 0.6)}
-							></span>
-							<span class="flex-1">{row.group.label}</span>
-							<span class="text-stone-500 tabular-nums">{row.area}</span>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-
-			{#if map.highlight}
-				<div class="flex items-center gap-2 border-t border-stone-200 px-0.5 pt-2 text-xs">
-					<span
-						class="size-3 shrink-0 rounded-sm border-2 border-red-600 bg-white"
-						aria-hidden="true"
-					></span>
-					<span class="flex-1">
-						Esile tõstetud: <span class="font-medium">{map.highlight.name}</span>
-					</span>
-					<button
-						type="button"
-						onclick={() => map.clearHighlight()}
-						aria-label="Eemalda esiletõstmine"
-						title="Eemalda esiletõstmine"
-						class="rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
-					>
-						✕
-					</button>
-				</div>
-			{/if}
-		</div>
-
-		<!-- The stand popup: an OpenLayers overlay, positioned at the clicked point. -->
-		<div {@attach attachPopup}>
-			{#if popup}
-				{@const summary = standSummary(popup.props)}
 				<div
-					class="relative w-64 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
-					role="dialog"
-					aria-label="Eraldis {popup.props.stand}"
+					class="flex overflow-hidden rounded-md border border-stone-300"
+					role="group"
+					aria-label="Aluskaart"
 				>
-					<button
-						type="button"
-						{@attach (button) => on(button, 'click', closePopup)}
-						aria-label="Sulge"
-						class="absolute top-1.5 right-1.5 rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
-					>
-						✕
-					</button>
-					<p class="pr-6 font-semibold text-stone-900">{popup.props.stand}</p>
-					{#if summary}
-						<p class="text-stone-600">{summary}</p>
-					{/if}
-
-					<div
-						class="mt-2 max-h-64 overflow-y-auto border-t border-stone-100 pt-2"
-						aria-live="polite"
-					>
-						{#if popup.status === 'loading'}
-							<p class="text-stone-500">Laen koosseisu…</p>
-						{:else if popup.status === 'error'}
-							<p class="text-red-700">{popup.error}</p>
-						{:else if popup.composition}
-							{@const footer = compositionFooter(popup.composition)}
-							{#each popupStoreys(popup.composition) as storey, index (index)}
-								<p class="font-medium text-stone-800">{storey.heading}</p>
-								<ul class="mb-1.5 text-stone-600">
-									{#each storey.species as line, row (row)}
-										<li>{line}</li>
-									{/each}
-								</ul>
-							{:else}
-								<p class="text-stone-500">Registris pole koosseisu andmeid.</p>
-							{/each}
-							{#if footer}
-								<p class="mt-1 text-xs text-stone-500">{footer}</p>
-							{/if}
-						{/if}
-					</div>
-
-					<span
-						class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"
-						aria-hidden="true"
-					></span>
+					{#each BASEMAPS as { id, label } (id)}
+						<button
+							type="button"
+							onclick={() => (basemap = id)}
+							aria-pressed={basemap === id}
+							class="px-3 py-1 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
+						>
+							{label}
+						</button>
+					{/each}
 				</div>
-			{/if}
+
+				<div class="flex items-center gap-2 px-0.5">
+					<label class="flex items-center gap-2 has-disabled:text-stone-400">
+						<input
+							type="checkbox"
+							checked={map.standsVisible}
+							disabled={map.cadastralId === null || map.standsStatus === 'empty'}
+							onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
+							class="rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300"
+						/>
+						{map.standsStatus === 'loading' ? 'Eraldised (laen…)' : 'Eraldised'}
+					</label>
+					<span class="text-xs" aria-live="polite">
+						{#if map.standsStatus === 'empty'}
+							<span class="text-stone-500">Eraldisi pole</span>
+						{:else if map.standsStatus === 'error'}
+							<span class="text-red-700">Laadimine ebaõnnestus</span>
+						{/if}
+					</span>
+				</div>
+
+				{#if map.standsVisible && legend.length > 0}
+					<ul
+						class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
+						aria-label="Peapuuliigid"
+					>
+						{#each legend as row (row.group.id)}
+							<li class="flex items-center gap-2">
+								<span
+									class="size-3 shrink-0 rounded-sm border"
+									style:background-color={withAlpha(row.group.color, 0.7)}
+									style:border-color={darken(row.group.color, 0.6)}
+								></span>
+								<span class="flex-1">{row.group.label}</span>
+								<span class="text-stone-500 tabular-nums">{row.area}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+
+				{#if map.highlight}
+					<div class="flex items-center gap-2 border-t border-stone-200 px-0.5 pt-2 text-xs">
+						<span
+							class="size-3 shrink-0 rounded-sm border-2 border-red-600 bg-white"
+							aria-hidden="true"
+						></span>
+						<span class="flex-1">
+							Esile tõstetud: <span class="font-medium">{map.highlight.name}</span>
+						</span>
+						<button
+							type="button"
+							onclick={() => map.clearHighlight()}
+							aria-label="Eemalda esiletõstmine"
+							title="Eemalda esiletõstmine"
+							class="rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+						>
+							✕
+						</button>
+					</div>
+				{/if}
+			</div>
+
+			<!-- The stand popup: an OpenLayers overlay, positioned at the clicked point. -->
+			<div {@attach attachPopup}>
+				{#if popup}
+					{@const summary = standSummary(popup.props)}
+					<div
+						class="relative w-64 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
+						role="dialog"
+						aria-label="Eraldis {popup.props.stand}"
+					>
+						<button
+							type="button"
+							{@attach (button) => on(button, 'click', closePopup)}
+							aria-label="Sulge"
+							class="absolute top-1.5 right-1.5 rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+						>
+							✕
+						</button>
+						<p class="pr-6 font-semibold text-stone-900">{popup.props.stand}</p>
+						{#if summary}
+							<p class="text-stone-600">{summary}</p>
+						{/if}
+
+						<div
+							class="mt-2 max-h-64 overflow-y-auto border-t border-stone-100 pt-2"
+							aria-live="polite"
+						>
+							{#if popup.status === 'loading'}
+								<p class="text-stone-500">Laen koosseisu…</p>
+							{:else if popup.status === 'error'}
+								<p class="text-red-700">{popup.error}</p>
+							{:else if popup.composition}
+								{@const footer = compositionFooter(popup.composition)}
+								{#each popupStoreys(popup.composition) as storey, index (index)}
+									<p class="font-medium text-stone-800">{storey.heading}</p>
+									<ul class="mb-1.5 text-stone-600">
+										{#each storey.species as line, row (row)}
+											<li>{line}</li>
+										{/each}
+									</ul>
+								{:else}
+									<p class="text-stone-500">Registris pole koosseisu andmeid.</p>
+								{/each}
+								{#if footer}
+									<p class="mt-1 text-xs text-stone-500">{footer}</p>
+								{/if}
+							{/if}
+						</div>
+
+						<span
+							class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"
+							aria-hidden="true"
+						></span>
+					</div>
+				{/if}
+			</div>
 		</div>
 	</div>
 </aside>

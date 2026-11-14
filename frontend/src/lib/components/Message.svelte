@@ -56,7 +56,7 @@
 {#if message.role === 'user'}
 	<div class="flex justify-end">
 		<p
-			class="max-w-[85%] rounded-2xl rounded-br-sm bg-emerald-800 px-4 py-2.5 whitespace-pre-wrap text-white"
+			class="max-w-[85%] rounded-2xl rounded-br-md bg-spruce-800 px-4 py-2.5 leading-relaxed whitespace-pre-wrap text-white shadow-[0_1px_2px_rgb(16_40_30/0.18)]"
 		>
 			{message.content}
 		</p>
@@ -70,42 +70,84 @@
 				<div
 					bind:this={prose}
 					{onclick}
-					class="prose prose-sm max-w-none prose-stone prose-a:text-emerald-800 prose-table:text-sm"
+					class="prose max-w-none prose-stone prose-p:leading-relaxed prose-a:text-emerald-800 prose-strong:text-stone-900 prose-table:my-0 prose-table:text-sm prose-thead:border-stone-200 prose-tr:border-stone-100 prose-th:bg-stone-50 prose-th:px-3 prose-th:py-2 prose-th:font-medium prose-th:whitespace-nowrap prose-th:text-stone-600 prose-td:px-3 prose-td:py-2 prose-td:whitespace-nowrap"
 				>
 					<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitised by DOMPurify -->
 					{@html html}
 				</div>
 			{:else if streaming}
 				<p class="flex items-center gap-2 text-sm text-stone-500" aria-live="polite">
-					<span class="size-2 animate-pulse rounded-full bg-emerald-700"></span>
+					<span class="size-1.5 animate-pulse rounded-full bg-spruce-800"></span>
 					{message.status ?? 'Mõtlen…'}
 				</p>
 			{/if}
 
 			{#if message.stopped}
-				<p class="mt-2 text-xs text-stone-500">Vastamine peatati.</p>
+				<p class="mt-3 text-xs text-stone-500 italic">Vastamine peatati.</p>
 			{/if}
 			{#if message.error}
-				<p
-					class="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-					role="alert"
+				<div
+					class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
 				>
-					{message.error}
-				</p>
-				{#if onretry}
-					<button
-						type="button"
-						onclick={onretry}
-						class="mt-2 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+					<svg
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+						class="size-4 shrink-0"
+						aria-hidden="true"
 					>
-						Proovi uuesti
-					</button>
-				{/if}
+						<circle cx="12" cy="12" r="9" />
+						<path d="M12 7.5v5.5M12 16.5h.01" />
+					</svg>
+					<p class="min-w-0 flex-1" role="alert">{message.error}</p>
+					{#if onretry}
+						<button
+							type="button"
+							onclick={onretry}
+							class="flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+						>
+							<svg
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="size-3.5"
+								aria-hidden="true"
+							>
+								<path
+									d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.6L4 15.5M4 20v-4.5h4.5"
+								/>
+							</svg>
+							Proovi uuesti
+						</button>
+					{/if}
+				</div>
 			{/if}
 			{#if message.sources?.length}
-				<p class="mt-2 text-xs text-stone-500">
-					<span class="font-medium">Allikad:</span>
-					{formatSources(message.sources)}
+				<p class="mt-3 flex gap-1.5 text-xs leading-relaxed text-stone-500">
+					<svg
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.8"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						class="mt-0.5 size-3.5 shrink-0"
+						aria-hidden="true"
+					>
+						<ellipse cx="12" cy="6" rx="7" ry="2.5" />
+						<path
+							d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"
+						/>
+					</svg>
+					<span
+						><span class="font-medium text-stone-600">Allikad:</span>
+						{formatSources(message.sources)}</span
+					>
 				</p>
 			{/if}
 		</div>

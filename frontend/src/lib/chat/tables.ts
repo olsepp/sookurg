@@ -20,14 +20,15 @@ export interface EnhanceOptions {
 	standNames: ReadonlySet<string> | null;
 }
 
+const FRAME_CLASS = 'table-frame';
 const SCROLL_CLASS = 'table-scroll';
 const TOGGLE_CLASS = 'table-toggle';
 const LINK_CLASS = 'stand-link';
 
 export function enhanceTables(container: HTMLElement, options: EnhanceOptions): void {
 	container.querySelectorAll('table').forEach((table, index) => {
-		const wrapper = wrap(table);
-		collapse(table, wrapper, index, options);
+		const frame = wrap(table);
+		collapse(table, frame, index, options);
 		linkStands(table, options.standNames);
 	});
 }
@@ -44,20 +45,26 @@ export function tableAction(target: EventTarget | null): TableAction | null {
 	return null;
 }
 
-/** The table in a sideways-scrolling box (added once). */
+/**
+ * The table in a framed box (added once): the frame holds a sideways-scrolling box with the
+ * table, and the "show all" button as its footer when there is one.
+ */
 function wrap(table: HTMLTableElement): HTMLElement {
 	const parent = table.parentElement!;
-	if (parent.classList.contains(SCROLL_CLASS)) return parent;
-	const wrapper = document.createElement('div');
-	wrapper.className = `${SCROLL_CLASS} overflow-x-auto`;
-	parent.insertBefore(wrapper, table);
-	wrapper.append(table);
-	return wrapper;
+	if (parent.classList.contains(SCROLL_CLASS)) return parent.parentElement!;
+	const frame = document.createElement('div');
+	frame.className = `${FRAME_CLASS} my-4 overflow-hidden rounded-xl border border-stone-200 bg-white`;
+	const scroll = document.createElement('div');
+	scroll.className = `${SCROLL_CLASS} overflow-x-auto`;
+	parent.insertBefore(frame, table);
+	frame.append(scroll);
+	scroll.append(table);
+	return frame;
 }
 
 function collapse(
 	table: HTMLTableElement,
-	wrapper: HTMLElement,
+	frame: HTMLElement,
 	index: number,
 	{ collapse, expanded }: EnhanceOptions
 ): void {
@@ -66,25 +73,20 @@ function collapse(
 	const open = expanded.has(index);
 	rows.forEach((row, i) => (row.hidden = long && !open && i >= COLLAPSED_ROWS));
 
-	let toggle = wrapper.nextElementSibling;
-	if (!(toggle instanceof HTMLButtonElement && toggle.classList.contains(TOGGLE_CLASS))) {
-		toggle = null;
-	}
+	let toggle = frame.querySelector<HTMLButtonElement>(`:scope > button.${TOGGLE_CLASS}`);
 	if (!long) {
 		toggle?.remove();
 		return;
 	}
 	if (!toggle) {
 		toggle = document.createElement('button');
-		const button = toggle as HTMLButtonElement;
-		button.type = 'button';
-		button.className = `${TOGGLE_CLASS} not-prose -mt-4 mb-4 text-sm font-medium text-emerald-800 hover:underline`;
-		wrapper.after(button);
+		toggle.type = 'button';
+		toggle.className = `${TOGGLE_CLASS} block w-full border-t border-stone-200 bg-stone-50 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-stone-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700`;
+		frame.append(toggle);
 	}
-	const button = toggle as HTMLButtonElement;
-	button.dataset.table = String(index);
-	button.textContent = open ? 'Näita vähem' : `Näita kõiki (${rows.length})`;
-	button.setAttribute('aria-expanded', String(open));
+	toggle.dataset.table = String(index);
+	toggle.textContent = open ? 'Näita vähem' : `Näita kõiki (${rows.length})`;
+	toggle.setAttribute('aria-expanded', String(open));
 }
 
 /**

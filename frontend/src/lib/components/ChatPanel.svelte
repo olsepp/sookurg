@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { ChatStore } from '#lib/chat/store.svelte.js';
 	import ChatInput from './ChatInput.svelte';
+	import Crane from './Crane.svelte';
 	import MapPanel from './MapPanel.svelte';
 	import MessageList from './MessageList.svelte';
 	import ShowMapButton from './ShowMapButton.svelte';
@@ -31,15 +32,31 @@
 <!-- Chat on the left; the map panel, when open, on the right (full screen below `lg`). -->
 <div class="flex h-full min-h-0">
 	<section class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-stone-50" aria-label="Vestlus">
-		<header class="border-b border-stone-200 bg-white">
-			<div class="mx-auto flex max-w-3xl items-center justify-between gap-4 px-4 py-3">
-				<h1 class="text-lg font-semibold text-emerald-900">Sookurg</h1>
+		<header class="border-b border-spruce-950 bg-spruce-900 text-white">
+			<div class="mx-auto flex h-15 max-w-3xl items-center justify-between gap-4 px-4">
+				<div class="flex min-w-0 items-center gap-3">
+					<span class="grid size-9 shrink-0 place-items-center rounded-lg bg-lichen-200">
+						<Crane part="head" cell={4} />
+					</span>
+					<h1 class="text-xl leading-tight font-semibold tracking-tight">Sookurg</h1>
+				</div>
 				<button
 					type="button"
 					onclick={() => chat.reset()}
 					disabled={chat.messages.length === 0}
-					class="rounded-lg px-3 py-1.5 text-sm text-stone-600 hover:bg-stone-100 disabled:invisible"
+					class="flex shrink-0 items-center gap-1.5 rounded-full bg-lichen-200 px-4 py-1.5 text-sm font-semibold text-spruce-900 hover:bg-lichen-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lichen-200 disabled:invisible"
 				>
+					<svg
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="2.4"
+						stroke-linecap="round"
+						class="size-4"
+						aria-hidden="true"
+					>
+						<path d="M12 5v14M5 12h14" />
+					</svg>
 					Uus vestlus
 				</button>
 			</div>

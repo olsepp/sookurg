@@ -1,5 +1,8 @@
 <script lang="ts">
 	import './layout.css';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { onMount, untrack } from 'svelte';
 	import favicon from '#lib/assets/favicon.svg';
 	import { AuthStore } from '#lib/auth/store.svelte.js';
@@ -16,7 +19,15 @@
 	setChat(
 		new ChatStore({
 			saving: () => auth.user !== null,
-			onConversation: (update) => history.upsert(update)
+			onConversation: (update) => {
+				history.upsert(update);
+				// A new chat got its ID: give it its URL without a reload. Only from `/`, so
+				// later turns (already at /c/<id>) and other pages are left alone. `reset: false`
+				// keeps the focus in the input and the scroll position while the answer streams.
+				if (page.route.id === '/(chat)') {
+					void goto(resolve('/(chat)/c/[id]', { id: update.id }), { replace: true, reset: false });
+				}
+			}
 		})
 	);
 

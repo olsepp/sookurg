@@ -87,6 +87,8 @@ export class ChatStore {
 	conversationId = $state<string | null>(null);
 	/** A saved conversation is being opened. */
 	loading = $state(false);
+	/** A short note for the empty chat area, e.g. "Vestlust ei leitud.". Cleared by the next action. */
+	notice = $state<string | null>(null);
 	/** What the map panel shows: fed by the `map` events of this conversation. */
 	readonly map = new MapState();
 
@@ -119,6 +121,7 @@ export class ChatStore {
 	async send(text: string): Promise<void> {
 		const content = text.trim();
 		if (!content || this.streaming || this.loading || this.#retrying) return;
+		this.notice = null;
 
 		this.#mode ??= this.#saving() ? 'saved' : 'anonymous';
 		const saved = this.#mode === 'saved';
@@ -266,6 +269,7 @@ export class ChatStore {
 
 	#clear(): void {
 		this.stop();
+		this.notice = null;
 		this.#openToken++;
 		this.messages = [];
 		this.map.clear();

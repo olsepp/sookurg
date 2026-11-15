@@ -8,7 +8,7 @@
 
 	// Logged in (already, or just now): back to the chat.
 	$effect(() => {
-		if (auth.user) void goto(resolve('/'), { replace: true });
+		if (auth.user) void goto(resolve('/(chat)'), { replace: true });
 	});
 </script>
 
@@ -24,7 +24,7 @@
 				>Loo konto</a
 			>
 		</p>
-		<a href={resolve('/')} class="text-stone-500 hover:text-stone-800 hover:underline"
+		<a href={resolve('/(chat)')} class="text-stone-500 hover:text-stone-800 hover:underline"
 			>Tagasi vestlusesse</a
 		>
 	{/snippet}

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../http';
 import type { ConversationSummary, HistoryApi } from './api';
-import { groupByDate, HistoryStore, SEARCH_DEBOUNCE_MS } from './store.svelte';
+import { groupByDate } from './groups';
+import { HistoryStore, SEARCH_DEBOUNCE_MS } from './store.svelte';
 
 function summary(id: string, updated_at = '2026-11-15T10:00:00+02:00'): ConversationSummary {
 	return { id, title: `Vestlus ${id}`, created_at: '2026-11-01T10:00:00+02:00', updated_at };

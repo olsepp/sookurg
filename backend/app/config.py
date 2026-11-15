@@ -35,6 +35,17 @@ class Settings(BaseSettings):
     # Forest tools: at most this many stands in a list_forest_stands result (largest first)
     max_stands_in_result: int = 60
 
+    # Database (accounts and chat history). Nothing connects at startup, so the app still
+    # starts without Postgres; endpoints that need it answer 503.
+    database_url: str = "postgresql+asyncpg://sookurg:sookurg@localhost:5432/sookurg"
+
+    # Accounts: fixed session lifetime (not sliding); set the cookie's Secure flag behind HTTPS
+    session_ttl_days: int = 30
+    session_cookie_secure: bool = False
+
+    # Chat history: the conversation list holds at most this many (newest first)
+    conversation_list_limit: int = 200
+
     # Logging
     log_level: str = "INFO"
     log_message_content: bool = False

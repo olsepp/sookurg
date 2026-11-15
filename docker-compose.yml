@@ -1,0 +1,25 @@
+# Local development only: Postgres for accounts and chat history. The backend and frontend
+# run outside Docker (uv / npm). Start with `docker compose up -d db`.
+services:
+  db:
+    image: postgres:18
+    environment:
+      # Local dev credentials, never use these anywhere else.
+      POSTGRES_USER: sookurg
+      POSTGRES_PASSWORD: sookurg
+      POSTGRES_DB: sookurg
+    ports:
+      - "5432:5432"
+    volumes:
+      # Postgres 18 images keep their data in a versioned folder under /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+      # Creates the sookurg_test database for the DB tests on first start.
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sookurg -d sookurg"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

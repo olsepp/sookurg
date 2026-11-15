@@ -1,4 +1,5 @@
-"""Shared test helpers: a fake Anthropic client and an app client wired to it."""
+"""Shared test helpers: a fake Anthropic client, a fake WFS, in-memory repositories, and an
+app client wired to all of them."""
 
 import copy
 import json
@@ -15,13 +16,14 @@ from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from fastapi.testclient import TestClient
 
 from app import main as app_main
-from app.api.deps import get_anthropic_client
+from app.api.deps import get_anthropic_client, get_conversation_repo, get_user_repo
 from app.codes import LAYERS, CodeLists, parse_layer
 from app.config import Settings
 from app.main import app
 from app.tools.base import ToolDeps
 from app.wfs.cache import TtlCache
 from app.wfs.client import WfsClient
+from tests.fakes import FakeConversationRepo, FakeDb, FakeUserRepo
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -227,9 +229,20 @@ def fake_client() -> FakeClient:
 
 
 @pytest.fixture
-def api(fake_client: FakeClient, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def fake_db() -> FakeDb:
+    """The in-memory database behind the ``api`` client. ``fake_db.down = True`` simulates
+    Postgres being unreachable."""
+    return FakeDb()
+
+
+@pytest.fixture
+def api(
+    fake_client: FakeClient, fake_db: FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[TestClient]:
     with offline_app(monkeypatch, fixture_server) as client:
         app.dependency_overrides[get_anthropic_client] = lambda: fake_client
+        app.dependency_overrides[get_user_repo] = lambda: FakeUserRepo(fake_db)
+        app.dependency_overrides[get_conversation_repo] = lambda: FakeConversationRepo(fake_db)
         yield client
     app.dependency_overrides.clear()
 

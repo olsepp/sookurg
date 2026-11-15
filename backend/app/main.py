@@ -9,9 +9,11 @@ from anthropic import AsyncAnthropic
 from fastapi import FastAPI
 
 from app.api.chat import router as chat_router
+from app.api.errors import install_error_handlers
 from app.api.map import router as map_router
 from app.codes import CodeLists
 from app.config import get_settings
+from app.db.engine import create_engine, create_session_factory
 from app.logging import setup_logging
 from app.wfs.cache import TtlCache
 from app.wfs.client import WfsClient
@@ -35,6 +37,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Never fails: if the forest register is down, tools retry loading later.
     app.state.codes = CodeLists()
     await app.state.codes.load(app.state.wfs, settings.forest_wfs_url)
+    # Does not connect: Postgres may be down, and only the endpoints that need it fail (503).
+    app.state.db_engine = create_engine(settings.database_url)
+    app.state.db_sessions = create_session_factory(app.state.db_engine)
     log.info(
         "startup",
         extra={
@@ -49,12 +54,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         },
     )
     yield
+    await app.state.db_engine.dispose()
     await http.aclose()
     if app.state.anthropic is not None:
         await app.state.anthropic.close()
 
 
 app = FastAPI(title="Forest chatbot API", lifespan=lifespan)
+install_error_handlers(app)
 app.include_router(chat_router)
 app.include_router(map_router)
 

@@ -1,0 +1,238 @@
+"""In-memory ``UserRepo`` and ``ConversationRepo`` with the same behaviour as the Postgres
+ones (``tests/test_repo_contract.py`` runs the same tests against both).
+
+Both repos share one ``FakeDb``. Set ``db.down = True`` to make every call raise
+``DatabaseUnavailable``.
+"""
+
+import uuid
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+
+from app.db.repo import (
+    PLACEHOLDER_ERROR,
+    Answer,
+    Conversation,
+    ConversationSummary,
+    DatabaseUnavailable,
+    DuplicateEmail,
+    LastTurnNotRetryable,
+    StoredMessage,
+    TurnConflict,
+    User,
+)
+
+
+class FakeClock:
+    """A clock that moves one second forward on every call, so timestamps are distinct and
+    ordered. ``advance`` / ``set`` move it explicitly."""
+
+    def __init__(self, start: datetime | None = None) -> None:
+        self.now = start or datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        self.now += timedelta(seconds=1)
+        return self.now
+
+    def advance(self, **delta: float) -> None:
+        self.now += timedelta(**delta)
+
+    def set(self, now: datetime) -> None:
+        self.now = now
+
+
+@dataclass
+class _Session:
+    user_id: uuid.UUID
+    expires_at: datetime
+
+
+@dataclass
+class _Conversation:
+    summary: ConversationSummary
+    user_id: uuid.UUID
+    messages: list[StoredMessage] = field(default_factory=list)
+
+
+@dataclass
+class FakeDb:
+    clock: FakeClock = field(default_factory=FakeClock)
+    down: bool = False
+    users: dict[uuid.UUID, User] = field(default_factory=dict)
+    sessions: dict[bytes, _Session] = field(default_factory=dict)
+    conversations: dict[uuid.UUID, _Conversation] = field(default_factory=dict)
+    # The next append_turn raises TurnConflict, as if another tab stored a turn just before.
+    conflict_next_append: bool = False
+
+    def check(self) -> None:
+        if self.down:
+            raise DatabaseUnavailable()
+
+
+class FakeUserRepo:
+    def __init__(self, db: FakeDb) -> None:
+        self.db = db
+
+    async def create_user(self, email: str, password_hash: str) -> User:
+        self.db.check()
+        if any(u.email == email for u in self.db.users.values()):
+            raise DuplicateEmail()
+        user = User(uuid.uuid4(), email, password_hash, self.db.clock())
+        self.db.users[user.id] = user
+        return user
+
+    async def get_user_by_email(self, email: str) -> User | None:
+        self.db.check()
+        return next((u for u in self.db.users.values() if u.email == email), None)
+
+    async def get_user(self, user_id: uuid.UUID) -> User | None:
+        self.db.check()
+        return self.db.users.get(user_id)
+
+    async def update_password_hash(self, user_id: uuid.UUID, password_hash: str) -> None:
+        self.db.check()
+        if user := self.db.users.get(user_id):
+            self.db.users[user_id] = replace(user, password_hash=password_hash)
+
+    async def create_session(
+        self, token_hash: bytes, user_id: uuid.UUID, expires_at: datetime
+    ) -> None:
+        self.db.check()
+        self.db.sessions[token_hash] = _Session(user_id, expires_at)
+
+    async def get_session_user(self, token_hash: bytes) -> User | None:
+        self.db.check()
+        session = self.db.sessions.get(token_hash)
+        if session is None:
+            return None
+        if session.expires_at <= self.db.clock():
+            del self.db.sessions[token_hash]
+            return None
+        return self.db.users.get(session.user_id)
+
+    async def delete_session(self, token_hash: bytes) -> None:
+        self.db.check()
+        self.db.sessions.pop(token_hash, None)
+
+
+def _matches(conversation: _Conversation, query: str) -> bool:
+    """ILIKE '%query%' with the pattern characters escaped: a plain case-insensitive
+    substring test."""
+    needle = query.lower()
+    return needle in conversation.summary.title.lower() or any(
+        needle in message.content.lower() for message in conversation.messages
+    )
+
+
+class FakeConversationRepo:
+    def __init__(self, db: FakeDb) -> None:
+        self.db = db
+
+    def _owned(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> _Conversation | None:
+        found = self.db.conversations.get(conversation_id)
+        return found if found is not None and found.user_id == user_id else None
+
+    def _touch(self, conversation: _Conversation, **changes: object) -> None:
+        conversation.summary = replace(conversation.summary, updated_at=self.db.clock(), **changes)
+
+    async def create_conversation(self, user_id: uuid.UUID, title: str) -> ConversationSummary:
+        self.db.check()
+        now = self.db.clock()
+        summary = ConversationSummary(uuid.uuid4(), title, now, now)
+        self.db.conversations[summary.id] = _Conversation(summary, user_id)
+        return summary
+
+    async def list_conversations(
+        self, user_id: uuid.UUID, limit: int, query: str | None = None
+    ) -> list[ConversationSummary]:
+        self.db.check()
+        found = [
+            c
+            for c in self.db.conversations.values()
+            if c.user_id == user_id and (not query or _matches(c, query))
+        ]
+        found.sort(key=lambda c: (c.summary.updated_at, c.summary.created_at), reverse=True)
+        return [c.summary for c in found[:limit]]
+
+    async def get_conversation(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID
+    ) -> Conversation | None:
+        self.db.check()
+        found = self._owned(user_id, conversation_id)
+        if found is None:
+            return None
+        s = found.summary
+        return Conversation(s.id, s.title, s.created_at, s.updated_at, list(found.messages))
+
+    async def rename_conversation(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, title: str
+    ) -> ConversationSummary | None:
+        self.db.check()
+        found = self._owned(user_id, conversation_id)
+        if found is None:
+            return None
+        self._touch(found, title=title)
+        return found.summary
+
+    async def delete_conversation(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
+        self.db.check()
+        if self._owned(user_id, conversation_id) is None:
+            return False
+        del self.db.conversations[conversation_id]
+        return True
+
+    async def delete_all_conversations(self, user_id: uuid.UUID) -> None:
+        self.db.check()
+        for key in [k for k, c in self.db.conversations.items() if c.user_id == user_id]:
+            del self.db.conversations[key]
+
+    async def append_turn(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, content: str
+    ) -> int | None:
+        self.db.check()
+        found = self._owned(user_id, conversation_id)
+        if found is None:
+            return None
+        if self.db.conflict_next_append:
+            self.db.conflict_next_append = False
+            raise TurnConflict()
+        position = len(found.messages)
+        found.messages += [
+            StoredMessage(position, "user", content),
+            StoredMessage(position + 1, "assistant", "", error=PLACEHOLDER_ERROR),
+        ]
+        self._touch(found)
+        return position + 1
+
+    async def finish_turn(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, position: int, answer: Answer
+    ) -> bool:
+        self.db.check()
+        found = self._owned(user_id, conversation_id)
+        if found is None or position >= len(found.messages):
+            return False
+        if found.messages[position].role != "assistant":
+            return False
+        found.messages[position] = StoredMessage(
+            position,
+            "assistant",
+            answer.content,
+            error=answer.error,
+            stopped=answer.stopped,
+            sources=answer.sources,
+            stands_parcel=answer.stands_parcel,
+            map_events=answer.map_events,
+        )
+        self._touch(found)
+        return True
+
+    async def delete_last_turn(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
+        self.db.check()
+        found = self._owned(user_id, conversation_id)
+        if found is None:
+            return False
+        last = found.messages[-1] if found.messages else None
+        if last is None or last.role != "assistant" or last.error is None or last.stopped:
+            raise LastTurnNotRetryable()
+        del found.messages[-2:]
+        return True

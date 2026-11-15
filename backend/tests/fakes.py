@@ -94,11 +94,9 @@ class FakeUserRepo:
         if user := self.db.users.get(user_id):
             self.db.users[user_id] = replace(user, password_hash=password_hash)
 
-    async def create_session(
-        self, token_hash: bytes, user_id: uuid.UUID, expires_at: datetime
-    ) -> None:
+    async def create_session(self, token_hash: bytes, user_id: uuid.UUID, ttl: timedelta) -> None:
         self.db.check()
-        self.db.sessions[token_hash] = _Session(user_id, expires_at)
+        self.db.sessions[token_hash] = _Session(user_id, self.db.clock() + ttl)
 
     async def get_session_user(self, token_hash: bytes) -> User | None:
         self.db.check()

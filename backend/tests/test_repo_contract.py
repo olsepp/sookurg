@@ -109,7 +109,7 @@ async def test_update_password_hash(repos: Repos) -> None:
 
 async def test_session_lookup_and_delete(repos: Repos) -> None:
     user = await make_user(repos)
-    await repos.users.create_session(b"token-1", user.id, repos.clock.now + timedelta(days=30))
+    await repos.users.create_session(b"token-1", user.id, timedelta(days=30))
     assert await repos.users.get_session_user(b"token-1") == user
     assert await repos.users.get_session_user(b"other") is None
     await repos.users.delete_session(b"token-1")
@@ -120,7 +120,7 @@ async def test_session_lookup_and_delete(repos: Repos) -> None:
 async def test_expired_session_is_deleted_when_found(repos: Repos) -> None:
     user = await make_user(repos)
     start = repos.clock.now
-    await repos.users.create_session(b"token-1", user.id, start + timedelta(days=30))
+    await repos.users.create_session(b"token-1", user.id, timedelta(days=30))
     repos.clock.advance(days=31)
     assert await repos.users.get_session_user(b"token-1") is None
     # Back before the expiry: still gone, because the expired row was deleted.

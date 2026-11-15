@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 import asyncpg
@@ -114,9 +114,9 @@ class UserRepo(Protocol):
 
     async def update_password_hash(self, user_id: uuid.UUID, password_hash: str) -> None: ...
 
-    async def create_session(
-        self, token_hash: bytes, user_id: uuid.UUID, expires_at: datetime
-    ) -> None: ...
+    async def create_session(self, token_hash: bytes, user_id: uuid.UUID, ttl: timedelta) -> None:
+        """A session that expires ``ttl`` from now (by the repo's clock)."""
+        ...
 
     async def get_session_user(self, token_hash: bytes) -> User | None:
         """The user of a session that has not expired. An expired session found here is
@@ -279,16 +279,12 @@ class PgUserRepo(_PgRepo):
                 update(m.User).where(m.User.id == user_id).values(password_hash=password_hash)
             )
 
-    async def create_session(
-        self, token_hash: bytes, user_id: uuid.UUID, expires_at: datetime
-    ) -> None:
+    async def create_session(self, token_hash: bytes, user_id: uuid.UUID, ttl: timedelta) -> None:
+        now = self._clock()
         async with self._tx() as s:
             s.add(
                 m.Session(
-                    token_hash=token_hash,
-                    user_id=user_id,
-                    created_at=self._clock(),
-                    expires_at=expires_at,
+                    token_hash=token_hash, user_id=user_id, created_at=now, expires_at=now + ttl
                 )
             )
 

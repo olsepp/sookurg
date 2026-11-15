@@ -8,6 +8,7 @@ import httpx
 from anthropic import AsyncAnthropic
 from fastapi import FastAPI
 
+from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.errors import install_error_handlers
 from app.api.map import router as map_router
@@ -62,6 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Forest chatbot API", lifespan=lifespan)
 install_error_handlers(app)
+app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(map_router)
 

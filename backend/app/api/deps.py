@@ -3,10 +3,11 @@
 from typing import Annotated
 
 from anthropic import AsyncAnthropic
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 
+from app.auth import SESSION_COOKIE, hash_token
 from app.config import Settings, get_settings
-from app.db.repo import ConversationRepo, PgConversationRepo, PgUserRepo, UserRepo
+from app.db.repo import ConversationRepo, PgConversationRepo, PgUserRepo, User, UserRepo
 from app.tools.base import ToolDeps
 
 
@@ -31,3 +32,34 @@ def get_user_repo(request: Request) -> UserRepo:
 def get_conversation_repo(request: Request) -> ConversationRepo:
     """Conversations and their messages in Postgres. Tests override this too."""
     return PgConversationRepo(request.app.state.db_sessions)
+
+
+async def get_current_user_optional(
+    request: Request, users: Annotated[UserRepo, Depends(get_user_repo)]
+) -> User | None:
+    """The logged-in user, or None (no cookie, or an unknown or expired session). Raises
+    ``DatabaseUnavailable`` (→ 503) only when there is a cookie to check."""
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return None
+    return await users.get_session_user(hash_token(token))
+
+
+async def get_current_user(
+    user: Annotated[User | None, Depends(get_current_user_optional)],
+) -> User:
+    if user is None:
+        raise HTTPException(status_code=401, detail="Palun logi sisse.")
+    return user
+
+
+def check_origin(request: Request) -> None:
+    """CSRF guard for mutating endpoints, on top of the cookie's SameSite=Lax: an ``Origin``
+    header, when present, must be the request's own origin. The dev proxy keeps the
+    browser's ``Host``, so same-origin requests through it pass."""
+    origin = request.headers.get("origin")
+    if origin is None:
+        return
+    own = f"{request.url.scheme}://{request.url.netloc}"
+    if origin.rstrip("/").lower() != own.lower():
+        raise HTTPException(status_code=403, detail="Päring tuli võõralt lehelt.")

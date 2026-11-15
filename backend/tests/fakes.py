@@ -5,10 +5,12 @@ Both repos share one ``FakeDb``. Set ``db.down = True`` to make every call raise
 ``DatabaseUnavailable``.
 """
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
+from app.auth import hash_token
 from app.db.repo import (
     PLACEHOLDER_ERROR,
     Answer,
@@ -64,7 +66,34 @@ class FakeDb:
     # The next append_turn raises TurnConflict, as if another tab stored a turn just before.
     conflict_next_append: bool = False
 
-    def check(self) -> None:
+    # --- Sync helpers for setting up API tests (no argon2, no event loop) ---
+
+    def add_user(self, email: str = "oliver@example.ee") -> User:
+        user = User(uuid.uuid4(), email, "not-a-real-hash", self.clock())
+        self.users[user.id] = user
+        return user
+
+    def add_session(self, user_id: uuid.UUID, token: str) -> None:
+        self.sessions[hash_token(token)] = _Session(user_id, self.clock() + timedelta(days=30))
+
+    def add_conversation(
+        self,
+        user_id: uuid.UUID,
+        title: str = "Vestlus",
+        messages: list[StoredMessage] | None = None,
+    ) -> ConversationSummary:
+        now = self.clock()
+        summary = ConversationSummary(uuid.uuid4(), title, now, now)
+        self.conversations[summary.id] = _Conversation(summary, user_id, list(messages or []))
+        return summary
+
+    def messages(self, conversation_id: uuid.UUID) -> list[StoredMessage]:
+        return self.conversations[conversation_id].messages
+
+    async def io(self) -> None:
+        """Every repo call starts here: a real suspension point, like a network round trip
+        (so cancellation tests can't pass by accident), and the "database down" switch."""
+        await asyncio.sleep(0)
         if self.down:
             raise DatabaseUnavailable()
 
@@ -74,7 +103,7 @@ class FakeUserRepo:
         self.db = db
 
     async def create_user(self, email: str, password_hash: str) -> User:
-        self.db.check()
+        await self.db.io()
         if any(u.email == email for u in self.db.users.values()):
             raise DuplicateEmail()
         user = User(uuid.uuid4(), email, password_hash, self.db.clock())
@@ -82,24 +111,24 @@ class FakeUserRepo:
         return user
 
     async def get_user_by_email(self, email: str) -> User | None:
-        self.db.check()
+        await self.db.io()
         return next((u for u in self.db.users.values() if u.email == email), None)
 
     async def get_user(self, user_id: uuid.UUID) -> User | None:
-        self.db.check()
+        await self.db.io()
         return self.db.users.get(user_id)
 
     async def update_password_hash(self, user_id: uuid.UUID, password_hash: str) -> None:
-        self.db.check()
+        await self.db.io()
         if user := self.db.users.get(user_id):
             self.db.users[user_id] = replace(user, password_hash=password_hash)
 
     async def create_session(self, token_hash: bytes, user_id: uuid.UUID, ttl: timedelta) -> None:
-        self.db.check()
+        await self.db.io()
         self.db.sessions[token_hash] = _Session(user_id, self.db.clock() + ttl)
 
     async def get_session_user(self, token_hash: bytes) -> User | None:
-        self.db.check()
+        await self.db.io()
         session = self.db.sessions.get(token_hash)
         if session is None:
             return None
@@ -109,7 +138,7 @@ class FakeUserRepo:
         return self.db.users.get(session.user_id)
 
     async def delete_session(self, token_hash: bytes) -> None:
-        self.db.check()
+        await self.db.io()
         self.db.sessions.pop(token_hash, None)
 
 
@@ -134,7 +163,7 @@ class FakeConversationRepo:
         conversation.summary = replace(conversation.summary, updated_at=self.db.clock(), **changes)
 
     async def create_conversation(self, user_id: uuid.UUID, title: str) -> ConversationSummary:
-        self.db.check()
+        await self.db.io()
         now = self.db.clock()
         summary = ConversationSummary(uuid.uuid4(), title, now, now)
         self.db.conversations[summary.id] = _Conversation(summary, user_id)
@@ -143,7 +172,7 @@ class FakeConversationRepo:
     async def list_conversations(
         self, user_id: uuid.UUID, limit: int, query: str | None = None
     ) -> list[ConversationSummary]:
-        self.db.check()
+        await self.db.io()
         found = [
             c
             for c in self.db.conversations.values()
@@ -153,19 +182,20 @@ class FakeConversationRepo:
         return [c.summary for c in found[:limit]]
 
     async def get_conversation(
-        self, user_id: uuid.UUID, conversation_id: uuid.UUID
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, *, map_events: bool = True
     ) -> Conversation | None:
-        self.db.check()
+        await self.db.io()
         found = self._owned(user_id, conversation_id)
         if found is None:
             return None
         s = found.summary
-        return Conversation(s.id, s.title, s.created_at, s.updated_at, list(found.messages))
+        messages = [m if map_events else replace(m, map_events=[]) for m in found.messages]
+        return Conversation(s.id, s.title, s.created_at, s.updated_at, messages)
 
     async def rename_conversation(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, title: str
     ) -> ConversationSummary | None:
-        self.db.check()
+        await self.db.io()
         found = self._owned(user_id, conversation_id)
         if found is None:
             return None
@@ -173,21 +203,21 @@ class FakeConversationRepo:
         return found.summary
 
     async def delete_conversation(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
-        self.db.check()
+        await self.db.io()
         if self._owned(user_id, conversation_id) is None:
             return False
         del self.db.conversations[conversation_id]
         return True
 
     async def delete_all_conversations(self, user_id: uuid.UUID) -> None:
-        self.db.check()
+        await self.db.io()
         for key in [k for k, c in self.db.conversations.items() if c.user_id == user_id]:
             del self.db.conversations[key]
 
     async def append_turn(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, content: str
     ) -> int | None:
-        self.db.check()
+        await self.db.io()
         found = self._owned(user_id, conversation_id)
         if found is None:
             return None
@@ -205,7 +235,7 @@ class FakeConversationRepo:
     async def finish_turn(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, position: int, answer: Answer
     ) -> bool:
-        self.db.check()
+        await self.db.io()
         found = self._owned(user_id, conversation_id)
         if found is None or position >= len(found.messages):
             return False
@@ -225,7 +255,7 @@ class FakeConversationRepo:
         return True
 
     async def delete_last_turn(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
-        self.db.check()
+        await self.db.io()
         found = self._owned(user_id, conversation_id)
         if found is None:
             return False

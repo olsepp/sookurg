@@ -288,6 +288,13 @@ async def test_finish_turn_updates_the_placeholder(repos: Repos) -> None:
     assert saved.stands_parcel == "21401:001:0123"
     assert saved.map_events == [map_event]
 
+    # Without map events (for building the model history): everything but the geometry.
+    light = await convs.get_conversation(user.id, conv.id, map_events=False)
+    assert light is not None
+    assert light.messages[position].map_events == []
+    assert light.messages[position].sources == sources
+    assert light.messages[position].content == "Seal on 3 eraldist."
+
 
 async def test_delete_last_turn_rules(repos: Repos) -> None:
     user = await make_user(repos)

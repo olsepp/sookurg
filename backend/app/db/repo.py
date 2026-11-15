@@ -138,9 +138,10 @@ class ConversationRepo(Protocol):
         ...
 
     async def get_conversation(
-        self, user_id: uuid.UUID, conversation_id: uuid.UUID
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, *, map_events: bool = True
     ) -> Conversation | None:
-        """With all messages in position order, including their ``map_events``."""
+        """With all messages in position order. Their ``map_events`` (large) are loaded only
+        when ``map_events`` is true, otherwise left empty."""
         ...
 
     async def rename_conversation(
@@ -341,8 +342,19 @@ class PgConversationRepo(_PgRepo):
             return [_summary(row) for row in await s.execute(stmt)]
 
     async def get_conversation(
-        self, user_id: uuid.UUID, conversation_id: uuid.UUID
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, *, map_events: bool = True
     ) -> Conversation | None:
+        columns = [
+            m.Message.position,
+            m.Message.role,
+            m.Message.content,
+            m.Message.error,
+            m.Message.stopped,
+            m.Message.sources,
+            m.Message.stands_parcel,
+        ]
+        if map_events:
+            columns.append(m.Message.map_events)
         async with self._tx() as s:
             head = (
                 await s.execute(
@@ -351,24 +363,12 @@ class PgConversationRepo(_PgRepo):
             ).first()
             if head is None:
                 return None
-            rows = await s.scalars(
-                select(m.Message)
+            rows = await s.execute(
+                select(*columns)
                 .where(m.Message.conversation_id == conversation_id)
                 .order_by(m.Message.position)
             )
-            messages = [
-                StoredMessage(
-                    position=r.position,
-                    role=r.role,
-                    content=r.content,
-                    error=r.error,
-                    stopped=r.stopped,
-                    sources=r.sources,
-                    stands_parcel=r.stands_parcel,
-                    map_events=r.map_events,
-                )
-                for r in rows
-            ]
+            messages = [StoredMessage(**row._asdict()) for row in rows]
         return Conversation(
             id=head.id,
             title=head.title,

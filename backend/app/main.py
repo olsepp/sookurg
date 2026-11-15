@@ -10,11 +10,13 @@ from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
+from app.api.conversations import router as conversations_router
 from app.api.errors import install_error_handlers
 from app.api.map import router as map_router
 from app.codes import CodeLists
 from app.config import get_settings
 from app.db.engine import create_engine, create_session_factory
+from app.history.turn import wait_for_pending_saves
 from app.logging import setup_logging
 from app.wfs.cache import TtlCache
 from app.wfs.client import WfsClient
@@ -55,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         },
     )
     yield
+    await wait_for_pending_saves()  # answers of streams cancelled just before shutdown
     await app.state.db_engine.dispose()
     await http.aclose()
     if app.state.anthropic is not None:
@@ -65,6 +68,7 @@ app = FastAPI(title="Forest chatbot API", lifespan=lifespan)
 install_error_handlers(app)
 app.include_router(auth_router)
 app.include_router(chat_router)
+app.include_router(conversations_router)
 app.include_router(map_router)
 
 

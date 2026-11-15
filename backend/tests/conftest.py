@@ -17,8 +17,10 @@ from fastapi.testclient import TestClient
 
 from app import main as app_main
 from app.api.deps import get_anthropic_client, get_conversation_repo, get_user_repo
+from app.auth import SESSION_COOKIE
 from app.codes import LAYERS, CodeLists, parse_layer
 from app.config import Settings
+from app.db.repo import User
 from app.main import app
 from app.tools.base import ToolDeps
 from app.wfs.cache import TtlCache
@@ -226,6 +228,16 @@ def settings() -> Settings:
 @pytest.fixture
 def fake_client() -> FakeClient:
     return FakeClient()
+
+
+def log_in(api: TestClient, db: FakeDb, email: str = "oliver@example.ee") -> User:
+    """Make ``api`` send the session cookie of a new user in ``db`` (no argon2, no
+    /api/auth round trip)."""
+    user = db.add_user(email)
+    token = f"token-{user.id}"
+    db.add_session(user.id, token)
+    api.cookies.set(SESSION_COOKIE, token)
+    return user
 
 
 @pytest.fixture

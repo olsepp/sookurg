@@ -47,8 +47,22 @@ class ErrorEvent(BaseModel):
     message: str  # Estonian, safe to show to the user
 
 
+class ConversationEvent(BaseModel):
+    """The saved conversation this turn belongs to: always the first event of a saved-mode
+    turn, also for an existing conversation, so a new chat learns its ID and title.
+
+    Yielded by the history layer (``app.history.turn``), never by the agent.
+    """
+
+    type: Literal["conversation"] = "conversation"
+    id: str
+    title: str
+
+
 class DoneEvent(BaseModel):
     type: Literal["done"] = "done"
 
 
-Event = TextEvent | StatusEvent | MapEvent | SourceEvent | ErrorEvent | DoneEvent
+Event = (
+    TextEvent | StatusEvent | MapEvent | SourceEvent | ErrorEvent | ConversationEvent | DoneEvent
+)

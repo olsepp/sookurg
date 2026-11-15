@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest';
+import { fakeFetch, json } from '../testing';
+import { createHistoryApi } from './api';
+
+const SUMMARY = {
+	id: '3f0c2b9e-0000-4000-8000-000000000001',
+	title: 'Räägi katastriüksusest 21401:001:0123',
+	created_at: '2026-11-15T10:00:00+00:00',
+	updated_at: '2026-11-15T10:05:00+00:00'
+};
+
+describe('history api', () => {
+	it('lists, with the trimmed query when there is one', async () => {
+		const { requests, fetchFn } = fakeFetch(json(200, [SUMMARY]), json(200, []), json(200, []));
+		const api = createHistoryApi(fetchFn);
+		const signal = new AbortController().signal;
+
+		expect(await api.listConversations(undefined, signal)).toEqual([SUMMARY]);
+		await api.listConversations('  boniteet & 50% ');
+		await api.listConversations('   ');
+		expect(requests.map((r) => r.url)).toEqual([
+			'/api/conversations',
+			'/api/conversations?q=boniteet+%26+50%25',
+			'/api/conversations'
+		]);
+		expect(requests[0].signal).toBe(signal);
+	});
+
+	it('gets, renames and deletes with the right methods and paths', async () => {
+		const detail = { ...SUMMARY, messages: [], map_events: [] };
+		const { requests, fetchFn } = fakeFetch(
+			json(200, detail),
+			json(200, { ...SUMMARY, title: 'Uus nimi' }),
+			json(204),
+			json(204),
+			json(204)
+		);
+		const api = createHistoryApi(fetchFn);
+		const id = SUMMARY.id;
+
+		expect(await api.getConversation(id)).toEqual(detail);
+		expect((await api.renameConversation(id, 'Uus nimi')).title).toBe('Uus nimi');
+		await api.deleteConversation(id);
+		await api.deleteAllConversations();
+		await api.deleteLastTurn(id);
+
+		expect(requests.map((r) => [r.method, r.url, r.body])).toEqual([
+			['GET', `/api/conversations/${id}`, undefined],
+			['PATCH', `/api/conversations/${id}`, { title: 'Uus nimi' }],
+			['DELETE', `/api/conversations/${id}`, undefined],
+			['DELETE', '/api/conversations', undefined],
+			['DELETE', `/api/conversations/${id}/last-turn`, undefined]
+		]);
+	});
+
+	it('escapes the ID in the path', async () => {
+		const { requests, fetchFn } = fakeFetch(json(404, { detail: 'Vestlust ei leitud.' }));
+		await expect(createHistoryApi(fetchFn).getConversation('a/../b')).rejects.toThrow();
+		expect(requests[0].url).toBe('/api/conversations/a%2F..%2Fb');
+	});
+
+	it("throws the backend's detail with the status", async () => {
+		const { fetchFn } = fakeFetch(
+			json(404, { detail: 'Vestlust ei leitud.' }),
+			json(409, { detail: 'Viimast vastust ei saa uuesti küsida.' }),
+			json(422, { detail: 'Pealkiri peab olema 1–100 märki pikk.' })
+		);
+		const api = createHistoryApi(fetchFn);
+
+		await expect(api.getConversation('x')).rejects.toMatchObject({
+			message: 'Vestlust ei leitud.',
+			status: 404
+		});
+		await expect(api.deleteLastTurn('x')).rejects.toThrow('Viimast vastust ei saa uuesti küsida.');
+		await expect(api.renameConversation('x', ' ')).rejects.toThrow(
+			'Pealkiri peab olema 1–100 märki pikk.'
+		);
+	});
+});

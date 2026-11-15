@@ -4,6 +4,20 @@ export interface ChatMessage {
 	content: string;
 }
 
+/**
+ * The body of POST /api/chat. Anonymous: the whole text-only history, nothing is stored.
+ * Saved (logged in): only the new message; the server loads and stores the history.
+ * `conversation_id: null` starts a new saved conversation (the key must be present).
+ */
+export type ChatRequest =
+	{ messages: ChatMessage[] } | { conversation_id: string | null; message: string };
+
+/** One register an answer's data came from, with its date notes (each kept once). */
+export interface MessageSource {
+	source: string;
+	details: string[];
+}
+
 /** A GeoJSON FeatureCollection in EPSG:4326 (`[lon, lat]`), as the backend sends it. */
 export interface FeatureCollection {
 	type: 'FeatureCollection';
@@ -50,8 +64,16 @@ export interface SourceEvent {
 	detail: string | null;
 }
 
+/** Saved mode only, always the first event: the conversation this turn is stored in. */
+export interface ConversationEvent {
+	type: 'conversation';
+	id: string;
+	title: string;
+}
+
 /** Events streamed by POST /api/chat. Unknown event types are ignored by the client. */
 export type ChatEvent =
+	| ConversationEvent
 	| { type: 'text'; delta: string }
 	| { type: 'status'; message: string }
 	| MapEvent

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ChatRequestError, streamChat } from './api';
-import type { ChatEvent } from './types';
+import { fakeFetch as recordingFetch } from '../testing';
+import { ChatRequestError, streamChat, toMapEvent } from './api';
+import type { ChatEvent, ChatRequest } from './types';
 
 /** A fetch stub that streams the given chunks as the response body. */
 function fakeFetch(chunks: string[], status = 200): typeof fetch {
@@ -18,7 +19,11 @@ function fakeFetch(chunks: string[], status = 200): typeof fetch {
 
 async function collect(fetchFn: typeof fetch): Promise<ChatEvent[]> {
 	const events: ChatEvent[] = [];
-	for await (const event of streamChat([{ role: 'user', content: 'Tere' }], undefined, fetchFn)) {
+	for await (const event of streamChat(
+		{ messages: [{ role: 'user', content: 'Tere' }] },
+		undefined,
+		fetchFn
+	)) {
 		events.push(event);
 	}
 	return events;
@@ -131,5 +136,75 @@ describe('streamChat', () => {
 			throw new TypeError('Failed to fetch');
 		};
 		await expect(collect(failing)).rejects.toThrow('Serveriga ei saanud ühendust');
+	});
+});
+
+describe('streamChat request and conversation events', () => {
+	function sse(...events: string[]): Response {
+		return new Response(events.join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+	}
+
+	it('sends either body shape as is', async () => {
+		const { requests, fetchFn } = recordingFetch(sse(), sse());
+		const drain = async (request: ChatRequest) => {
+			for await (const event of streamChat(request, undefined, fetchFn)) void event;
+		};
+		await drain({ messages: [{ role: 'user', content: 'Tere' }] });
+		await drain({ conversation_id: null, message: 'Tere' });
+
+		expect(requests.map((r) => [r.method, r.url, r.body])).toEqual([
+			['POST', '/api/chat', { messages: [{ role: 'user', content: 'Tere' }] }],
+			['POST', '/api/chat', { conversation_id: null, message: 'Tere' }]
+		]);
+	});
+
+	it('parses conversation events and skips malformed ones', async () => {
+		const conversation = (data: object) => `event: conversation\ndata: ${JSON.stringify(data)}\n\n`;
+		const events = await collect(
+			fakeFetch([
+				conversation({ id: '3f0c', title: 'Mis on boniteet?' }),
+				conversation({ id: 42, title: 'x' }),
+				conversation({ id: '3f0c' }),
+				conversation({ id: '', title: 'x' }),
+				'event: done\ndata: {}\n\n'
+			])
+		);
+		expect(events).toEqual([
+			{ type: 'conversation', id: '3f0c', title: 'Mis on boniteet?' },
+			{ type: 'done' }
+		]);
+	});
+
+	it('keeps the status of a refused request', async () => {
+		const response = new Response(JSON.stringify({ detail: 'x' }), { status: 409 });
+		const { fetchFn } = recordingFetch(response);
+		const run = async () => {
+			for await (const event of streamChat(
+				{ conversation_id: 'c', message: 'Tere' },
+				undefined,
+				fetchFn
+			))
+				void event;
+		};
+		await expect(run()).rejects.toMatchObject({
+			message: 'Server vastas veaga (409). Proovi uuesti.',
+			status: 409
+		});
+	});
+});
+
+describe('toMapEvent', () => {
+	it('checks restored events like streamed ones', () => {
+		const geojson = { type: 'FeatureCollection', features: [] };
+		expect(toMapEvent({ layer: 'parcel', cadastral_id: 'x', geojson, highlight: null })).toEqual({
+			type: 'map',
+			layer: 'parcel',
+			cadastral_id: 'x',
+			geojson,
+			highlight: null
+		});
+		expect(toMapEvent(null)).toBeNull();
+		expect(toMapEvent('parcel')).toBeNull();
+		expect(toMapEvent({ layer: 'stand', cadastral_id: 'x', geojson, highlight: null })).toBeNull();
 	});
 });

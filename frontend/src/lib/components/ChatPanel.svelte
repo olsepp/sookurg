@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { ChatStore } from '#lib/chat/store.svelte.js';
+	import { getChat } from '#lib/context.js';
 	import ChatInput from './ChatInput.svelte';
 	import Crane from './Crane.svelte';
 	import MapPanel from './MapPanel.svelte';
 	import MessageList from './MessageList.svelte';
 	import ShowMapButton from './ShowMapButton.svelte';
 
-	const chat = new ChatStore();
+	const chat = getChat();
 
 	const examples = [
 		'Räägi katastriüksusest 21401:001:0123',

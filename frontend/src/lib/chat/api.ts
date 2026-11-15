@@ -1,43 +1,44 @@
+import { ApiError, genericStatusMessage, send } from '../http';
 import { SseParser } from './sse';
 import type {
 	ChatEvent,
-	ChatMessage,
+	ChatRequest,
 	FeatureCollection,
 	MapEvent,
 	MapLayer,
 	SseEvent
 } from './types';
 
-/** An error whose message is safe to show to the user (Estonian). */
-export class ChatRequestError extends Error {}
+/**
+ * An error whose message is safe to show to the user (Estonian). The same class as the
+ * other API errors, so `status` tells a 404 or 401 apart.
+ */
+export const ChatRequestError = ApiError;
+export type ChatRequestError = ApiError;
 
 /**
- * Send the conversation to the backend and yield its events as they stream in.
+ * Send a chat request (anonymous `{messages}` or saved `{conversation_id, message}`) to the
+ * backend and yield its events as they stream in.
  *
  * `EventSource` only supports GET, so this uses `fetch` and reads the body stream.
  * Unknown event types and malformed events are skipped, so the backend can add new ones safely.
  * Aborting `signal` stops the request; the caller handles the resulting AbortError.
  */
 export async function* streamChat(
-	messages: ChatMessage[],
+	request: ChatRequest,
 	signal?: AbortSignal,
 	fetchFn: typeof fetch = fetch
 ): AsyncGenerator<ChatEvent> {
-	let response: Response;
-	try {
-		response = await fetchFn('/api/chat', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-			body: JSON.stringify({ messages }),
-			signal
-		});
-	} catch (error) {
-		if (signal?.aborted) throw error;
-		throw new ChatRequestError('Serveriga ei saanud ühendust. Kas taustateenus töötab?');
-	}
+	const response = await send(fetchFn, '/api/chat', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+		body: JSON.stringify(request),
+		signal
+	});
 
+	// Kept generic on purpose (spec 06 §7.1); `status` is there for callers that care.
 	if (!response.ok || !response.body) {
-		throw new ChatRequestError(`Server vastas veaga (${response.status}). Proovi uuesti.`);
+		throw new ApiError(genericStatusMessage(response.status), response.status);
 	}
 
 	const parser = new SseParser();
@@ -68,6 +69,9 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 	}
 	if (typeof data !== 'object' || data === null) return null;
 	switch (raw.event) {
+		case 'conversation':
+			if (typeof data.id !== 'string' || !data.id || typeof data.title !== 'string') return null;
+			return { type: 'conversation', id: data.id, title: data.title };
 		case 'text':
 			return typeof data.delta === 'string' ? { type: 'text', delta: data.delta } : null;
 		case 'status':
@@ -92,9 +96,13 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 
 const MAP_LAYERS: readonly string[] = ['parcel', 'stands', 'stand'] satisfies MapLayer[];
 
-/** A `map` event, or null if it is malformed or has a layer this client doesn't know. */
-function toMapEvent(data: Record<string, unknown>): MapEvent | null {
-	const { layer, cadastral_id, geojson, highlight } = data;
+/**
+ * A `map` event's data (from the SSE stream, or restored from a saved conversation), or
+ * null if it is malformed or has a layer this client doesn't know.
+ */
+export function toMapEvent(data: unknown): MapEvent | null {
+	if (typeof data !== 'object' || data === null) return null;
+	const { layer, cadastral_id, geojson, highlight } = data as Record<string, unknown>;
 	if (typeof layer !== 'string' || !MAP_LAYERS.includes(layer)) return null;
 	if (typeof cadastral_id !== 'string' || !cadastral_id) return null;
 	if (!isFeatureCollection(geojson)) return null;

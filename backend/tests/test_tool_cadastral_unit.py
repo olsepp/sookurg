@@ -55,23 +55,29 @@ async def test_found_maps_the_full_result(settings) -> None:
             "other": 122.42,
         },
         "ownership": "Riigiomand",
+        "property_id": "5765750",
+        "property_unit_count": 1,
         "note": "Pindala on ebatäpne",
         "registered": "2019-04-16",
         "last_changed": "2026-10-17",
         "source": "Maa- ja Ruumiamet, katastriregister",
     }
 
-    (request,) = requests
+    request, count_request = requests
     assert request.url.params["CQL_FILTER"] == "tunnus='21401:001:0123'"
     assert request.url.params["typeNames"] == "kataster:ky_kehtiv"
     assert str(request.url).startswith(settings.cadastre_wfs_url)
+    # The property's units, without outlines.
+    assert count_request.url.params["CQL_FILTER"] == "kinnistu='5765750'"
+    assert count_request.url.params["propertyName"] == "tunnus"
 
 
 async def test_taxable_value_admin_ids_and_geometry_stay_out_of_model_result(settings) -> None:
     output, _ = await run("21401:001:0123", serve(FOUND), settings)
 
     serialized = json.dumps(output.model_result, ensure_ascii=False)
-    for leaked in ("maks_hind", "317439", "kinnistu", "5765750", "CU03725370", "hkood"):
+    # kinnistu goes in as property_id (spec 07 §6.3); the other admin IDs stay out.
+    for leaked in ("maks_hind", "317439", "kinnistu", "CU03725370", "hkood", "9759639"):
         assert leaked not in serialized
     assert "coordinates" not in serialized
     # The boundary is kept separately, for the map.
@@ -194,6 +200,7 @@ def test_registry_builds_definitions() -> None:
         "list_forest_stands",
         "get_stand_composition",
         "find_properties",
+        "get_property",
     ]
     assert definitions[0] == {
         "name": "get_cadastral_unit",
@@ -235,3 +242,46 @@ async def test_no_citation_without_data(settings) -> None:
     assert not_found.citation is None
     assert invalid.citation is None
     assert failed.citation is None
+
+
+# --- The property a unit belongs to (spec 07 §6.3) -------------------------------------------
+
+
+async def test_a_unit_of_a_three_unit_property(deps, wfs_requests) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "20301:002:0962"}, deps)
+    result = output.model_result
+    assert (result["property_id"], result["property_unit_count"]) == ("641740", 3)
+    assert [r.url.params["CQL_FILTER"] for r in wfs_requests] == [
+        "tunnus='20301:002:0962'",
+        "kinnistu='641740'",
+    ]
+
+
+async def test_a_unit_without_a_property(deps, wfs_requests) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "35402:003:0543"}, deps)
+    result = output.model_result
+    assert (result["property_id"], result["property_unit_count"]) == (None, None)
+    assert len(wfs_requests) == 1  # nothing to count
+
+
+async def test_a_failed_count_leaves_it_null(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["CQL_FILTER"].startswith("kinnistu="):
+            return httpx.Response(503)
+        return httpx.Response(200, json=FOUND)
+
+    output, _ = await run("21401:001:0123", handler, settings)
+    assert output.is_error is False
+    assert output.model_result["property_id"] == "5765750"
+    assert output.model_result["property_unit_count"] is None
+    assert len(output.map) == 1
+
+
+async def test_a_malformed_property_number_counts_as_none(settings) -> None:
+    feature = FOUND["features"][0]
+    odd = {**FOUND, "features": [{**feature, "properties": {**feature["properties"]}}]}
+    odd["features"][0]["properties"]["kinnistu"] = "57657' OR '1'='1"
+    output, requests = await run("21401:001:0123", serve(odd), settings)
+    assert output.model_result["property_id"] is None
+    assert output.model_result["property_unit_count"] is None
+    assert len(requests) == 1  # the value never went into a filter

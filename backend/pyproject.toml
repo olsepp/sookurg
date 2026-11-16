@@ -16,6 +16,7 @@ dependencies = [
     "fastapi[standard]>=0.162.2",
     "httpx>=0.28.1",
     "pydantic-settings>=2.16.2",
+    "shapely>=2.2.0",
     "sqlalchemy[asyncio]>=2.1.8",
 ]
 

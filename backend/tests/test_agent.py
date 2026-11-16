@@ -168,7 +168,11 @@ async def test_one_tool_call_then_answer(fake_client, settings, deps, wfs_reques
         TextEvent(delta="on 634,88 ha."),
         DoneEvent(),
     ]
-    assert len(wfs_requests) == 1
+    # The unit, then how many units its property has (spec 07 §6.3).
+    assert [r.url.params["CQL_FILTER"] for r in wfs_requests] == [
+        "tunnus='21401:001:0123'",
+        "kinnistu='5765750'",
+    ]
 
     first, second = fake_client.messages.calls
     # The assistant content goes back unchanged: thinking, text and tool_use blocks.
@@ -340,8 +344,8 @@ async def test_logs_llm_and_tool_calls(fake_client, settings, deps, app_logs) ->
     assert tool_log["input"] == {"cadastral_id": "21401:001:0123"}
     assert tool_log["is_error"] is False
     assert isinstance(tool_log["duration_ms"], int)
-    (wfs_log,) = app_logs("wfs_request")
-    assert wfs_log["feature_count"] == 1
+    unit_log, count_log = app_logs("wfs_request")
+    assert unit_log["feature_count"] == count_log["feature_count"] == 1
 
 
 # --- Forest stands (spec 03) ----------------------------------------------------------------
@@ -382,7 +386,7 @@ async def test_parcel_question_calls_unit_and_stands_together(
     )
     assert len(stands_map.geojson["features"]) == 255
     layers = sorted(r.url.params["typeNames"] for r in wfs_requests)
-    assert layers == ["kataster:ky_kehtiv", "metsaregister:eraldis"]
+    assert layers == ["kataster:ky_kehtiv", "kataster:ky_kehtiv", "metsaregister:eraldis"]
 
     _, second = fake_client.messages.calls
     assert len(second["messages"]) == 3  # both results in one user message

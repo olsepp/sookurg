@@ -15,12 +15,38 @@ from app.tools.base import (
     unit_map,
     utc_timestamp,
 )
-from app.tools.units import LAND_COVER_FIELDS, SOURCE, m2_to_ha, purposes
+from app.tools.units import (
+    LAND_COVER_FIELDS,
+    SOURCE,
+    fetch_property_units,
+    fetch_unit,
+    m2_to_ha,
+    purposes,
+    unit_property_id,
+)
 from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
 NAME = "get_cadastral_unit"
-LAYER = "kataster:ky_kehtiv"
+RESULT_KEYS = (
+    "found",
+    "cadastral_id",
+    "county",
+    "municipality",
+    "settlement",
+    "address",
+    "area_ha",
+    "land_use_purposes",
+    "land_cover_ha",
+    "ownership",
+    "property_id",  # the property (kinnistu) this unit belongs to, or None
+    "property_unit_count",  # how many units that property has
+    "note",
+    "registered",
+    "last_changed",
+    "source",
+    "fetched_at",
+)
 
 DESCRIPTION = (
     "Looks up an Estonian cadastral unit (katastriüksus) by its cadastral number in the "
@@ -53,10 +79,8 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     if cadastral_id is None:
         return invalid_cadastral_id(raw)
 
-    # Safe to quote: the value matched the strict pattern above (digits and colons only).
-    cql_filter = f"tunnus='{cadastral_id}'"
     try:
-        result = await deps.wfs.get_features(deps.settings.cadastre_wfs_url, LAYER, cql_filter)
+        result = await fetch_unit(cadastral_id, deps)
     except WfsError:
         return ToolOutput(
             is_error=True,
@@ -81,13 +105,31 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
 
     feature = result.features[0]
     boundary = feature_collection([(feature.get("geometry"), {"cadastral_id": cadastral_id})])
-    model_result = summarize(feature.get("properties") or {}, cadastral_id, fetched_at)
+    props = feature.get("properties") or {}
+    property_id = unit_property_id(props)
+    model_result = summarize(props, cadastral_id, fetched_at)
+    model_result["property_id"] = property_id
+    model_result["property_unit_count"] = await property_unit_count(property_id, deps)
+    # Same key order as before, with the property after the ownership.
+    model_result = {k: model_result[k] for k in RESULT_KEYS}
     changed = estonian_date(model_result["last_changed"])
     return ToolOutput(
         model_result=model_result,
         map=(unit_map("parcel", cadastral_id, boundary),) if boundary else (),
         citation=Citation(SOURCE, f"muudetud {changed}" if changed else None),
     )
+
+
+async def property_unit_count(property_id: str | None, deps: ToolDeps) -> int | None:
+    """How many units the property has (without outlines; cached). None when the unit has no
+    property or the lookup failed: the count is extra, it never fails the tool."""
+    if property_id is None:
+        return None
+    try:
+        result = await fetch_property_units(property_id, deps, ("tunnus",))
+    except WfsError:
+        return None
+    return len(result.features) or None
 
 
 def summarize(props: dict, cadastral_id: str, fetched_at: str) -> dict:

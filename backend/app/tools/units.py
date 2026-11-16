@@ -4,9 +4,24 @@ Field names and units: docs/data-notes.md §1. A property (``kinnistu``) is one 
 cadastral units; a unit whose ``kinnistu`` is null is a property of its own (§1.2).
 """
 
+import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
 
+from app.tools.base import (
+    MapUpdate,
+    ToolDeps,
+    feature_collection,
+    property_scope,
+    unit_map,
+    unit_scope,
+)
+from app.tools.geometry import union_outline
 from app.tools.validation import normalize_id, normalize_property_id
+from app.wfs.client import WfsResult
+
+log = logging.getLogger("app.tools.units")
 
 LAYER = "kataster:ky_kehtiv"
 SOURCE = "Maa- ja Ruumiamet, katastriregister"
@@ -86,3 +101,121 @@ def property_key(props: dict) -> tuple[str | None, str]:
 def by_cadastral_id(rows: Iterable[dict]) -> list[dict]:
     """Rows sorted by cadastral number, smallest first."""
     return sorted(rows, key=lambda r: r.get("tunnus") or "")
+
+
+# --- Lookups --------------------------------------------------------------------------------
+
+
+async def fetch_unit(cadastral_id: str, deps: ToolDeps) -> WfsResult:
+    """One unit with all its fields and its outline. The same request as
+    get_cadastral_unit's, so they share the cache. Raises WfsError."""
+    # Safe to quote: callers pass a validated cadastral number (digits and colons only).
+    return await deps.wfs.get_features(
+        deps.settings.cadastre_wfs_url, LAYER, f"tunnus='{cadastral_id}'"
+    )
+
+
+async def fetch_property_units(
+    property_id: str, deps: ToolDeps, fields: tuple[str, ...] | None = None
+) -> WfsResult:
+    """Every unit of a property: all fields with outlines, or only ``fields`` (no outlines
+    unless GEOMETRY_FIELD is one of them). Raises WfsError."""
+    # Safe to quote: callers pass a property number checked by normalize_property_id.
+    return await deps.wfs.get_features(
+        deps.settings.cadastre_wfs_url, LAYER, f"kinnistu='{property_id}'", fields
+    )
+
+
+def unit_property_id(props: dict) -> str | None:
+    """A unit's property number, if it has a usable one. A malformed value is logged and
+    treated as none (the unit is then a property of its own)."""
+    raw = props.get("kinnistu")
+    property_id = normalize_property_id(raw)
+    if raw is not None and property_id is None:
+        log.warning("malformed_kinnistu", extra={"fields": {"cadastral_id": props.get("tunnus")}})
+    return property_id
+
+
+@dataclass(frozen=True)
+class Property:
+    """A property's units, found from any one of them. ``units`` is empty when that unit
+    doesn't exist; ``property_id`` is None for a unit without a property (its only unit)."""
+
+    property_id: str | None
+    units: list[dict]  # GeoJSON features, smallest cadastral number first
+    fetched_at: datetime
+
+    @property
+    def scope(self) -> str:
+        if self.property_id:
+            return property_scope(self.property_id)
+        return unit_scope(self.units[0]["properties"]["tunnus"])
+
+    @property
+    def unit_ids(self) -> list[str]:
+        return [f["properties"]["tunnus"] for f in self.units]
+
+
+async def load_property(
+    cadastral_id: str, deps: ToolDeps, fields: tuple[str, ...] | None = None
+) -> Property:
+    """The property that unit ``cadastral_id`` belongs to, with all its units: all fields
+    and outlines, or only ``fields``. Raises WfsError."""
+    found = await fetch_unit(cadastral_id, deps)
+    if not found.features:
+        return Property(None, [], found.fetched_at)
+    unit = found.features[0]
+    property_id = unit_property_id(unit.get("properties") or {})
+    if property_id is None:
+        return Property(None, [unit], found.fetched_at)
+
+    result = await fetch_property_units(property_id, deps, fields)
+    units = {
+        f["properties"]["tunnus"]: f for f in result.features if unit_id(f.get("properties") or {})
+    }
+    # The unit itself, should the service have missed it (changed in between).
+    units.setdefault(cadastral_id, unit)
+    ordered = [units[k] for k in sorted(units)]
+    return Property(property_id, ordered, min(found.fetched_at, result.fetched_at))
+
+
+# --- Map ------------------------------------------------------------------------------------
+
+
+def unit_outlines(units: list[dict]) -> dict | None:
+    """Every unit's outline, with ``cadastral_id`` and ``name``; None if none has one."""
+    return feature_collection(
+        [
+            (
+                f.get("geometry"),
+                {
+                    "cadastral_id": f["properties"]["tunnus"],
+                    "name": f["properties"].get("l_aadress"),
+                },
+            )
+            for f in units
+        ]
+    )
+
+
+def property_map(prop: Property) -> tuple[MapUpdate, ...]:
+    """A property on the map: its units' outlines (``parcel``) and, for a property with a
+    number, its outer boundary (``property``). A unit without a property is one unit."""
+    outlines = unit_outlines(prop.units)
+    if outlines is None:
+        return ()
+    if prop.property_id is None:
+        return (unit_map("parcel", prop.unit_ids[0], outlines),)
+    updates = [MapUpdate("parcel", prop.scope, outlines)]
+    boundary = union_outline([f["geometry"] for f in prop.units if f.get("geometry")])
+    if boundary is not None:
+        name = " / ".join(distinct(f["properties"].get("l_aadress") for f in prop.units))
+        feature = {
+            "type": "Feature",
+            "geometry": boundary,
+            "properties": {"name": name or None, "unit_count": len(prop.units)},
+        }
+        updates.append(
+            MapUpdate("property", prop.scope, {"type": "FeatureCollection", "features": [feature]})
+        )
+    return tuple(updates)

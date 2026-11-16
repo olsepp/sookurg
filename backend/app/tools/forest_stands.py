@@ -10,13 +10,13 @@ from datetime import UTC, date, datetime
 
 from app.tools.base import (
     Citation,
-    MapUpdate,
     Tool,
     ToolDeps,
     ToolOutput,
     feature_collection,
     round_ha,
     to_date,
+    unit_map,
     utc_timestamp,
 )
 from app.tools.validation import invalid_cadastral_id, normalize_id
@@ -150,7 +150,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     oldest, newest = model_result["oldest_inventory"], model_result["newest_inventory"]
     return ToolOutput(
         model_result=model_result,
-        map=MapUpdate("stands", cadastral_id, polygons) if polygons else None,
+        map=(unit_map("stands", cadastral_id, polygons),) if polygons else (),
         citation=inventory_citation(oldest and oldest[:4], newest and newest[:4]),
     )
 

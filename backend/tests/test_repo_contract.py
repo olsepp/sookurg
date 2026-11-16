@@ -2,6 +2,7 @@
 is set, against Postgres (each test in a transaction that is rolled back; the schema comes
 from ``alembic upgrade head`` once per session)."""
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -12,6 +13,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -252,7 +254,7 @@ async def test_turn_positions_and_placeholder(repos: Repos) -> None:
     assert placeholder.error == PLACEHOLDER_ERROR
     assert placeholder.stopped is False
     assert placeholder.sources == [] and placeholder.map_events == []
-    assert placeholder.stands_parcel is None
+    assert placeholder.stands_scope is None
     assert loaded.updated_at > conv.updated_at
 
 
@@ -272,7 +274,7 @@ async def test_finish_turn_updates_the_placeholder(repos: Repos) -> None:
     answer = Answer(
         content="Seal on 3 eraldist.",
         sources=sources,
-        stands_parcel="21401:001:0123",
+        stands_scope="ky:21401:001:0123",
         map_events=[map_event],
     )
     assert await convs.finish_turn(user.id, conv.id, position, answer) is True
@@ -285,7 +287,7 @@ async def test_finish_turn_updates_the_placeholder(repos: Repos) -> None:
     saved = loaded.messages[position]
     assert (saved.content, saved.error, saved.stopped) == ("Seal on 3 eraldist.", None, False)
     assert saved.sources == sources
-    assert saved.stands_parcel == "21401:001:0123"
+    assert saved.stands_scope == "ky:21401:001:0123"
     assert saved.map_events == [map_event]
 
     # Without map events (for building the model history): everything but the geometry.
@@ -341,3 +343,76 @@ def test_migrations_upgrade_downgrade_upgrade(postgres_schema: None) -> None:
     command.upgrade(config, "head")
     command.downgrade(config, "base")
     command.upgrade(config, "head")
+
+
+async def run_sql(statements: list[tuple[str, dict]]) -> list[tuple]:
+    """Run raw SQL in one committed transaction; the rows of the last statement."""
+    assert TEST_DATABASE_URL
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    rows: list[tuple] = []
+    try:
+        async with engine.begin() as connection:
+            for sql, params in statements:
+                result = await connection.execute(text(sql), params)
+                rows = [tuple(r) for r in result] if result.returns_rows else []
+    finally:
+        await engine.dispose()
+    return rows
+
+
+@needs_postgres
+def test_migration_turns_stands_parcel_into_a_unit_scope(postgres_schema: None) -> None:
+    """Spec 07: ``stands_parcel`` X becomes ``stands_scope`` ky:X, and back on downgrade
+    (a property scope has no cadastral number to go back to)."""
+    assert TEST_DATABASE_URL
+    config = alembic_config(TEST_DATABASE_URL)
+    user_id, conv_id = uuid.uuid4(), uuid.uuid4()
+    ids = {"user": user_id, "conv": conv_id}
+    select = "SELECT {column} FROM messages WHERE conversation_id = :conv ORDER BY position"
+    command.downgrade(config, "d84437fc722c")
+    try:
+        insert = (
+            "INSERT INTO messages (conversation_id, position, role, content, stands_parcel) "
+            "VALUES (:conv, 0, 'user', 'K', NULL), (:conv, 1, 'assistant', 'V', '21401:001:0123')"
+        )
+        asyncio.run(
+            run_sql(
+                [
+                    (
+                        "INSERT INTO users (id, email, password_hash) VALUES (:user, :email, 'h')",
+                        {"user": user_id, "email": f"{user_id}@example.ee"},
+                    ),
+                    (
+                        "INSERT INTO conversations (id, user_id, title) VALUES (:conv, :user, 'T')",
+                        ids,
+                    ),
+                    (insert, ids),
+                ]
+            )
+        )
+        command.upgrade(config, "head")
+        rows = asyncio.run(run_sql([(select.format(column="stands_scope"), ids)]))
+        assert rows == [(None,), ("ky:21401:001:0123",)]
+
+        asyncio.run(
+            run_sql(
+                [
+                    (
+                        "UPDATE messages SET stands_scope = 'kinnistu:641740' "
+                        "WHERE conversation_id = :conv AND position = 1",
+                        ids,
+                    ),
+                    (
+                        "INSERT INTO messages (conversation_id, position, role, content, "
+                        "stands_scope) VALUES (:conv, 3, 'assistant', 'V', 'ky:20301:002:0962')",
+                        ids,
+                    ),
+                ]
+            )
+        )
+        command.downgrade(config, "d84437fc722c")
+        rows = asyncio.run(run_sql([(select.format(column="stands_parcel"), ids)]))
+        assert rows == [(None,), (None,), ("20301:002:0962",)]
+    finally:
+        command.upgrade(config, "head")
+        asyncio.run(run_sql([("DELETE FROM users WHERE id = :user", ids)]))

@@ -79,7 +79,7 @@ class StoredMessage:
     error: str | None = None
     stopped: bool = False
     sources: list[dict[str, Any]] = field(default_factory=list)
-    stands_parcel: str | None = None
+    stands_scope: str | None = None
     map_events: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -96,7 +96,7 @@ class Answer:
     error: str | None = None
     stopped: bool = False
     sources: list[dict[str, Any]] = field(default_factory=list)
-    stands_parcel: str | None = None
+    stands_scope: str | None = None
     map_events: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -351,7 +351,7 @@ class PgConversationRepo(_PgRepo):
             m.Message.error,
             m.Message.stopped,
             m.Message.sources,
-            m.Message.stands_parcel,
+            m.Message.stands_scope,
         ]
         if map_events:
             columns.append(m.Message.map_events)
@@ -472,7 +472,7 @@ class PgConversationRepo(_PgRepo):
                     error=answer.error,
                     stopped=answer.stopped,
                     sources=answer.sources,
-                    stands_parcel=answer.stands_parcel,
+                    stands_scope=answer.stands_scope,
                     map_events=answer.map_events,
                 )
                 .returning(m.Message.id)

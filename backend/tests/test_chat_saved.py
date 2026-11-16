@@ -180,7 +180,7 @@ def test_existing_conversation_continues_with_the_stored_history(
     assert stored[7].content == "Tere, metsaomanik!"
 
 
-def test_stored_answer_holds_sources_stands_parcel_and_map_events(
+def test_stored_answer_holds_sources_stands_scope_and_map_events(
     api: TestClient, fake_db: FakeDb, fake_client: FakeClient, deps
 ) -> None:
     app.dependency_overrides[get_tool_deps] = lambda: deps
@@ -198,7 +198,7 @@ def test_stored_answer_holds_sources_stands_parcel_and_map_events(
 
     assert answer.content == "Seal on eraldised."
     assert answer.error is None and answer.stopped is False
-    assert answer.stands_parcel == "21401:001:0123"
+    assert answer.stands_scope == "ky:21401:001:0123"
     # The map events exactly as streamed, in order.
     streamed_maps = [data for name, data in events if name == "map"]
     assert [e["layer"] for e in streamed_maps] == ["parcel", "stands"]

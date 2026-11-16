@@ -46,6 +46,7 @@ def test_chat_streams_status_while_a_tool_runs(api, fake_client, deps) -> None:
     geometry = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")["features"][0]["geometry"]
     map_data = {
         "layer": "parcel",
+        "scope": "ky:21401:001:0123",
         "cadastral_id": "21401:001:0123",
         "geojson": {
             "type": "FeatureCollection",
@@ -72,12 +73,14 @@ def test_chat_streams_status_while_a_tool_runs(api, fake_client, deps) -> None:
 def test_to_sse_for_a_map_event() -> None:
     event = MapEvent(
         layer="stand",
+        scope="ky:21401:001:0123",
         cadastral_id="21401:001:0123",
         geojson={"type": "FeatureCollection", "features": []},
         highlight="SJ286-14",
     )
     assert to_sse(event) == (
-        'event: map\ndata: {"layer": "stand", "cadastral_id": "21401:001:0123", '
+        'event: map\ndata: {"layer": "stand", "scope": "ky:21401:001:0123", '
+        '"cadastral_id": "21401:001:0123", '
         '"geojson": {"type": "FeatureCollection", "features": []}, "highlight": "SJ286-14"}\n\n'
     )
 

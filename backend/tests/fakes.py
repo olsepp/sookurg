@@ -248,7 +248,7 @@ class FakeConversationRepo:
             error=answer.error,
             stopped=answer.stopped,
             sources=answer.sources,
-            stands_parcel=answer.stands_parcel,
+            stands_scope=answer.stands_scope,
             map_events=answer.map_events,
         )
         self._touch(found)

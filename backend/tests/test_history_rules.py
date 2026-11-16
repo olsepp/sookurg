@@ -150,3 +150,87 @@ def test_user_messages_are_ignored() -> None:
     stray = StoredMessage(0, "user", "q", map_events=[event("parcel", "X")])
     parcel = event("parcel", "A")
     assert final_map_events([stray, answer(parcel)]) == [parcel]
+
+
+# --- final_map_events with scopes (spec 07 §8.1, §9.1) ---------------------------------------
+
+
+def scoped(layer: str, scope: str, units: tuple[str, ...] = (), highlight: str | None = None):
+    """A map event as stored since spec 07. ``units`` become the features' cadastral numbers
+    (the unit outlines of a ``parcel`` event)."""
+    unit = scope.removeprefix("ky:") if scope.startswith("ky:") else None
+    features = [{"type": "Feature", "properties": {"cadastral_id": u}} for u in units]
+    return {
+        "layer": layer,
+        "scope": scope,
+        "cadastral_id": unit,
+        "geojson": {"type": "FeatureCollection", "features": features, "tag": f"{layer}-{scope}"},
+        "highlight": highlight,
+    }
+
+
+PROPERTY = "kinnistu:641740"
+UNITS = ("20301:002:0961", "20301:002:0962", "20301:002:0963")
+
+
+def property_map() -> list[dict]:
+    return [scoped("parcel", PROPERTY, UNITS), scoped("property", PROPERTY)]
+
+
+def test_a_stand_of_one_of_the_property_units_stays_in_the_property() -> None:
+    parcel, boundary = property_map()
+    stands = scoped("stands", PROPERTY)
+    stand = scoped("stand", "ky:20301:002:0962", highlight="4")
+    assert final_map_events([answer(parcel, boundary, stands), answer(stand)]) == [
+        parcel,
+        boundary,
+        stands,
+        stand,
+    ]
+
+
+@pytest.mark.parametrize("layer", ["parcel", "stands"])
+def test_a_unit_parcel_or_stands_event_switches_even_for_a_unit_of_the_property(
+    layer: str,
+) -> None:
+    unit_event = scoped(layer, "ky:20301:002:0962", ("20301:002:0962",))
+    assert final_map_events([answer(*property_map()), answer(unit_event)]) == [unit_event]
+
+
+def test_a_stand_of_a_unit_outside_the_property_switches() -> None:
+    stand = scoped("stand", "ky:21401:001:0123", highlight="SJ286-14")
+    assert final_map_events([answer(*property_map()), answer(stand)]) == [stand]
+
+
+def test_the_property_exception_needs_the_unit_among_the_parcel_outlines() -> None:
+    # Property stands alone (no parcel event): the property's units are not known.
+    stands = scoped("stands", PROPERTY)
+    stand = scoped("stand", "ky:20301:002:0962", highlight="4")
+    assert final_map_events([answer(stands, stand)]) == [stand]
+
+
+def test_a_unit_scope_does_not_take_another_units_stand() -> None:
+    parcel = scoped("parcel", "ky:A", ("A",))
+    stand = scoped("stand", "ky:B", highlight="1")
+    assert final_map_events([answer(parcel, stand)]) == [stand]
+
+
+def test_a_search_followed_by_a_property_switches() -> None:
+    matches = scoped("matches", "otsing:Kõnnu|Tõrva", UNITS)
+    assert final_map_events([answer(matches), answer(*property_map())]) == property_map()
+
+
+def test_old_events_without_scope_switch_to_and_from_new_ones() -> None:
+    old = event("parcel", "21401:001:0123")
+    same_unit = scoped("stands", "ky:21401:001:0123")
+    assert final_map_events([answer(old, same_unit)]) == [old, same_unit]
+    assert final_map_events([answer(old), answer(*property_map())]) == property_map()
+    assert final_map_events([answer(*property_map()), answer(old)]) == [old]
+
+
+def test_switching_back_to_the_property_keeps_only_the_new_events() -> None:
+    unit = scoped("parcel", "ky:20301:002:0962", ("20301:002:0962",))
+    parcel, boundary = property_map()
+    again = scoped("parcel", PROPERTY, UNITS)
+    events = [parcel, boundary, unit, again]
+    assert final_map_events([answer(*events)]) == [again]

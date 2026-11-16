@@ -13,7 +13,6 @@ from collections import defaultdict
 
 from app.tools.base import (
     Citation,
-    MapUpdate,
     Tool,
     ToolDeps,
     ToolOutput,
@@ -21,6 +20,7 @@ from app.tools.base import (
     feature_collection,
     round_ha,
     to_date,
+    unit_map,
     utc_timestamp,
 )
 from app.tools.forest_stands import SOURCE, map_properties, service_unavailable, stand_name
@@ -200,7 +200,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     inventory = estonian_date(result["inventory_date"])
     return ToolOutput(
         model_result=result,
-        map=MapUpdate("stand", cadastral_id, polygon, highlight=name) if polygon else None,
+        map=(unit_map("stand", cadastral_id, polygon, highlight=name),) if polygon else (),
         citation=Citation(SOURCE, f"inventeeritud {inventory}" if inventory else None),
     )
 

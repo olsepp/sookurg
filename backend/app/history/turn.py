@@ -47,12 +47,12 @@ class ConversationNotFound(Exception):
 
 @dataclass
 class AnswerCollector:
-    """What a turn stores: the text, sources, stand parcel, map events and the last error,
-    collected from the events as they pass by."""
+    """What a turn stores: the text, sources, the scope of its stands, map events and the
+    last error, collected from the events as they pass by."""
 
     text: list[str] = field(default_factory=list)
     sources: list[dict[str, Any]] = field(default_factory=list)
-    stands_parcel: str | None = None
+    stands_scope: str | None = None
     map_events: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
@@ -63,7 +63,7 @@ class AnswerCollector:
             self._add_source(event.source, event.detail)
         elif isinstance(event, MapEvent):
             if event.layer == "stands":
-                self.stands_parcel = event.cadastral_id
+                self.stands_scope = event.scope
             self.map_events.append(event.model_dump(exclude={"type"}))
         elif isinstance(event, ErrorEvent):
             self.error = event.message
@@ -84,7 +84,7 @@ class AnswerCollector:
             error=None if stopped else self.error,
             stopped=stopped,
             sources=self.sources,
-            stands_parcel=self.stands_parcel,
+            stands_scope=self.stands_scope,
             map_events=self.map_events,
         )
 

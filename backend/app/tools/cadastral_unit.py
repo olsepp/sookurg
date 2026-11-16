@@ -6,13 +6,13 @@ the geometry never go into the model result; the boundary goes to the map (``Too
 
 from app.tools.base import (
     Citation,
-    MapUpdate,
     Tool,
     ToolDeps,
     ToolOutput,
     estonian_date,
     feature_collection,
     to_date,
+    unit_map,
     utc_timestamp,
 )
 from app.tools.validation import invalid_cadastral_id, normalize_id
@@ -105,7 +105,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     changed = estonian_date(model_result["last_changed"])
     return ToolOutput(
         model_result=model_result,
-        map=MapUpdate("parcel", cadastral_id, boundary) if boundary else None,
+        map=(unit_map("parcel", cadastral_id, boundary),) if boundary else (),
         citation=Citation(SOURCE, f"muudetud {changed}" if changed else None),
     )
 

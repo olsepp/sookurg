@@ -51,7 +51,7 @@ async def stands(cadastral_id: str, deps: Annotated[ToolDeps, Depends(get_tool_d
             raise HTTPException(status_code=503, detail=MSG_SERVICE_DOWN)
 
         geojson = (
-            output.map.geojson if output.map else {"type": "FeatureCollection", "features": []}
+            output.map[0].geojson if output.map else {"type": "FeatureCollection", "features": []}
         )
         record["feature_count"] = len(geojson["features"])
         return {"cadastral_id": valid_id, "geojson": geojson}

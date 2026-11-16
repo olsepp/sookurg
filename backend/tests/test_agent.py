@@ -17,7 +17,7 @@ from app.agent.events import (
 )
 from app.agent.messages import ChatMessage
 from app.agent.prompts import load_prompt
-from app.tools.base import Citation, MapUpdate, Tool, ToolOutput
+from app.tools.base import Citation, Tool, ToolOutput, unit_map
 from app.tools.registry import ToolRegistry, default_registry
 from tests.conftest import FakeResponse, load_fixture, text, tool_call
 
@@ -101,6 +101,7 @@ LOOKUP = ("tu_1", "get_cadastral_unit", {"cadastral_id": "21401:001:0123"})
 PARCEL_GEOMETRY = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")["features"][0]["geometry"]
 PARCEL_MAP = MapEvent(
     layer="parcel",
+    scope="ky:21401:001:0123",
     cadastral_id="21401:001:0123",
     geojson={
         "type": "FeatureCollection",
@@ -445,14 +446,14 @@ async def test_map_events_follow_tool_use_order_not_finish_order(
         await asyncio.wait_for(second_finished.wait(), timeout=1)
         return ToolOutput(
             model_result={"tool": "slow"},
-            map=MapUpdate("parcel", "21401:001:0123", EMPTY_COLLECTION),
+            map=(unit_map("parcel", "21401:001:0123", EMPTY_COLLECTION),),
         )
 
     async def fast(tool_input, deps) -> ToolOutput:
         second_finished.set()
         return ToolOutput(
             model_result={"tool": "fast"},
-            map=MapUpdate("stands", "21401:001:0123", EMPTY_COLLECTION),
+            map=(unit_map("stands", "21401:001:0123", EMPTY_COLLECTION),),
         )
 
     registry = ToolRegistry([fake_tool("slow", slow), fake_tool("fast", fast)])
@@ -487,7 +488,7 @@ async def test_no_map_event_from_a_failed_or_crashed_tool(fake_client, settings,
         return ToolOutput(
             model_result={"error": "x", "message": "y"},
             is_error=True,
-            map=MapUpdate("parcel", "21401:001:0123", EMPTY_COLLECTION),
+            map=(unit_map("parcel", "21401:001:0123", EMPTY_COLLECTION),),
         )
 
     async def crashed(tool_input, deps) -> ToolOutput:
@@ -511,7 +512,7 @@ async def test_source_events_follow_their_map_events_in_tool_use_order(
         await asyncio.wait_for(second_finished.wait(), timeout=1)
         return ToolOutput(
             model_result={"tool": "slow"},
-            map=MapUpdate("parcel", "21401:001:0123", EMPTY_COLLECTION),
+            map=(unit_map("parcel", "21401:001:0123", EMPTY_COLLECTION),),
             citation=Citation("A", "muudetud 01.02.2026"),
         )
 
@@ -548,9 +549,10 @@ async def test_logs_one_map_line_per_event_without_coordinates(
     await collect(fake_client, settings, deps)
 
     parcel, stands = app_logs("map")
-    assert set(parcel) == {"layer", "cadastral_id", "feature_count", "bytes"}
+    assert set(parcel) == {"layer", "scope", "cadastral_id", "feature_count", "bytes"}
     assert (parcel["layer"], stands["layer"]) == ("parcel", "stands")
     assert parcel["cadastral_id"] == stands["cadastral_id"] == "21401:001:0123"
+    assert parcel["scope"] == stands["scope"] == "ky:21401:001:0123"
     assert (parcel["feature_count"], stands["feature_count"]) == (1, 255)
     assert 1000 < parcel["bytes"] < stands["bytes"]
 

@@ -18,15 +18,18 @@ class StatusEvent(BaseModel):
 
 
 class MapEvent(BaseModel):
-    """Something for the map panel: a parcel boundary, its stands, or one stand to highlight.
+    """Something for the map panel: unit outlines, a property's boundary, stands, one stand to
+    highlight, or search matches.
 
-    For the UI only; it is never sent to the model. ``geojson`` is a FeatureCollection in
-    EPSG:4326 (see ``app.tools.base.MapUpdate``).
+    For the UI only; it is never sent to the model. ``scope`` says what the map shows (one
+    unit, one property or a search result); ``cadastral_id`` is set for unit scopes only.
+    ``geojson`` is a FeatureCollection in EPSG:4326 (see ``app.tools.base.MapUpdate``).
     """
 
     type: Literal["map"] = "map"
-    layer: Literal["parcel", "stands", "stand"]
-    cadastral_id: str
+    layer: Literal["parcel", "property", "stands", "stand", "matches"]
+    scope: str
+    cadastral_id: str | None
     geojson: dict
     highlight: str | None = None  # the stand name for layer "stand"
 

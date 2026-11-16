@@ -77,7 +77,8 @@ async def test_sj286_14(settings) -> None:
 async def test_stand_polygon_goes_to_the_map(settings) -> None:
     output, _ = await run({"cadastral_id": STATE, "stand": "sj286-14"}, settings)
 
-    update = output.map
+    (update,) = output.map
+    assert update.scope == f"ky:{update.cadastral_id}"
     assert (update.layer, update.cadastral_id, update.highlight) == ("stand", STATE, "SJ286-14")
     assert update.geojson["type"] == "FeatureCollection"
     (feature,) = update.geojson["features"]
@@ -98,7 +99,8 @@ async def test_stand_polygon_goes_to_the_map(settings) -> None:
 
 async def test_stand_without_a_quarter_goes_to_the_map(settings) -> None:
     output, _ = await run({"cadastral_id": PRIVATE, "stand": "4"}, settings)
-    update = output.map
+    (update,) = output.map
+    assert update.scope == f"ky:{update.cadastral_id}"
     assert (update.layer, update.cadastral_id, update.highlight) == ("stand", PRIVATE, "4")
     (feature,) = update.geojson["features"]
     assert feature["properties"] == {
@@ -161,7 +163,7 @@ async def test_not_found(settings) -> None:
 
     assert len(requests) == 1  # no composition request
     assert output.is_error is False
-    assert output.map is None
+    assert output.map == ()
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
     assert result == {
@@ -177,7 +179,7 @@ async def test_number_without_quarter_is_ambiguous_on_state_land(settings) -> No
     output, requests = await run({"cadastral_id": STATE, "stand": "14"}, settings)
 
     assert len(requests) == 1
-    assert output.map is None
+    assert output.map == ()
     result = output.model_result
     assert result["error"] == "ambiguous_stand"
     assert "coordinates" not in json.dumps(result)
@@ -245,7 +247,7 @@ async def test_service_failure(failing, settings) -> None:
 
     output, _ = await run({"cadastral_id": STATE, "stand": "SJ286-14"}, settings, handler)
     assert output.is_error is True
-    assert output.map is None
+    assert output.map == ()
     assert output.model_result["error"] == "service_unavailable"
 
 

@@ -10,21 +10,50 @@ from app.codes import CodeLists
 from app.config import Settings
 from app.wfs.client import WfsClient
 
+MapLayer = Literal["parcel", "property", "stands", "stand", "matches"]
+
 
 @dataclass(frozen=True)
 class MapUpdate:
     """What a tool run puts on the map. Goes to the browser as a ``map`` event, never to Claude.
 
+    ``scope`` is what the map shows (spec 07 §8.1): ``ky:<cadastral_id>`` (one unit),
+    ``kinnistu:<property_id>`` (one property) or ``otsing:<name>|<place>`` (a search result);
+    see ``unit_scope``, ``property_scope`` and ``search_scope``. ``cadastral_id`` is set for
+    ``ky:`` updates and None otherwise.
+
     ``geojson`` is a FeatureCollection in EPSG:4326 (``[lon, lat]``). ``parcel`` features have
-    ``properties.cadastral_id``; ``stands`` and ``stand`` features have ``properties.stand``
-    (the stand name), ``main_species_code``, ``main_species`` and ``area_ha``.
+    ``properties.cadastral_id`` (and ``name`` in a property); ``property`` is the property's
+    outer boundary (``name``, ``unit_count``); ``stands`` and ``stand`` features have
+    ``properties.stand`` (the stand name), ``main_species_code``, ``main_species`` and
+    ``area_ha`` (and ``cadastral_id`` in a property); ``matches`` features are the units of
+    search matches (``n``, ``name``, ``municipality``, ``cadastral_id``).
     ``highlight`` is the stand name for ``layer="stand"``.
     """
 
-    layer: Literal["parcel", "stands", "stand"]
-    cadastral_id: str
+    layer: MapLayer
+    scope: str
     geojson: dict
+    cadastral_id: str | None = None
     highlight: str | None = None
+
+
+def unit_scope(cadastral_id: str) -> str:
+    return f"ky:{cadastral_id}"
+
+
+def property_scope(property_id: str) -> str:
+    return f"kinnistu:{property_id}"
+
+
+def search_scope(name: str, place: str) -> str:
+    """``otsing:<name>|<place>`` from the normalised values; ``place`` is "" when none."""
+    return f"otsing:{name}|{place}"
+
+
+def unit_map(layer: MapLayer, cadastral_id: str, geojson: dict, **kwargs: str) -> MapUpdate:
+    """A map update in one unit's scope."""
+    return MapUpdate(layer, unit_scope(cadastral_id), geojson, cadastral_id, **kwargs)
 
 
 def feature_collection(features: list[tuple[dict | None, dict]]) -> dict | None:
@@ -59,12 +88,13 @@ class ToolOutput:
 
     ``model_result`` is the compact JSON sent to Claude: data with ``source`` and
     ``fetched_at``, or ``error`` + ``message``. ``map`` and ``citation`` are for the UI and
-    are never sent to Claude; errors and not-found results have neither.
+    are never sent to Claude; errors and not-found results have neither. ``map`` holds the
+    run's map updates, emitted in this order.
     """
 
     model_result: dict
     is_error: bool = False
-    map: MapUpdate | None = None
+    map: tuple[MapUpdate, ...] = ()
     citation: Citation | None = None
 
 

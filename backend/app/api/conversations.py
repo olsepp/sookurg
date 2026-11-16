@@ -48,7 +48,7 @@ class MessageOut(BaseModel):
     error: str | None
     stopped: bool
     sources: list[dict[str, Any]]
-    stands_parcel: str | None
+    stands_scope: str | None
 
 
 class ConversationDetail(ConversationOut):
@@ -109,7 +109,7 @@ async def get_conversation(
                 error=m.error,
                 stopped=m.stopped,
                 sources=m.sources,
-                stands_parcel=m.stands_parcel,
+                stands_scope=m.stands_scope,
             )
             for m in found.messages
         ],

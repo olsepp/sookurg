@@ -148,8 +148,8 @@ async def run_turn(
         for _, output in outcomes:
             if output is None or output.is_error:
                 continue
-            if output.map is not None:
-                yield _map_event(output.map)
+            for update in output.map:
+                yield _map_event(update)
             if output.citation is not None:
                 yield SourceEvent(source=output.citation.source, detail=output.citation.detail)
 
@@ -264,12 +264,14 @@ def _map_event(update: MapUpdate) -> MapEvent:
     """The map event for a tool's map update. Writes one ``map`` log line (no coordinates)."""
     event = MapEvent(
         layer=update.layer,
+        scope=update.scope,
         cadastral_id=update.cadastral_id,
         geojson=update.geojson,
         highlight=update.highlight,
     )
     record = {
         "layer": update.layer,
+        "scope": update.scope,
         "cadastral_id": update.cadastral_id,
         "feature_count": len(update.geojson.get("features") or []),
         "bytes": len(json.dumps(update.geojson, ensure_ascii=False).encode()),

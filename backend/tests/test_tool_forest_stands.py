@@ -133,7 +133,8 @@ async def test_geometry_stays_out_of_the_model_result(settings) -> None:
     for leaked in ("coordinates", "1688553", "sys_id", "tagavara_y", "tuleohu", "puude_arv"):
         assert leaked not in serialized
     # The polygons are kept separately, for the map: with the stand name, main species and area.
-    update = output.map
+    (update,) = output.map
+    assert update.scope == f"ky:{update.cadastral_id}"
     assert (update.layer, update.cadastral_id, update.highlight) == ("stands", STATE, None)
     assert update.geojson["type"] == "FeatureCollection"
     features = update.geojson["features"]
@@ -161,7 +162,7 @@ async def test_stands_without_geometry_are_left_off_the_map(settings) -> None:
 
     output, _ = await run(PRIVATE, settings, handler=handler)
     assert output.model_result["stand_count"] == 7  # still counted for the model
-    assert len(output.map.geojson["features"]) == 6
+    assert len(output.map[0].geojson["features"]) == 6
 
 
 async def test_private_stands_are_named_by_number_and_keep_nulls(settings) -> None:
@@ -202,7 +203,7 @@ async def test_no_stands(settings) -> None:
     output, _ = await run(NO_STANDS, settings)
 
     assert output.is_error is False
-    assert output.map is None
+    assert output.map == ()
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
     assert result == {
@@ -228,7 +229,7 @@ async def test_invalid_ids_are_rejected_without_a_request(bad, settings) -> None
 async def test_service_failure(settings) -> None:
     output, _ = await run(STATE, settings, handler=lambda r: httpx.Response(503))
     assert output.is_error is True
-    assert output.map is None
+    assert output.map == ()
     assert output.model_result == {
         "error": "service_unavailable",
         "message": "The forest register service did not respond. Try again later.",

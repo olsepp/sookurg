@@ -38,7 +38,7 @@ def saved_turns() -> list[StoredMessage]:
             "assistant",
             "| Eraldis | Boniteet |",
             sources=sources,
-            stands_parcel="21401:001:0123",
+            stands_scope="ky:21401:001:0123",
             map_events=[stands_event()],
         ),
         StoredMessage(4, "user", "Ja veel?"),
@@ -108,7 +108,7 @@ def test_open_returns_messages_and_the_final_map(api: TestClient, fake_db: FakeD
         "error": None,
         "stopped": False,
         "sources": [{"source": "Keskkonnaagentuur, metsaregister", "details": ["2012–2022"]}],
-        "stands_parcel": "21401:001:0123",
+        "stands_scope": "ky:21401:001:0123",
     }
     assert body["messages"][5]["stopped"] is True
     assert [m["role"] for m in body["messages"]] == ["user", "assistant"] * 3

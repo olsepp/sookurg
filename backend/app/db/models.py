@@ -108,7 +108,7 @@ class Message(Base):
     sources: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
-    stands_parcel: Mapped[str | None] = mapped_column(Text)
+    stands_scope: Mapped[str | None] = mapped_column(Text)
     # This answer's `map` events in order, as sent. Large (≈350 KB for 255 stands): never
     # select it in list or search queries.
     map_events: Mapped[list[dict[str, Any]]] = mapped_column(

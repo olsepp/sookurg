@@ -5,6 +5,7 @@ from app.tools import (
     find_properties,
     forest_stands,
     get_property,
+    property_stands,
     stand_composition,
 )
 from app.tools.base import Tool
@@ -15,6 +16,7 @@ TOOLS: tuple[Tool, ...] = (
     stand_composition.tool,
     find_properties.tool,
     get_property.tool,
+    property_stands.tool,
 )
 
 

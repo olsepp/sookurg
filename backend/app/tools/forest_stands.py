@@ -76,6 +76,18 @@ def map_properties(row: dict, deps: ToolDeps) -> dict:
     }
 
 
+def stand_polygons(features: list[dict], deps: ToolDeps, *, per_unit: bool = False) -> dict | None:
+    """The stands for the map; with ``per_unit``, each with its unit's ``cadastral_id``."""
+    polygons = []
+    for feature in features:
+        row = feature.get("properties") or {}
+        properties = map_properties(row, deps)
+        if per_unit:
+            properties["cadastral_id"] = row.get("katastri_nr")
+        polygons.append((feature.get("geometry"), properties))
+    return feature_collection(polygons)
+
+
 def inventory_citation(first_year: str | None, last_year: str | None) -> Citation:
     """``inventeeritud 2012–2022``, or one year when they are equal."""
     if not first_year or not last_year:
@@ -114,7 +126,12 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     cadastral_id = normalize_id(raw)
     if cadastral_id is None:
         return invalid_cadastral_id(raw)
+    return await unit_stands(cadastral_id, deps)
 
+
+async def unit_stands(cadastral_id: str, deps: ToolDeps) -> ToolOutput:
+    """The tool's work for a validated cadastral number: the model result and the stands
+    for the map."""
     url = deps.settings.forest_wfs_url
     # Safe to quote: the value matched the strict pattern (digits and colons only).
     cql_filter = f"katastri_nr='{cadastral_id}'"
@@ -141,12 +158,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
 
     rows = [f.get("properties") or {} for f in features]
     model_result = summarize(rows, cadastral_id, deps, fetched_at)
-    polygons = feature_collection(
-        [
-            (feature.get("geometry"), map_properties(row, deps))
-            for feature, row in zip(features, rows, strict=True)
-        ]
-    )
+    polygons = stand_polygons(features, deps)
     oldest, newest = model_result["oldest_inventory"], model_result["newest_inventory"]
     return ToolOutput(
         model_result=model_result,
@@ -156,12 +168,30 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
 
 
 def summarize(rows: list[dict], cadastral_id: str, deps: ToolDeps, fetched_at: str) -> dict:
+    return {
+        "cadastral_id": cadastral_id,
+        **summary(rows, deps),
+        "source": SOURCE,
+        "fetched_at": fetched_at,
+    }
+
+
+def summary(rows: list[dict], deps: ToolDeps, *, per_unit: bool = False) -> dict:
+    """What a stands result has whether it covers one unit or several: the stands (largest
+    first, at most MAX_STANDS_IN_RESULT), totals by main species and the inventory dates.
+
+    With ``per_unit``, every stand starts with its ``cadastral_id``, and only stands with the
+    same name in the same unit are duplicates: the same name in two units is normal.
+    """
     today = today_utc()
     stands = [stand(row, deps, today) for row in rows]
+    units = [row.get("katastri_nr") if per_unit else None for row in rows]
+    if per_unit:
+        stands = [{"cadastral_id": u, **s} for u, s in zip(units, stands, strict=True)]
 
-    names = Counter(s["stand"] for s in stands)
-    for s in stands:
-        if names[s["stand"]] > 1:
+    names = Counter((u, s["stand"]) for u, s in zip(units, stands, strict=True))
+    for u, s in zip(units, stands, strict=True):
+        if names[(u, s["stand"])] > 1:
             s["duplicate_name"] = True
 
     # Sums from unrounded values, rounded at the end.
@@ -184,7 +214,6 @@ def summarize(rows: list[dict], cadastral_id: str, deps: ToolDeps, fetched_at: s
     shown = ordered[:limit]
 
     return {
-        "cadastral_id": cadastral_id,
         "stand_count": len(stands),
         "total_area_ha": round(total, 2),
         "area_by_main_species_ha": area_by_species,
@@ -193,8 +222,6 @@ def summarize(rows: list[dict], cadastral_id: str, deps: ToolDeps, fetched_at: s
         "stands": shown,
         "stands_shown": len(shown),
         "truncated": len(shown) < len(stands),
-        "source": SOURCE,
-        "fetched_at": fetched_at,
     }
 
 

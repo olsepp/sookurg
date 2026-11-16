@@ -201,6 +201,7 @@ def test_registry_builds_definitions() -> None:
         "get_stand_composition",
         "find_properties",
         "get_property",
+        "list_property_stands",
     ]
     assert definitions[0] == {
         "name": "get_cadastral_unit",

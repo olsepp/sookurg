@@ -206,3 +206,79 @@ def test_stand_service_failure_is_503(api, settings, app_logs, failing) -> None:
     assert response.json() == {"detail": "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."}
     (log,) = app_logs("map_stand")
     assert log["status"] == 503
+
+
+# --- A property's stands, for the "Eraldised" checkbox in property scope (spec 07 §7) --------
+
+PROPERTY_UNIT = "35402:002:0664"  # property 149838: 3 units, 28 stands
+
+
+def test_stands_of_a_property(api, deps, wfs_requests, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/property-stands/{PROPERTY_UNIT}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"cadastral_id", "geojson"}
+    assert body["cadastral_id"] == PROPERTY_UNIT
+    features = body["geojson"]["features"]
+    assert len(features) == 28
+    assert {f["properties"]["cadastral_id"] for f in features} == {
+        "28401:001:0640",
+        "35402:002:0664",
+        "35402:003:0542",
+    }
+    # The units are looked up without outlines: the panel has drawn them already.
+    unit_request, property_request, _ = wfs_requests
+    assert property_request.url.params["propertyName"] == "tunnus"
+    (log,) = app_logs("map_property_stands")
+    assert (log["cadastral_id"], log["feature_count"], log["status"]) == (PROPERTY_UNIT, 28, 200)
+
+
+def test_property_stands_of_a_unit_without_a_property(api, deps) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get("/api/map/property-stands/35402:003:0543")
+    assert response.status_code == 200
+    assert response.json()["geojson"]["features"] == []
+
+
+def test_property_stands_invalid_id_is_422(api, deps, wfs_requests) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get("/api/map/property-stands/35402:002:0664' OR '1'='1")
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Vigane katastritunnus."}
+    assert wfs_requests == []
+
+
+def test_property_with_too_many_units_is_409(api, settings) -> None:
+    wfs, _ = make_wfs(fixture_server)
+    few = settings.model_copy(update={"max_property_units": 2})
+    app.dependency_overrides[get_tool_deps] = lambda: ToolDeps(
+        wfs=wfs, settings=few, codes=load_codes()
+    )
+    response = api.get(f"/api/map/property-stands/{PROPERTY_UNIT}")
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Kinnistul on liiga palju katastriüksusi."}
+
+
+@pytest.mark.parametrize(
+    ("layer", "detail"),
+    [
+        ("kataster:ky_kehtiv", "Katastri teenus ei vastanud. Proovi hiljem uuesti."),
+        ("metsaregister:eraldis", "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."),
+    ],
+)
+def test_property_stands_service_failure_is_503(api, settings, app_logs, layer, detail) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["typeNames"] == layer:
+            return httpx.Response(503)
+        return fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    failing = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    app.dependency_overrides[get_tool_deps] = lambda: failing
+    response = api.get(f"/api/map/property-stands/{PROPERTY_UNIT}")
+    assert response.status_code == 503
+    assert response.json() == {"detail": detail}
+    (log,) = app_logs("map_property_stands")
+    assert log["status"] == 503

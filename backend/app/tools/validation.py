@@ -1,11 +1,14 @@
 """Input checks shared by the tools. Only values that pass these go into a CQL filter."""
 
 import re
+import string
+import unicodedata
 
 from app.tools.base import ToolOutput
 
 # ASCII digits only: \d alone would also accept other Unicode digits.
 CADASTRAL_ID = re.compile(r"^\d{5}:\d{3}:\d{4}$", re.ASCII)
+ASCII_DIGITS = frozenset(string.digits)
 
 
 def normalize_id(value: object) -> str | None:
@@ -30,6 +33,54 @@ def invalid_cadastral_id(raw: object) -> ToolOutput:
             "message": (
                 "Cadastral number must have the format NNNNN:NNN:NNNN, e.g. "
                 f"21401:001:0123. Got: '{shown(raw)}'."
+            ),
+        },
+    )
+
+
+PLACE_NAME_MAX_CHARS = 60
+PLACE_NAME_PUNCTUATION = frozenset(" -.")
+
+
+def normalize_place_name(value: object) -> str | None:
+    """A property name or place name that is safe in a CQL string, or None.
+
+    Trimmed, whitespace collapsed, NFC (so "õ" is one letter), 1–60 characters, and only
+    Unicode letters, ASCII digits, space, "-" and ".". The allow-list is what makes the value
+    safe to quote in CQL: no quote can get through, and no ``LIKE`` wildcard (``%``, ``_``).
+    """
+    if not isinstance(value, str):
+        return None
+    text = " ".join(unicodedata.normalize("NFC", value).split())
+    if not 1 <= len(text) <= PLACE_NAME_MAX_CHARS:
+        return None
+    if all(c.isalpha() or c in ASCII_DIGITS or c in PLACE_NAME_PUNCTUATION for c in text):
+        return text
+    return None
+
+
+def invalid_name(raw: object) -> ToolOutput:
+    return ToolOutput(
+        is_error=True,
+        model_result={
+            "error": "invalid_name",
+            "message": (
+                "The property name must be 1–60 characters of letters, digits, spaces, '-' "
+                f"and '.', e.g. 'Kõnnu' or 'Surju metskond 4'. Got: '{shown(raw)}'."
+            ),
+        },
+    )
+
+
+def invalid_place(raw: object) -> ToolOutput:
+    return ToolOutput(
+        is_error=True,
+        model_result={
+            "error": "invalid_place",
+            "message": (
+                "The place must be a municipality, settlement or county name in the "
+                "nominative, 1–60 characters of letters, digits, spaces, '-' and '.', e.g. "
+                f"'Tõrva', or '' for none. Got: '{shown(raw)}'."
             ),
         },
     )

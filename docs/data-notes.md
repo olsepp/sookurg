@@ -41,10 +41,66 @@ Fixtures: `kataster/ky_kehtiv_21401-001-0123.json` (found), `kataster/ky_kehtiv_
 | `registr`, `muudet` | registered / last changed | `2019-04-16Z`, `2026-10-17Z` | date with a `Z` suffix |
 | `kolvik_muudet`, `geom_muudet` | land cover / boundary last changed | | |
 | `maks_hind` | taxable value (€) | `317439` | public, but **don't give it to the model**: out of scope (no value estimates) and easy to misread as a market value |
-| `hkood`, `kinnistu`, `ads_oid`, `adob_id`, `muutpohjus`, `oiguslik_alus` | admin IDs and legal basis | | not needed |
+| `kinnistu` | property number (probably) | `5765750` | groups the units of one property (§1.2); null for some units |
+| `hkood`, `ads_oid`, `adob_id`, `muutpohjus`, `oiguslik_alus` | admin IDs and legal basis | | not needed |
 
 **Not found:** a valid-format number that doesn't exist returns `200` with `"features": []` and
 `numberMatched: 0`, not an error.
+
+### 1.1 Search by name (`l_aadress`)
+
+Checked 2026-11-16. `l_aadress` is the unit's name ("Kõnnu", "Surju metskond 4"), the field
+`find_properties` searches.
+
+- **Exact matches are fast:** `l_aadress IN ('Kõnnu')` → 55 units in about 1 s.
+- **Names are not unique:** "Kõnnu" 55 units, "Kase" 1,387, names ending in "-Jüri" 649. A name
+  alone rarely finds one property; a place is needed.
+- **`ILIKE` fails on Estonian letters.** `ILIKE 'kase'` finds the 1,387 "Kase" units, but
+  `ILIKE 'Kõnnu'` returns 0, even in the stored case. `strToLowerCase(l_aadress) = 'kõnnu'` works
+  but takes about 5 s (no index). So the tool sends case variants with `IN` and never `ILIKE`.
+- **Place filters work with `LIKE` and a prefix:** `ov_nimi LIKE 'Tõrva%'` (municipality, stored
+  as "Tõrva vald"), `ay_nimi LIKE 'Pilpa%'` (settlement, "Pilpa küla"), `mk_nimi` (county).
+  Combined with the name: about 1 s. The prefix also matches **other places that start the same
+  way**: `ay_nimi LIKE 'Pilpa%'` with "Kase" finds a unit in Pilpaküla (Peipsiääre vald), not in
+  Pilpa küla (Tõrva vald).
+- **A name prefix** (`l_aadress LIKE 'Ronn%'`) also finds longer names (Ronnipalo, Ronni-Jaani,
+  roads like "Kõnnu tee"). With a place it stays small: "Ronn%" in Kanepi → 9 units in 5
+  properties.
+- **`count`** caps the rows returned while `numberMatched` still reports all matches ("Kase":
+  `numberMatched` 1387, 200 features with `count=200`).
+
+Fixtures (first step, no geometry, `count=200`, the fields `find_properties` reads):
+`kataster/search_konnu.json` (55 units, all of them), `search_kase.json` (1,387 matched, 200
+returned), `search_konnu_torva.json` (one property, 3 units), `search_ronni_kanepi.json` (3 units
+in 2 properties, one unit without `kinnistu`), `search_ronn_kanepi_prefix.json` (prefix fallback,
+9 units), `search_not_found.json` ("Ronn" in Kanepi, exact: nothing).
+
+### 1.2 Properties (`kinnistu`)
+
+- **`kinnistu` groups units:** `kinnistu='641740'` → 3 units named "Kõnnu" in Tõrva vald, in two
+  villages (Taagepera and Pilpa küla); `kinnistu='2359108'` → 4 units named "Kõnnu" in Alutaguse
+  vald. About 1–1.5 s. Values are 6–8 digits so far (`641740`, `26601950`).
+- **Units of a property can have different names:** property 149838 has two "Ronni" units and a
+  "Ronnipalo" unit, in two villages. Grouping always goes by `kinnistu`, never by name.
+- **Not all land has one:** 3,023 units with forest land have `kinnistu` null, mostly municipal
+  or unregistered land ("Kinnistamata eraomand"), but also some private ones (e.g.
+  35402:003:0543 "Ronni", Eraomand). Such a unit is a property of its own.
+- **Units of a property need not touch:** the union of 641740's and 149838's units is a
+  MultiPolygon of 3 parts; 22627150's 3 units make one Polygon.
+- State forest: about 18,500 state-owned units are named "… metskond N". A state property can
+  have many units.
+- **What `kinnistu` is, is not yet confirmed.** Name and values suggest the land register's
+  property number. To check on Maa- ja Ruumiamet's public map application (which shows a unit's
+  kinnistu number): 20301:002:0962 → `kinnistu` `641740`, 21401:001:0123 → `5765750`. Until it
+  is confirmed, `kinnistu` is an internal grouping key only, never shown to the user.
+
+Fixtures (full features with geometry): `kataster/kinnistu_<number>.json` for 641740 (3 units,
+not touching), 149838 (3 units, two names, two villages), 22627150 (3 touching units), 116038
+and 268738 (1 unit each; with 149838 and 35402:003:0543 they are the prefix search's matches);
+`kataster/ky_kehtiv_20301-002-0962.json` (a unit of 641740) and
+`ky_kehtiv_35402-003-0543.json` (a unit without `kinnistu`). Queries without geometry
+(`propertyName=tunnus,kinnistu`) are served from these by the fake WFS, which emulates
+`propertyName`.
 
 **Ownership vs. stand visibility:** a parcel with forest land (`mets` > 0) can still have no stands
 in the forest register (§2, "Private stands"). Cadastre `omvorm` values seen: Eraomand, Riigiomand,
@@ -102,6 +158,14 @@ number is all there is, and it can repeat too.
   Also common for municipal, mixed and "Omandi ulatus selgitamisel" parcels. The register just has
   no stand data for them; there is no flag that says why.
 - Sample private parcels with stands: 10501:001:0003 (7 F stands).
+
+**Several units at once** (checked 2026-11-16): `katastri_nr IN ('…','…')` works and returns the
+stands of all units in one response (property 149838's 3 units: 28 stands in about 2 s). **The
+same stand number occurs in two units of one property**: stands 1 and 2 are in both
+35402:003:0542 and 28401:001:0640 (private, no quarter). Fixtures, one per unit (the fake WFS
+combines them for `IN`): `metsaregister/eraldis_28401-001-0640.json` (21 stands),
+`eraldis_35402-002-0664.json` (5), `eraldis_35402-003-0542.json` (2). Property 641740 (Kõnnu,
+Tõrva vald) has no stands at all.
 
 **Quarter names** (checked 2026-11-13 on 25,000 stands sampled across the register): `SJ286`
 style (two letters + 3 digits) by far most common, also `T12`, `T208`, `T3`; otherwise null or

@@ -47,12 +47,14 @@ class WfsClient:
         type_name: str,
         cql_filter: str | None = None,
         property_names: list[str] | tuple[str, ...] | None = None,
+        count: int | None = None,
     ) -> WfsResult:
         """GetFeature as GeoJSON in EPSG:4326 (``[lon, lat]``). Raises WfsError.
 
         Without a filter, the whole layer is fetched (used for the small code lists).
         ``property_names`` limits the attributes returned; leaving out the geometry
-        field makes the features come back without geometry.
+        field makes the features come back without geometry. ``count`` caps the number of
+        features returned (``numberMatched`` still reports all matches).
         """
         params = {
             "service": "WFS",
@@ -66,6 +68,8 @@ class WfsClient:
             params["CQL_FILTER"] = cql_filter
         if property_names:
             params["propertyName"] = ",".join(property_names)
+        if count is not None:
+            params["count"] = str(count)
         request = self._http.build_request("GET", url, params=params)
         key = str(request.url)
 

@@ -134,3 +134,21 @@ async def test_without_filter_and_with_property_names() -> None:
     assert no_filter.url.params["srsName"] == "EPSG:4326"
     assert with_names.url.params["CQL_FILTER"] == FILTER
     assert with_names.url.params["propertyName"] == "id,pindala"
+
+
+async def test_count_is_sent_only_when_given() -> None:
+    client, requests = make_wfs(lambda r: httpx.Response(200, json=FOUND))
+    await client.get_features(URL, LAYER, FILTER)
+    await client.get_features(URL, LAYER, FILTER, count=200)
+
+    without, with_count = requests
+    assert "count" not in without.url.params
+    assert with_count.url.params["count"] == "200"
+
+
+async def test_counts_are_cached_separately() -> None:
+    client, requests = make_wfs(lambda r: httpx.Response(200, json=FOUND))
+    await client.get_features(URL, LAYER, FILTER, count=10)
+    await client.get_features(URL, LAYER, FILTER, count=200)
+    await client.get_features(URL, LAYER, FILTER, count=200)
+    assert [r.url.params["count"] for r in requests] == ["10", "200"]

@@ -589,3 +589,21 @@ def test_system_prompt_fixes_the_stand_table_format() -> None:
     assert 'header is exactly "Eraldis"' in prompt
     assert "exactly as the tool returned it" in prompt
     assert "do not add a separate sources section" in prompt
+
+
+def test_system_prompt_mentions_every_registered_tool() -> None:
+    prompt = load_prompt("system")
+    for definition in default_registry.definitions():
+        assert f"`{definition['name']}`" in prompt, definition["name"]
+
+
+def test_system_prompt_covers_property_search() -> None:
+    prompt = load_prompt("system")
+    # The property stands table: the cadastral number column the app links stands by.
+    assert '"Katastriüksus", "Eraldis"' in prompt
+    # Matches must carry a cadastral number into the next answer.
+    assert "Each line must include one of the match's cadastral numbers" in prompt
+    # kinnistu is an internal key until confirmed (spec 07 §4.2).
+    assert "never show it" in prompt
+    assert "**kinnistu**" in prompt
+    assert "Kinnistu" in prompt and "Katastriüksused" in prompt  # the map checkboxes

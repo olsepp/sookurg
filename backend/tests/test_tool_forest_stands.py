@@ -66,7 +66,9 @@ async def test_state_parcel_summary_covers_all_stands(settings) -> None:
     assert result["source"] == "Keskkonnaagentuur, metsaregister"
     assert TIMESTAMP.match(result["fetched_at"])
 
-    (request,) = requests  # codes were already loaded
+    request, unit_request = requests  # codes were already loaded
+    # The unit's outline, drawn with its stands, after the stands.
+    assert unit_request.url.params["CQL_FILTER"] == "tunnus='21401:001:0123'"
     assert str(request.url).startswith(settings.forest_wfs_url)
     assert request.url.params["typeNames"] == "metsaregister:eraldis"
     assert request.url.params["CQL_FILTER"] == "katastri_nr='21401:001:0123'"
@@ -133,7 +135,10 @@ async def test_geometry_stays_out_of_the_model_result(settings) -> None:
     for leaked in ("coordinates", "1688553", "sys_id", "tagavara_y", "tuleohu", "puude_arv"):
         assert leaked not in serialized
     # The polygons are kept separately, for the map: with the stand name, main species and area.
-    (update,) = output.map
+    # Stands never show without their unit: its outline comes first.
+    parcel, update = output.map
+    assert (parcel.layer, parcel.scope) == ("parcel", update.scope)
+    assert parcel.geojson["features"][0]["properties"] == {"cadastral_id": STATE}
     assert update.scope == f"ky:{update.cadastral_id}"
     assert (update.layer, update.cadastral_id, update.highlight) == ("stands", STATE, None)
     assert update.geojson["type"] == "FeatureCollection"
@@ -157,12 +162,26 @@ async def test_geometry_stays_out_of_the_model_result(settings) -> None:
 async def test_stands_without_geometry_are_left_off_the_map(settings) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         data = json.loads(fixture_server(request).content)
-        data["features"][0]["geometry"] = None
+        if request.url.params["typeNames"] == "metsaregister:eraldis":
+            data["features"][0]["geometry"] = None
         return httpx.Response(200, json=data)
 
     output, _ = await run(PRIVATE, settings, handler=handler)
     assert output.model_result["stand_count"] == 7  # still counted for the model
-    assert len(output.map[0].geojson["features"]) == 6
+    parcel, stands = output.map
+    assert len(stands.geojson["features"]) == 6
+
+
+async def test_no_stands_on_the_map_without_their_unit(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["typeNames"] == "kataster:ky_kehtiv":
+            return httpx.Response(503)
+        return fixture_server(request)
+
+    output, _ = await run(PRIVATE, settings, handler=handler)
+    assert output.is_error is False
+    assert output.model_result["stand_count"] == 7  # the model still gets the stands
+    assert output.map == ()
 
 
 async def test_private_stands_are_named_by_number_and_keep_nulls(settings) -> None:

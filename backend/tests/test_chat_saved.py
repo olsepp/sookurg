@@ -201,7 +201,7 @@ def test_stored_answer_holds_sources_stands_scope_and_map_events(
     assert answer.stands_scope == "ky:21401:001:0123"
     # The map events exactly as streamed, in order.
     streamed_maps = [data for name, data in events if name == "map"]
-    assert [e["layer"] for e in streamed_maps] == ["parcel", "stands"]
+    assert [e["layer"] for e in streamed_maps] == ["parcel", "parcel", "stands"]
     assert answer.map_events == streamed_maps
     # The sources grouped by register, like the frontend's addSource.
     streamed_sources = [data for name, data in events if name == "source"]

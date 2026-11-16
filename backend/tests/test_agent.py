@@ -367,12 +367,13 @@ async def test_parcel_question_calls_unit_and_stands_together(
     )
     events = await collect(fake_client, settings, deps)
 
-    stands_map = events[4]
+    stands_map = events[5]
     assert events == [
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         StatusEvent(message="Otsin metsaeraldisi katastriüksusel 21401:001:0123…"),
         PARCEL_MAP,  # map and source events in tool_use order: unit, then stands
         CADASTRE_SOURCE,
+        PARCEL_MAP,  # stands never show without their unit
         stands_map,
         STANDS_SOURCE,
         TextEvent(delta="Katastriüksusel on 255 eraldist."),
@@ -385,6 +386,8 @@ async def test_parcel_question_calls_unit_and_stands_together(
         None,
     )
     assert len(stands_map.geojson["features"]) == 255
+    # The unit, its property's unit count and the stands; the outline drawn with the stands
+    # comes from the cache.
     layers = sorted(r.url.params["typeNames"] for r in wfs_requests)
     assert layers == ["kataster:ky_kehtiv", "kataster:ky_kehtiv", "metsaregister:eraldis"]
 
@@ -433,7 +436,13 @@ async def test_no_geometry_reaches_the_model(fake_client, settings, deps) -> Non
     fake_client.script(tool_call(LOOKUP, STANDS), tool_call(COMPOSITION), text("Vastus."))
     events = await collect(fake_client, settings, deps)
 
-    assert [e.layer for e in events if isinstance(e, MapEvent)] == ["parcel", "stands", "stand"]
+    # The stands come with their unit's outline (a second parcel event of the same unit).
+    assert [e.layer for e in events if isinstance(e, MapEvent)] == [
+        "parcel",
+        "parcel",
+        "stands",
+        "stand",
+    ]
     # Everything the model was sent in this turn.
     sent = "\n".join(str(call["messages"]) for call in fake_client.messages.calls)
     assert "tool_result" in sent
@@ -552,7 +561,8 @@ async def test_logs_one_map_line_per_event_without_coordinates(
     fake_client.script(tool_call(LOOKUP, STANDS), text("Vastus."))
     await collect(fake_client, settings, deps)
 
-    parcel, stands = app_logs("map")
+    parcel, stands_unit, stands = app_logs("map")
+    assert stands_unit["layer"] == "parcel"  # the unit drawn with its stands
     assert set(parcel) == {"layer", "scope", "cadastral_id", "feature_count", "bytes"}
     assert (parcel["layer"], stands["layer"]) == ("parcel", "stands")
     assert parcel["cadastral_id"] == stands["cadastral_id"] == "21401:001:0123"

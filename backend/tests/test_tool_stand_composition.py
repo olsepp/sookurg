@@ -57,7 +57,8 @@ async def test_sj286_14(settings) -> None:
         "source": "Keskkonnaagentuur, metsaregister",
     }
 
-    lookup, elements = requests
+    lookup, elements, unit = requests
+    assert unit.url.params["CQL_FILTER"] == "tunnus='21401:001:0123'"  # the unit's outline
     assert lookup.url.params["typeNames"] == "metsaregister:eraldis"
     assert lookup.url.params["CQL_FILTER"] == (
         "katastri_nr='21401:001:0123' AND eraldise_nr=14 AND kvartali_nr='SJ286'"
@@ -78,6 +79,9 @@ async def test_stand_polygon_goes_to_the_map(settings) -> None:
     output, _ = await run({"cadastral_id": STATE, "stand": "sj286-14"}, settings)
 
     (update,) = output.map
+    # Never a stand without its unit: the highlight carries the unit's outline.
+    assert update.outline is not None
+    assert update.outline["features"][0]["properties"] == {"cadastral_id": STATE}
     assert update.scope == f"ky:{update.cadastral_id}"
     assert (update.layer, update.cadastral_id, update.highlight) == ("stand", STATE, "SJ286-14")
     assert update.geojson["type"] == "FeatureCollection"
@@ -320,3 +324,14 @@ def test_undivided_stand_comes_before_single_trees() -> None:
         ("üksikpuude", "10KS"),
     ]
     assert [r["species"] for r in result[1]["species"]] == ["kask", "sanglepp"]
+
+
+async def test_no_stand_on_the_map_without_its_unit(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["typeNames"] == "kataster:ky_kehtiv":
+            return httpx.Response(503)
+        return fixture_server(request)
+
+    output, _ = await run({"cadastral_id": STATE, "stand": "SJ286-14"}, settings, handler)
+    assert output.model_result["found"] is True  # the model still gets the composition
+    assert output.map == ()

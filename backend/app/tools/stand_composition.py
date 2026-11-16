@@ -10,6 +10,7 @@ import asyncio
 import math
 import re
 from collections import defaultdict
+from dataclasses import replace
 
 from app.tools.base import (
     Citation,
@@ -24,6 +25,7 @@ from app.tools.base import (
     utc_timestamp,
 )
 from app.tools.forest_stands import SOURCE, map_properties, service_unavailable, stand_name
+from app.tools.units import unit_outline
 from app.tools.validation import invalid_cadastral_id, normalize_id, shown
 from app.wfs.client import WfsError
 
@@ -120,7 +122,21 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     parsed = parse_stand(raw_stand)
     if parsed is None:
         return invalid_stand(raw_stand)
-    quarter, number = parsed
+    output = await look_up(cadastral_id, *parsed, deps)
+    if not output.map:
+        return output
+    # Never a stand without its unit: the highlight carries the unit's outline.
+    outline = await unit_outline(cadastral_id, deps)
+    if outline is None:
+        return replace(output, map=())
+    return replace(output, map=tuple(replace(u, outline=outline) for u in output.map))
+
+
+async def look_up(
+    cadastral_id: str, quarter: str | None, number: int, deps: ToolDeps
+) -> ToolOutput:
+    """The tool's work for a validated cadastral number and stand name: the composition for
+    the model and the stand's polygon for the map (without its unit's outline)."""
     requested = stand_name(quarter, number)
 
     # Only validated values: digits and colons, an int, and [A-Z0-9] for the quarter.

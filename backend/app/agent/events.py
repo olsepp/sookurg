@@ -32,6 +32,9 @@ class MapEvent(BaseModel):
     cadastral_id: str | None
     geojson: dict
     highlight: str | None = None  # the stand name for layer "stand"
+    # For layer "stand": the outline of the stand's unit, drawn as the parcel when the
+    # highlight switches the map to that unit (stands never show without their unit).
+    outline: dict | None = None
 
 
 class SourceEvent(BaseModel):

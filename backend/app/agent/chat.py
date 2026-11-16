@@ -268,6 +268,7 @@ def _map_event(update: MapUpdate) -> MapEvent:
         cadastral_id=update.cadastral_id,
         geojson=update.geojson,
         highlight=update.highlight,
+        outline=update.outline,
     )
     record = {
         "layer": update.layer,

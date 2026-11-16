@@ -19,7 +19,7 @@ from app.tools.base import (
 )
 from app.tools.geometry import union_outline
 from app.tools.validation import normalize_id, normalize_property_id
-from app.wfs.client import WfsResult
+from app.wfs.client import WfsError, WfsResult
 
 log = logging.getLogger("app.tools.units")
 
@@ -124,6 +124,21 @@ async def fetch_property_units(
     return await deps.wfs.get_features(
         deps.settings.cadastre_wfs_url, LAYER, f"kinnistu='{property_id}'", fields
     )
+
+
+def outline_of(feature: dict, cadastral_id: str) -> dict | None:
+    """A unit's outline for the map, as get_cadastral_unit draws it; None without geometry."""
+    return feature_collection([(feature.get("geometry"), {"cadastral_id": cadastral_id})])
+
+
+async def unit_outline(cadastral_id: str, deps: ToolDeps) -> dict | None:
+    """The outline of a unit, to draw with its stands. None if the cadastre can't give it:
+    the stands are then left off the map too, never shown without their unit."""
+    try:
+        found = await fetch_unit(cadastral_id, deps)
+    except WfsError:
+        return None
+    return outline_of(found.features[0], cadastral_id) if found.features else None
 
 
 def unit_property_id(props: dict) -> str | None:

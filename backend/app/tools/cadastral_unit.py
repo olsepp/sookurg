@@ -10,7 +10,6 @@ from app.tools.base import (
     ToolDeps,
     ToolOutput,
     estonian_date,
-    feature_collection,
     to_date,
     unit_map,
     utc_timestamp,
@@ -21,6 +20,7 @@ from app.tools.units import (
     fetch_property_units,
     fetch_unit,
     m2_to_ha,
+    outline_of,
     purposes,
     unit_property_id,
 )
@@ -104,7 +104,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
         )
 
     feature = result.features[0]
-    boundary = feature_collection([(feature.get("geometry"), {"cadastral_id": cadastral_id})])
+    boundary = outline_of(feature, cadastral_id)
     props = feature.get("properties") or {}
     property_id = unit_property_id(props)
     model_result = summarize(props, cadastral_id, fetched_at)

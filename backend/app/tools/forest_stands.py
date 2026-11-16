@@ -6,6 +6,7 @@ Field names and units: docs/data-notes.md §2. Codes are turned into names with 
 
 import asyncio
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 from app.tools.base import (
@@ -19,6 +20,7 @@ from app.tools.base import (
     unit_map,
     utc_timestamp,
 )
+from app.tools.units import unit_outline
 from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
@@ -126,7 +128,14 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     cadastral_id = normalize_id(raw)
     if cadastral_id is None:
         return invalid_cadastral_id(raw)
-    return await unit_stands(cadastral_id, deps)
+    output = await unit_stands(cadastral_id, deps)
+    if not output.map:
+        return output
+    # Stands are never shown without their unit. Fetched after the stands: when the bot
+    # looks up the unit at the same time, its outline is in the cache by now.
+    outline = await unit_outline(cadastral_id, deps)
+    units = (unit_map("parcel", cadastral_id, outline),) if outline else ()
+    return replace(output, map=(*units, *output.map) if units else ())
 
 
 async def unit_stands(cadastral_id: str, deps: ToolDeps) -> ToolOutput:

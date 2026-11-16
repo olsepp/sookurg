@@ -126,11 +126,13 @@ async def stand(
             record["status"] = 422
             raise HTTPException(status_code=422, detail=MSG_INVALID_ID)
         record["cadastral_id"] = valid_id
-        if stand_composition.parse_stand(stand) is None:
+        parsed = stand_composition.parse_stand(stand)
+        if parsed is None:
             record["status"] = 422
             raise HTTPException(status_code=422, detail=MSG_INVALID_STAND)
 
-        output = await stand_composition.run({"cadastral_id": valid_id, "stand": stand}, deps)
+        # Only the composition: the popup's stand and unit are on the map already.
+        output = await stand_composition.look_up(valid_id, *parsed, deps)
         result = output.model_result
         record["stand"] = result.get("stand")
         error = result.get("error")

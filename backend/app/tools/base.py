@@ -28,7 +28,9 @@ class MapUpdate:
     ``properties.stand`` (the stand name), ``main_species_code``, ``main_species`` and
     ``area_ha`` (and ``cadastral_id`` in a property); ``matches`` features are the units of
     search matches (``n``, ``name``, ``municipality``, ``cadastral_id``).
-    ``highlight`` is the stand name for ``layer="stand"``.
+    ``highlight`` is the stand name for ``layer="stand"``, and ``outline`` the outline of that
+    stand's unit (a ``parcel`` FeatureCollection): stands are never shown without their unit,
+    so when the highlight switches the map to the unit, the map draws this as its parcel.
     """
 
     layer: MapLayer
@@ -36,6 +38,7 @@ class MapUpdate:
     geojson: dict
     cadastral_id: str | None = None
     highlight: str | None = None
+    outline: dict | None = None
 
 
 def unit_scope(cadastral_id: str) -> str:
@@ -51,9 +54,16 @@ def search_scope(name: str, place: str) -> str:
     return f"otsing:{name}|{place}"
 
 
-def unit_map(layer: MapLayer, cadastral_id: str, geojson: dict, **kwargs: str) -> MapUpdate:
+def unit_map(
+    layer: MapLayer,
+    cadastral_id: str,
+    geojson: dict,
+    *,
+    highlight: str | None = None,
+    outline: dict | None = None,
+) -> MapUpdate:
     """A map update in one unit's scope."""
-    return MapUpdate(layer, unit_scope(cadastral_id), geojson, cadastral_id, **kwargs)
+    return MapUpdate(layer, unit_scope(cadastral_id), geojson, cadastral_id, highlight, outline)
 
 
 def feature_collection(features: list[tuple[dict | None, dict]]) -> dict | None:

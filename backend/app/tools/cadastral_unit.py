@@ -15,12 +15,12 @@ from app.tools.base import (
     unit_map,
     utc_timestamp,
 )
+from app.tools.units import LAND_COVER_FIELDS, SOURCE, m2_to_ha, purposes
 from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
 NAME = "get_cadastral_unit"
 LAYER = "kataster:ky_kehtiv"
-SOURCE = "Maa- ja Ruumiamet, katastriregister"
 
 DESCRIPTION = (
     "Looks up an Estonian cadastral unit (katastriüksus) by its cadastral number in the "
@@ -39,26 +39,6 @@ INPUT_SCHEMA = {
     },
     "required": ["cadastral_id"],
     "additionalProperties": False,
-}
-
-# Land cover: cadastre field -> result key. Values are m².
-LAND_COVER_FIELDS = {
-    "mets": "forest",
-    "haritav": "arable",
-    "rohumaa": "grassland",
-    "ouemaa": "yard",
-    "muumaa": "other",
-}
-
-# Purpose codes are ASCII upper case with the diacritics dropped (checked against the live
-# service 2026-11-08: all 15 codes in use). The generic rule handles most; these need ä/ö/ü.
-PURPOSE_NAMES = {
-    "ARIMAA": "Ärimaa",
-    "JAATMEHOIDLA_MAA": "Jäätmehoidla maa",
-    "MAETOOSTUSMAA": "Mäetööstusmaa",
-    "TURBATOOSTUSMAA": "Turbatööstusmaa",
-    "UHISKONDLIKE_EHITISTE_MAA": "Ühiskondlike ehitiste maa",
-    "ULDKASUTATAV_MAA": "Üldkasutatav maa",
 }
 
 
@@ -129,31 +109,6 @@ def summarize(props: dict, cadastral_id: str, fetched_at: str) -> dict:
         "source": SOURCE,
         "fetched_at": fetched_at,
     }
-
-
-def m2_to_ha(value: object) -> float | None:
-    """m² -> ha, 2 decimals. None (= none of this land) stays None, never 0."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return round(value / 10_000, 2)
-
-
-def purposes(props: dict) -> list[dict]:
-    result = []
-    for i in (1, 2, 3):
-        code = props.get(f"siht{i}")
-        if not code:
-            continue
-        result.append({"name": purpose_name(code), "share_pct": props.get(f"so_prts{i}")})
-    return result
-
-
-def purpose_name(code: str) -> str:
-    """``KAITSEALUNE_MAA`` -> ``Kaitsealune maa``."""
-    if code in PURPOSE_NAMES:
-        return PURPOSE_NAMES[code]
-    text = code.replace("_", " ").strip().lower()
-    return text[:1].upper() + text[1:]
 
 
 tool = Tool(

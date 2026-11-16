@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     # Forest tools: at most this many stands in a list_forest_stands result (largest first)
     max_stands_in_result: int = 60
 
+    # Property search and whole properties (spec 07 §11)
+    search_fetch_limit: int = 200  # units read in the first search step
+    search_max_properties: int = 8  # more matches -> "too many"; also the most on the map
+    max_units_in_result: int = 30  # units listed in a get_property result
+    max_property_units: int = 20  # units whose stands list_property_stands fetches at once
+
     # Database (accounts and chat history). Nothing connects at startup, so the app still
     # starts without Postgres; endpoints that need it answer 503.
     database_url: str = "postgresql+asyncpg://sookurg:sookurg@localhost:5432/sookurg"

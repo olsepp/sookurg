@@ -2,6 +2,7 @@
 app client wired to all of them."""
 
 import copy
+import functools
 import json
 import logging
 import re
@@ -47,13 +48,33 @@ def load_codes() -> CodeLists:
 # --- A fake WFS server over the saved fixtures ---------------------------------------------
 
 CADASTRE_FILTER = re.compile(r"^tunnus='(?P<id>[\d:]+)'$")
+PROPERTY_FILTER = re.compile(r"^kinnistu='(?P<id>\d+)'$")
+UNITS_FILTER = re.compile(
+    r"^(?:kinnistu IN \((?P<properties>[^)]*)\))?(?: OR )?(?:tunnus IN \((?P<units>[^)]*)\))?$"
+)
+SEARCH_FILTER = re.compile(
+    r"^(?:l_aadress IN \((?P<names>[^)]*)\)|\((?P<prefix>l_aadress LIKE [^)]*)\))"
+    r"(?: AND \((?P<place>[^)]*)\))?$"
+)
 STANDS_FILTER = re.compile(
     r"^katastri_nr='(?P<id>[\d:]+)'"
     r"(?: AND eraldise_nr=(?P<nr>\d+))?"
     r"(?: AND kvartali_nr='(?P<quarter>\w+)')?$"
 )
+STANDS_IN_FILTER = re.compile(r"^katastri_nr IN \((?P<ids>[^)]*)\)$")
 ELEMENTS_FILTER = re.compile(r"^eraldis_id=(?P<id>\d+)$")
+QUOTED = re.compile(r"'([^']*)'")
 EMPTY = {"type": "FeatureCollection", "features": [], "numberMatched": 0}
+
+# Saved first-step name searches: (first name variant, first place variant, prefix) in lower
+# case -> fixture. Any other search finds nothing, like a real search for an unknown name.
+SEARCHES = {
+    ("kõnnu", "", False): "search_konnu",
+    ("kõnnu", "tõrva", False): "search_konnu_torva",
+    ("ronni", "kanepi", False): "search_ronni_kanepi",
+    ("ronn", "kanepi", True): "search_ronn_kanepi_prefix",
+    ("kase", "", False): "search_kase",
+}
 
 
 def fixture_or_empty(name: str) -> dict:
@@ -61,9 +82,70 @@ def fixture_or_empty(name: str) -> dict:
     return json.loads(path.read_bytes()) if path.exists() else copy.deepcopy(EMPTY)
 
 
+def collection(features: list[dict]) -> dict:
+    n = len(features)
+    return {
+        "type": "FeatureCollection",
+        "features": copy.deepcopy(features),
+        "numberMatched": n,
+        "numberReturned": n,
+    }
+
+
+@functools.cache
+def cadastre_units() -> dict[str, dict]:
+    """Every saved cadastral unit with all its fields and geometry (``ky_kehtiv_<id>.json``
+    and ``kinnistu_<number>.json``), by cadastral number: the fake cadastre's table."""
+    units: dict[str, dict] = {}
+    for pattern in ("ky_kehtiv_*.json", "kinnistu_*.json"):
+        for path in sorted((FIXTURES / "kataster").glob(pattern)):
+            for feature in json.loads(path.read_bytes())["features"]:
+                units[feature["properties"]["tunnus"]] = feature
+    return units
+
+
+def cadastre_query(cql: str) -> dict | None:
+    """The fake cadastre's answer to the filters the tools send; None for any other."""
+    units = cadastre_units().values()
+    if m := CADASTRE_FILTER.match(cql):
+        return collection([u for u in units if u["properties"]["tunnus"] == m["id"]])
+    if m := PROPERTY_FILTER.match(cql):
+        return collection([u for u in units if u["properties"]["kinnistu"] == m["id"]])
+    if (m := UNITS_FILTER.match(cql)) and (m["properties"] or m["units"]):
+        properties = set(QUOTED.findall(m["properties"] or ""))
+        tunnus = set(QUOTED.findall(m["units"] or ""))
+        return collection(
+            [
+                u
+                for u in units
+                if u["properties"]["kinnistu"] in properties or u["properties"]["tunnus"] in tunnus
+            ]
+        )
+    if m := SEARCH_FILTER.match(cql):
+        names = QUOTED.findall(m["names"] or m["prefix"])
+        places = QUOTED.findall(m["place"] or "")
+        key = (
+            names[0].rstrip("%").lower(),
+            places[0].rstrip("%").lower() if places else "",
+            m["prefix"] is not None,
+        )
+        name = SEARCHES.get(key)
+        return load_fixture(f"kataster/{name}.json") if name else copy.deepcopy(EMPTY)
+    return None
+
+
+def with_count(data: dict, count: str | None) -> dict:
+    """Emulate ``count``: at most this many features; ``numberMatched`` still counts all."""
+    if count is None:
+        return data
+    features = data["features"][: int(count)]
+    return {**data, "features": features, "numberReturned": len(features)}
+
+
 def select_properties(data: dict, names: str | None) -> dict:
     """Emulate ``propertyName``: keep only these attributes. The geometry is dropped unless
-    its field (``geometry_name``: ``shape`` in the forest register) is one of them."""
+    its field (``geometry_name``: ``geom`` in the cadastre, ``shape`` in the forest register)
+    is one of them."""
     if not names:
         return data
     keep = names.split(",")
@@ -88,17 +170,24 @@ def saved_stand_lookup(match: re.Match, names: str | None) -> dict | None:
     return json.loads(path.read_bytes()) if path.exists() else None
 
 
+def unit_stands(cadastral_id: str) -> list[dict]:
+    """A unit's saved stands (``eraldis_<id>.json``), none if there is no such file."""
+    return fixture_or_empty(f"metsaregister/eraldis_{cadastral_id.replace(':', '-')}.json")[
+        "features"
+    ]
+
+
 def fixture_server(request: httpx.Request) -> httpx.Response:
     """Answers cadastre and forest register requests from tests/fixtures/, like GeoServer:
-    unknown parcels and stands give an empty FeatureCollection. Only the filters our tools
-    send are understood; anything else is a 400."""
+    unknown units and stands give an empty FeatureCollection. Only the filters our tools
+    send are understood; anything else is a 400. Emulates ``propertyName`` and ``count``."""
     params = request.url.params
     layer = params.get("typeNames", "")
     cql = params.get("CQL_FILTER")
 
-    if layer == "kataster:ky_kehtiv" and cql and (m := CADASTRE_FILTER.match(cql)):
-        data = fixture_or_empty(f"kataster/ky_kehtiv_{m['id'].replace(':', '-')}.json")
-        if not data["features"]:
+    if layer == "kataster:ky_kehtiv" and cql and (found := cadastre_query(cql)) is not None:
+        data = found
+        if CADASTRE_FILTER.match(cql) and not data["features"]:
             data = load_fixture("kataster/ky_kehtiv_not_found.json")
     elif layer.startswith("metsaregister:kl_") and cql is None:
         data = load_fixture(f"metsaregister/{layer.split(':')[1]}.json")
@@ -112,11 +201,14 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
             if (m["nr"] is None or f["properties"]["eraldise_nr"] == int(m["nr"]))
             and (m["quarter"] is None or f["properties"]["kvartali_nr"] == m["quarter"])
         ]
+    elif layer == "metsaregister:eraldis" and cql and (m := STANDS_IN_FILTER.match(cql)):
+        data = collection([f for id_ in QUOTED.findall(m["ids"]) for f in unit_stands(id_)])
     elif layer == "metsaregister:eraldis_element" and cql and (m := ELEMENTS_FILTER.match(cql)):
         data = fixture_or_empty(f"metsaregister/eraldis_element_{m['id']}.json")
     else:
         return httpx.Response(400, text=f"unexpected request: {request.url}")
-    return httpx.Response(200, json=select_properties(data, params.get("propertyName")))
+    data = with_count(select_properties(data, params.get("propertyName")), params.get("count"))
+    return httpx.Response(200, json=data)
 
 
 def make_wfs(

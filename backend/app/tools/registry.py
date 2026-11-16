@@ -1,12 +1,13 @@
 """The tools Claude can use. To add a tool, write a module and add it to TOOLS."""
 
-from app.tools import cadastral_unit, forest_stands, stand_composition
+from app.tools import cadastral_unit, find_properties, forest_stands, stand_composition
 from app.tools.base import Tool
 
 TOOLS: tuple[Tool, ...] = (
     cadastral_unit.tool,
     forest_stands.tool,
     stand_composition.tool,
+    find_properties.tool,
 )
 
 

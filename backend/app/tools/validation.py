@@ -9,6 +9,7 @@ from app.tools.base import ToolOutput
 # ASCII digits only: \d alone would also accept other Unicode digits.
 CADASTRAL_ID = re.compile(r"^\d{5}:\d{3}:\d{4}$", re.ASCII)
 ASCII_DIGITS = frozenset(string.digits)
+PROPERTY_ID = re.compile(r"^\d{1,10}$", re.ASCII)
 
 
 def normalize_id(value: object) -> str | None:
@@ -17,6 +18,15 @@ def normalize_id(value: object) -> str | None:
         return None
     value = value.strip()
     return value if CADASTRAL_ID.fullmatch(value) else None
+
+
+def normalize_property_id(value: object) -> str | None:
+    """A property number (``kinnistu``) as the cadastre returns it, if it is 1–10 digits.
+
+    The value comes from the service, not the user, but it goes into a CQL filter, so it is
+    checked like any other input.
+    """
+    return value if isinstance(value, str) and PROPERTY_ID.fullmatch(value) else None
 
 
 def shown(value: object, limit: int = 60) -> str:

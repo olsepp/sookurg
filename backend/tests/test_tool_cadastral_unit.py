@@ -4,7 +4,7 @@ import re
 import httpx
 import pytest
 
-from app.tools import cadastral_unit
+from app.tools import cadastral_unit, units
 from app.tools.base import Citation, ToolDeps
 from app.tools.registry import ToolRegistry, default_registry
 from tests.conftest import load_fixture, make_wfs
@@ -168,7 +168,7 @@ async def test_service_failure(settings) -> None:
     ],
 )
 def test_purpose_names(code, name) -> None:
-    assert cadastral_unit.purpose_name(code) == name
+    assert units.purpose_name(code) == name
 
 
 def test_purposes_drop_empty_slots() -> None:

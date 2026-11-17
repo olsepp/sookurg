@@ -154,7 +154,27 @@
 
 ## Finish
 
-### T7: Docs and checks (§10)
+### T7: Docs and checks (§10) · ✅ done (`7d7f2a7`), manual run partly pending
+> Docs: backend README (14 layers, the new keys, settings), `forest-chatbot-spec.md` §13.2.
+> CLAUDE.md doesn't name the layer list: unchanged. Checks without `TEST_DATABASE_URL`: backend
+> 666 passed, 15 skipped, ruff clean; frontend check 0 errors, lint clean, 285 tests passed.
+>
+> Manual run (2026-11-17, claude-haiku-5-5, live services, anonymous chat, "Räägi mulle
+> katastriüksusest …"):
+> - **81501:004:0038 (ANELI): as expected.** "Metsatoetuse andmetel on katastriüksusest 3,92 ha
+>   (13,1 %) sihtkaitsevööndis (Natura metsatoetus, 2026). Avalik andmestik ei näita, millisele
+>   kaitsealale see vöönd kuulub. See võib olla püsielupaik, mille asukoht ei ole avalik.
+>   Täpsema teabe saamiseks pöörduge Keskkonnaameti poole." Species: väike-kärbsenäpp (21,6 %)
+>   and harilik kopsusamblik (0,9 %). EELIS cited. Endpoint: 15 features, overlapping the zone
+>   and both species sites → the layer turns on. One overreach: it added the category I/II
+>   sentence though the user didn't ask about species.
+> - **10501:001:0003: as expected.** "Metsatoetuse andmetel jääb 8,0 % (0,83 ha) üksusest
+>   sihtkaitsevööndisse … See *võib* olla püsielupaik …", Keskkonnaamet; no species named.
+> - **21401:001:0123: *pending*.** The cadastre WFS answered HTTP 400 three times ("Illegal
+>   property name: tunnus for feature type kataster:ky_kehtiv"), intermittently, also for other
+>   units in a direct request; a server-side glitch, not this spec's code. Retry later.
+> - **The map by eye (Oliver): *pending*.** Styles, legend wording "Metsatoetuse vöönd" (§11.1),
+>   the popups on ANELI.
 - Backend README: the new result keys and settings. CLAUDE.md: only if it names the layer list
   (it doesn't today; leave it otherwise). `forest-chatbot-spec.md` §13.2: protected species
   added.

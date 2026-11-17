@@ -15,7 +15,7 @@
 	import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 	import VectorSource from 'ol/source/Vector';
 	import XYZ from 'ol/source/XYZ';
-	import { Circle, Fill, Stroke, Style, Text } from 'ol/style';
+	import { Circle, Fill, RegularShape, Stroke, Style, Text } from 'ol/style';
 	import View from 'ol/View';
 	import { tick, untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
@@ -44,6 +44,15 @@
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import { compositionFooter, popupStoreys, standSummary } from '#lib/map/popup.js';
 	import {
+		legendBorder,
+		PROTECTION_ATTRIBUTION,
+		PROTECTION_STYLES,
+		protectionLegend,
+		protectionZIndex,
+		splitProtection,
+		type ProtectionKind
+	} from '#lib/map/protection.js';
+	import {
 		darken,
 		legendRows,
 		speciesGroup,
@@ -63,6 +72,8 @@
 
 	/** The legend of the stands on the map: species groups by total area. */
 	const legend = $derived(map.stands ? legendRows(map.stands.features) : []);
+	/** The legend of the protection layer: one row per kind present. */
+	const protectionRows = $derived(map.protection ? protectionLegend(map.protection.features) : []);
 	/** What follows "Kaart" in the header, per scope. */
 	const title = $derived(mapTitle(map.kind, map.scope, map.parcel));
 	/** The search matches' numbered markers, also listed in the control box. */
@@ -252,6 +263,53 @@
 				resolution <= labelMaxResolution
 					? [standShape(feature), withName(standName, feature)]
 					: standShape(feature)
+		});
+
+		// Nature protection (spec 08 §8.2), from `PROTECTION_STYLES`: the areas, zones and key
+		// habitats below the stands, so the stand colours stay on top; the protected objects
+		// above the unit outlines. A fill of 0 is still drawn, transparent, so a click inside a
+		// kaitseala hits it.
+		const protectionStyles: Partial<Record<ProtectionKind, Style>> = {};
+		function protectionStyle(feature: FeatureLike): Style | undefined {
+			const kind = feature.get('kind') as ProtectionKind;
+			const spec = PROTECTION_STYLES[kind];
+			if (!spec) return undefined;
+			if (!protectionStyles[kind]) {
+				const stroke = new Stroke({
+					color: spec.color,
+					width: spec.width,
+					lineDash: spec.dash ? [...spec.dash] : undefined
+				});
+				const fill = new Fill({ color: withAlpha(spec.color, spec.fill) });
+				protectionStyles[kind] = new Style({
+					stroke,
+					fill,
+					zIndex: protectionZIndex(kind),
+					// Points: a small square; ignored for polygons of the kind.
+					image: spec.marker
+						? new RegularShape({
+								points: 4,
+								radius: 6,
+								angle: Math.PI / 4,
+								fill: new Fill({ color: spec.color }),
+								stroke: new Stroke({ color: '#ffffff', width: 1.5 })
+							})
+						: undefined
+				});
+			}
+			return protectionStyles[kind];
+		}
+		const protectionAreasSource = new VectorSource({ attributions: PROTECTION_ATTRIBUTION });
+		const protectionAreasLayer = new VectorLayer({
+			source: protectionAreasSource,
+			visible: false,
+			style: protectionStyle
+		});
+		const protectionObjectsSource = new VectorSource({ attributions: PROTECTION_ATTRIBUTION });
+		const protectionObjectsLayer = new VectorLayer({
+			source: protectionObjectsSource,
+			visible: false,
+			style: protectionStyle
 		});
 
 		// Unit outlines (spec 07 §8.4). One unit: a dark outline on a white halo, readable on the
@@ -544,11 +602,13 @@
 			view,
 			layers: [
 				...basemapLayers.flatMap((b) => b.layers),
+				protectionAreasLayer,
 				unitLabelLayer,
 				standsLayer,
 				parcelLayer,
 				propertyLayer,
 				matchesLayer,
+				protectionObjectsLayer,
 				highlightLayer,
 				markerLayer,
 				draftLayer,
@@ -702,6 +762,15 @@
 		$effect(() => setFeatures(standsSource, map.stands));
 		$effect(() => setFeatures(matchesSource, map.matches));
 		$effect(() => setFeatures(highlightSource, map.highlight?.geojson ?? null));
+		$effect(() => {
+			const { areas, objects } = splitProtection(map.protection);
+			setFeatures(protectionAreasSource, areas);
+			setFeatures(protectionObjectsSource, objects);
+		});
+		$effect(() => {
+			protectionAreasLayer.setVisible(map.protectionVisible);
+			protectionObjectsLayer.setVisible(map.protectionVisible);
+		});
 		$effect(() => {
 			markerSource.clear();
 			markerSource.addFeatures(
@@ -1160,6 +1229,30 @@
 					</div>
 				{/if}
 
+				{#if map.kind === 'unit' || map.kind === 'property'}
+					<div class="flex items-center gap-2 px-0.5">
+						<label class="flex items-center gap-2 has-disabled:text-stone-400">
+							<input
+								type="checkbox"
+								checked={map.protectionVisible}
+								disabled={map.protectionStatus === 'loading' ||
+									map.protectionStatus === 'empty' ||
+									(map.protectionStatus === 'idle' && !map.protection)}
+								onchange={(event) => map.setProtectionVisible(event.currentTarget.checked)}
+								class={CHECKBOX_CLASS}
+							/>
+							{map.protectionStatus === 'loading' ? 'Looduskaitse (laen…)' : 'Looduskaitse'}
+						</label>
+						<span class="text-xs" aria-live="polite">
+							{#if map.protectionStatus === 'empty'}
+								<span class="text-stone-500">Lähedal pole</span>
+							{:else if map.protectionStatus === 'error'}
+								<span class="text-red-700">Laadimine ebaõnnestus</span>
+							{/if}
+						</span>
+					</div>
+				{/if}
+
 				{#if map.standsVisible && legend.length > 0}
 					<ul
 						class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
@@ -1174,6 +1267,33 @@
 								></span>
 								<span class="flex-1">{row.group.label}</span>
 								<span class="text-stone-500 tabular-nums">{row.area}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+
+				{#if map.protectionVisible && protectionRows.length > 0}
+					<ul
+						class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
+						aria-label="Looduskaitse"
+					>
+						{#each protectionRows as row (row.kind)}
+							{@const style = row.style}
+							<li class="flex items-center gap-2">
+								{#if style.marker}
+									<span class="grid size-3 shrink-0 place-items-center" aria-hidden="true">
+										<span class="size-2" style:background-color={style.color}></span>
+									</span>
+								{:else}
+									<span
+										class="size-3 shrink-0 rounded-sm border-2"
+										style:border-color={style.color}
+										style:border-style={legendBorder(style)}
+										style:background-color={withAlpha(style.color, style.fill)}
+										aria-hidden="true"
+									></span>
+								{/if}
+								<span>{row.label}</span>
 							</li>
 						{/each}
 					</ul>

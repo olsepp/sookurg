@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import type { FeatureCollection, MapEvent, MapLayer } from '#lib/chat/types.js';
+import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { MapState } from '#lib/map/state.svelte.js';
 import MapPanel from './MapPanel.svelte';
 // The app's styles: the map only gets a size from them (and the measuring test clicks it).
@@ -46,10 +47,38 @@ async function panel(map: MapState, onclose: () => void = () => {}) {
 }
 
 const noStands = async () => collection();
+const nothingNear = { unit: async () => protection(), property: async () => protection() };
+
+/** Protection features around 26, 58, of these kinds and relations. */
+function protection(...found: [ProtectionKind, string, string][]): ProtectionCollection {
+	return collection(
+		...found.map(([kind, label, relation], i) =>
+			square(26 + i * 0.001, 58, {
+				kind,
+				label,
+				name: `${label} ${i + 1}`,
+				relation,
+				distance_m: relation === 'nearby' ? 20 : 0,
+				overlap_pct: relation === 'overlaps' ? 50 : 0
+			})
+		)
+	) as ProtectionCollection;
+}
+
+/** A protection fetcher the test answers by hand. */
+function pending() {
+	const answers: { resolve: (p: ProtectionCollection) => void; reject: (e: Error) => void }[] = [];
+	const fetchProtection = () =>
+		new Promise<ProtectionCollection>((resolve, reject) => answers.push({ resolve, reject }));
+	return { answers, fetchProtection };
+}
+
+const UNIT = 'ky:21401:001:0123';
+const protectionBox = () => page.getByRole('checkbox', { name: /^Looduskaitse/ });
 
 describe('MapPanel', () => {
 	it('shows one unit with its checkboxes', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 
@@ -60,7 +89,7 @@ describe('MapPanel', () => {
 	});
 
 	it("shows a property's layers and hides one without dropping it", async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		const scope = 'kinnistu:641740';
 		const units = collection(
 			square(26, 58, { cadastral_id: '20301:002:0962', name: 'Kõnnu' }),
@@ -82,7 +111,7 @@ describe('MapPanel', () => {
 	});
 
 	it('lists the search matches instead of the layer checkboxes', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		const matches = collection(
 			square(24, 57.9, { n: 1, name: 'Kõnnu', municipality: 'Tõrva vald' }),
 			square(27, 59, { n: 2, name: 'Kõnnu', municipality: 'Kanepi vald' })
@@ -95,12 +124,13 @@ describe('MapPanel', () => {
 		await expect.element(rows.nth(0)).toHaveTextContent('Kõnnu, Tõrva vald');
 		await expect.element(rows.nth(1)).toHaveTextContent('Kõnnu, Kanepi vald');
 		expect(page.getByLabelText('Eraldised').elements()).toHaveLength(0);
+		expect(protectionBox().elements()).toHaveLength(0);
 		await rows.nth(1).click(); // zooms; must not choose or change the map state
 		expect(map.matches).toBe(matches);
 	});
 
 	it('measures between two clicked points and switches the unit', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 
@@ -135,7 +165,7 @@ describe('MapPanel', () => {
 	});
 
 	it('numbers several lines, removes one or all, and says when it is full', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
@@ -160,7 +190,7 @@ describe('MapPanel', () => {
 	});
 
 	it('Escape drops the line being drawn before it closes anything', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		let closed = false;
 		await panel(map, () => (closed = true));
@@ -178,7 +208,7 @@ describe('MapPanel', () => {
 	});
 
 	it('has the tools as icon buttons in the bottom-left corner', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		await panel(map);
 
 		const tools = page.getByRole('group', { name: 'Tööriist' });
@@ -204,7 +234,7 @@ describe('MapPanel', () => {
 	}
 
 	it('draws an area, closes it on the first point and shows it in m², ha and km²', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 
@@ -243,7 +273,7 @@ describe('MapPanel', () => {
 	});
 
 	it('refuses a point whose side would cross another and says why', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
@@ -263,7 +293,7 @@ describe('MapPanel', () => {
 	});
 
 	it('takes back points and cancels the area with the buttons and the keys', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		let closed = false;
 		await panel(map, () => (closed = true));
@@ -301,7 +331,7 @@ describe('MapPanel', () => {
 	});
 
 	it('moves a corner by dragging it, and puts it back when the sides would cross', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
@@ -354,7 +384,7 @@ describe('MapPanel', () => {
 	});
 
 	it('says when the areas are full', async () => {
-		const map = new MapState(noStands, noStands);
+		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
 		map.setTool('area');
@@ -374,5 +404,84 @@ describe('MapPanel', () => {
 		await expect.element(page.getByText('Kõige rohkem 3 pindala.', { exact: false })).toBeVisible();
 		await page.getByRole('button', { name: 'Eemalda kõik' }).click();
 		expect(map.areas).toEqual([]);
+	});
+
+	it('says while the protection loads, and turns it on with a legend when it overlaps', async () => {
+		const fake = pending();
+		const map = new MapState(noStands, noStands, { unit: fake.fetchProtection });
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+
+		await expect.element(protectionBox()).toBeDisabled();
+		await expect.element(page.getByText('Looduskaitse (laen…)')).toBeVisible();
+
+		fake.answers[0].resolve(
+			protection(
+				['protected_area', 'looduskaitseala', 'overlaps'],
+				['strict_zone', 'sihtkaitsevöönd', 'overlaps'],
+				['protected_area', 'maastikukaitseala', 'nearby'],
+				['natura_birds', 'Natura 2000 linnuala', 'overlaps']
+			)
+		);
+		await expect.element(protectionBox()).toBeChecked();
+		await expect.element(protectionBox()).toBeEnabled();
+		const rows = page.getByRole('list', { name: 'Looduskaitse' }).getByRole('listitem');
+		await expect.element(rows.nth(2)).toBeVisible();
+		expect(rows.elements().map((row) => row.textContent?.trim())).toEqual([
+			'Sihtkaitsevöönd',
+			'Kaitseala',
+			'Natura 2000 linnuala'
+		]);
+
+		await protectionBox().click();
+		expect(map.protectionVisible).toBe(false);
+		expect(page.getByRole('list', { name: 'Looduskaitse' }).elements()).toHaveLength(0);
+	});
+
+	it("leaves a property's checkbox off with only nearby areas, and shows them on a tick", async () => {
+		const fake = pending();
+		const map = new MapState(noStands, noStands, { property: fake.fetchProtection });
+		const scope = 'kinnistu:149838';
+		map.apply(
+			event('parcel', scope, collection(square(26, 58, { cadastral_id: '28401:001:0640' })))
+		);
+		await panel(map);
+		fake.answers[0].resolve(protection(['conservation_area', 'hoiuala', 'borders']));
+
+		await expect.element(protectionBox()).toBeEnabled();
+		await expect.element(protectionBox()).not.toBeChecked();
+		await protectionBox().click();
+		await expect.element(protectionBox()).toBeChecked();
+		await expect
+			.element(page.getByRole('list', { name: 'Looduskaitse' }))
+			.toHaveTextContent('Hoiuala');
+	});
+
+	it('says when nothing is near', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+
+		await expect.element(page.getByText('Lähedal pole')).toBeVisible();
+		await expect.element(protectionBox()).toBeDisabled();
+		await expect.element(protectionBox()).not.toBeChecked();
+	});
+
+	it('says when loading failed, and a tick loads again', async () => {
+		const fake = pending();
+		const map = new MapState(noStands, noStands, { unit: fake.fetchProtection });
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		fake.answers[0].reject(new Error('503'));
+
+		await expect.element(page.getByText('Laadimine ebaõnnestus')).toBeVisible();
+		await expect.element(protectionBox()).toBeEnabled();
+		await protectionBox().click();
+		await expect.element(page.getByText('Looduskaitse (laen…)')).toBeVisible();
+		expect(fake.answers).toHaveLength(2);
+
+		fake.answers[1].resolve(protection(['key_habitat', 'vääriselupaik', 'nearby']));
+		await expect.element(protectionBox()).toBeChecked();
+		expect(page.getByText('Laadimine ebaõnnestus').elements()).toHaveLength(0);
 	});
 });

@@ -20,8 +20,13 @@ function stands(...names: string[]): FeatureCollection {
 	};
 }
 
+/** The map's protection requests: nothing near (no request leaves the test). */
+const nothingNear = {
+	unit: async () => ({ type: 'FeatureCollection' as const, features: [] })
+};
+
 function mapWithStands(cadastralId = A, ...names: string[]): MapState {
-	const map = new MapState(async () => stands());
+	const map = new MapState(async () => stands(), undefined, nothingNear);
 	const geojson = stands(...(names.length ? names : ['1', '2', '3', '4']));
 	map.apply({
 		type: 'map',
@@ -135,7 +140,7 @@ describe("stand links in a property's table", () => {
 
 	/** The property's stands on the map: stand "1" in both units, "2" only in U2. */
 	function propertyMap(): MapState {
-		const map = new MapState(async () => stands());
+		const map = new MapState(async () => stands(), undefined, nothingNear);
 		const feature = (cadastral_id: string, stand: string) => ({
 			type: 'Feature' as const,
 			geometry: { type: 'Polygon', coordinates: [] },

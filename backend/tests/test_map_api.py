@@ -3,8 +3,9 @@ import pytest
 
 from app.api.deps import get_tool_deps
 from app.main import app
+from app.tools import cadastral_unit, get_property
 from app.tools.base import ToolDeps
-from tests.conftest import fixture_server, load_codes, make_wfs
+from tests.conftest import fixture_server, is_eelis, load_codes, make_wfs
 
 STATE = "21401:001:0123"  # 255 stands
 NO_STANDS = "20301:001:0027"
@@ -282,3 +283,150 @@ def test_property_stands_service_failure_is_503(api, settings, app_logs, layer, 
     assert response.json() == {"detail": detail}
     (log,) = app_logs("map_property_stands")
     assert log["status"] == 503
+
+
+# --- Nature protection (spec 08 §7) -----------------------------------------------------------
+
+NOTHING_NEAR = "30101:001:0044"
+PROTECTION_DOWN = "Looduskaitse andmete teenus ei vastanud. Proovi hiljem uuesti."
+CADASTRE_DOWN = "Katastri teenus ei vastanud. Proovi hiljem uuesti."
+EMPTY = {"type": "FeatureCollection", "features": []}
+
+
+def eelis_urls(requests: list[httpx.Request]) -> list[str]:
+    return [str(r.url) for r in requests if is_eelis(r)]
+
+
+def test_protection_of_a_unit(api, deps, wfs_requests, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/protection/{STATE}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"cadastral_id", "geojson"}
+    assert body["cadastral_id"] == STATE
+    features = body["geojson"]["features"]
+    assert len(features) == 60
+    names = {f["properties"]["name"]: f["properties"] for f in features}
+    lka = names["Luitemaa looduskaitseala"]
+    assert (lka["kind"], lka["label"], lka["relation"], lka["overlap_pct"]) == (
+        "protected_area",
+        "looduskaitseala",
+        "overlaps",
+        99.7,
+    )
+    assert len(eelis_urls(wfs_requests)) == 10  # one per layer
+    (log,) = app_logs("map_protection")
+    assert (log["cadastral_id"], log["feature_count"], log["status"]) == (STATE, 60, 200)
+    assert isinstance(log["duration_ms"], int)
+
+
+@pytest.mark.parametrize("cadastral_id", [NOTHING_NEAR, "99999:999:9999"])
+def test_protection_with_nothing_near_or_an_unknown_unit_is_empty(
+    api, deps, app_logs, cadastral_id
+) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/protection/{cadastral_id}")
+    assert response.status_code == 200
+    assert response.json() == {"cadastral_id": cadastral_id, "geojson": EMPTY}
+    (log,) = app_logs("map_protection")
+    assert (log["feature_count"], log["status"]) == (0, 200)
+
+
+def test_protection_of_a_property_is_measured_against_the_property(api, deps) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    # The smallest unit of property 641740, as the panel asks for it.
+    response = api.get("/api/map/property-protection/20301:002:0961")
+    assert response.status_code == 200
+    features = response.json()["geojson"]["features"]
+    (park,) = [
+        f["properties"]
+        for f in features
+        if f["properties"]["kind"] == "protected_area"
+        and f["properties"]["name"] == "Taagepera mõisa park"
+    ]
+    # Unit 0961 alone only borders the park (docs/data-notes.md §6.3); the property overlaps it.
+    assert (park["relation"], park["overlap_pct"]) == ("overlaps", 7.1)
+    unit = api.get("/api/map/protection/20301:002:0961").json()["geojson"]["features"]
+    (alone,) = [f["properties"] for f in unit if f["properties"]["name"] == "Taagepera mõisa park"]
+    assert alone["relation"] == "borders"
+
+
+def test_property_protection_of_a_unit_without_a_property(api, deps, app_logs) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    own = api.get("/api/map/property-protection/35402:003:0543")
+    unit = api.get("/api/map/protection/35402:003:0543")
+    assert own.status_code == 200
+    assert own.json() == unit.json()
+    assert len(own.json()["geojson"]["features"]) == 2
+    (log,) = app_logs("map_property_protection")
+    assert (log["cadastral_id"], log["feature_count"], log["status"]) == (
+        "35402:003:0543",
+        2,
+        200,
+    )
+
+
+@pytest.mark.parametrize("path", ["protection", "property-protection"])
+def test_protection_invalid_id_is_422_without_a_request(
+    api, deps, wfs_requests, app_logs, path
+) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get(f"/api/map/{path}/21401:001:0123' OR '1'='1")
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Vigane katastritunnus."}
+    assert wfs_requests == []
+    (log,) = app_logs("map_" + path.replace("-", "_"))
+    assert (log["cadastral_id"], log["status"]) == (None, 422)
+
+
+@pytest.mark.parametrize("path", ["protection", "property-protection"])
+@pytest.mark.parametrize(
+    ("failing", "detail"), [("eelis:", PROTECTION_DOWN), ("kataster:", CADASTRE_DOWN)]
+)
+def test_protection_service_failure_is_503(api, settings, app_logs, path, failing, detail) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["typeNames"].startswith(failing):
+            return httpx.Response(503)
+        return fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    app.dependency_overrides[get_tool_deps] = lambda: ToolDeps(wfs=wfs, settings=settings)
+    response = api.get(f"/api/map/{path}/{PROPERTY_UNIT}")
+    assert response.status_code == 503
+    assert response.json() == {"detail": detail}
+    (log,) = app_logs("map_" + path.replace("-", "_"))
+    assert (log["cadastral_id"], log["status"]) == (PROPERTY_UNIT, 503)
+
+
+def test_property_protection_with_too_many_units_is_409(api, settings, app_logs) -> None:
+    wfs, requests = make_wfs(fixture_server)
+    few = settings.model_copy(update={"max_property_units": 2})
+    app.dependency_overrides[get_tool_deps] = lambda: ToolDeps(wfs=wfs, settings=few)
+    response = api.get(f"/api/map/property-protection/{PROPERTY_UNIT}")
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Kinnistul on liiga palju katastriüksusi."}
+    assert eelis_urls(requests) == []
+    (log,) = app_logs("map_property_protection")
+    assert log["status"] == 409
+
+
+async def test_a_tool_run_and_the_unit_endpoint_share_the_eelis_requests(
+    api, deps, wfs_requests
+) -> None:
+    await cadastral_unit.run({"cadastral_id": STATE}, deps)
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    assert api.get(f"/api/map/protection/{STATE}").status_code == 200
+    urls = eelis_urls(wfs_requests)
+    assert len(urls) == len(set(urls)) == 10
+
+
+async def test_a_tool_run_and_the_property_endpoint_share_the_eelis_requests(
+    api, deps, wfs_requests
+) -> None:
+    # The bot asked by the property number, the panel by the smallest unit.
+    await get_property.run({"cadastral_id": "", "property_id": "641740"}, deps)
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    assert api.get("/api/map/property-protection/20301:002:0961").status_code == 200
+    urls = eelis_urls(wfs_requests)
+    assert len(urls) == len(set(urls)) == 10

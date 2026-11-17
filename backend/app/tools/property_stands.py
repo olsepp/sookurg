@@ -24,6 +24,7 @@ from app.tools.units import (
     PROPERTY_ID_INPUT,
     Property,
     PropertyRef,
+    property_boundary,
     property_map,
     property_ref,
 )
@@ -193,7 +194,7 @@ def stands_map(prop: Property, polygons: dict | None, draw_units: bool) -> tuple
     stands = MapUpdate("stands", prop.scope, polygons)
     if not draw_units:
         return (stands,)
-    units = property_map(prop)
+    units = property_map(prop, property_boundary(prop))
     return (*units, stands) if units else ()
 
 

@@ -2,8 +2,12 @@
 
 Field names and units: docs/data-notes.md §1. The taxable value (maks_hind), admin IDs and
 the geometry never go into the model result; the boundary goes to the map (``ToolOutput.map``).
+The nature protection on and near the unit comes from EELIS (spec 08 §6.1, ``protection``).
 """
 
+import asyncio
+
+from app.tools import protection
 from app.tools.base import (
     Citation,
     Tool,
@@ -41,6 +45,7 @@ RESULT_KEYS = (
     "ownership",
     "property_id",  # the property (kinnistu) this unit belongs to, or None
     "property_unit_count",  # how many units that property has
+    "protection",  # nature protection within the radius (spec 08 §5.4), or None
     "note",
     "registered",
     "last_changed",
@@ -51,8 +56,10 @@ RESULT_KEYS = (
 DESCRIPTION = (
     "Looks up an Estonian cadastral unit (katastriüksus) by its cadastral number in the "
     "national cadastre (Maa- ja Ruumiamet). Returns location, total area, land-use purposes, "
-    "land-cover areas including forest land, and ownership form. Use it whenever the user "
-    "mentions a cadastral number or asks about a specific parcel."
+    "land-cover areas including forest land, ownership form, and nature protection on and "
+    "within 500 m of the unit (EELIS: protected areas and their zones, conservation areas, "
+    "Natura 2000 sites, key habitats, protected objects). Use it whenever the user mentions a "
+    "cadastral number or asks about a specific parcel."
 )
 
 INPUT_SCHEMA = {
@@ -109,14 +116,20 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     property_id = unit_property_id(props)
     model_result = summarize(props, cadastral_id, fetched_at)
     model_result["property_id"] = property_id
-    model_result["property_unit_count"] = await property_unit_count(property_id, deps)
+    # Both are extra and never fail the tool; run them at the same time.
+    count, (model_result["protection"], protected) = await asyncio.gather(
+        property_unit_count(property_id, deps),
+        protection.for_tool(feature.get("geometry"), deps),
+    )
+    model_result["property_unit_count"] = count
     # Same key order as before, with the property after the ownership.
     model_result = {k: model_result[k] for k in RESULT_KEYS}
     changed = estonian_date(model_result["last_changed"])
+    citation = Citation(SOURCE, f"muudetud {changed}" if changed else None)
     return ToolOutput(
         model_result=model_result,
         map=(unit_map("parcel", cadastral_id, boundary),) if boundary else (),
-        citations=(Citation(SOURCE, f"muudetud {changed}" if changed else None),),
+        citations=(citation, protection.CITATION) if protected else (citation,),
     )
 
 

@@ -4,10 +4,10 @@ import re
 import httpx
 import pytest
 
-from app.tools import cadastral_unit, units
+from app.tools import cadastral_unit, protection, units
 from app.tools.base import Citation, ToolDeps
 from app.tools.registry import ToolRegistry, default_registry
-from tests.conftest import load_fixture, make_wfs
+from tests.conftest import fixture_server, is_eelis, load_fixture, make_wfs, with_eelis
 
 FOUND = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")
 NOT_FOUND = load_fixture("kataster/ky_kehtiv_not_found.json")
@@ -19,15 +19,16 @@ def serve(body: dict):
 
 
 def deps_for(handler, settings) -> tuple[ToolDeps, list[httpx.Request]]:
-    wfs, requests = make_wfs(handler)
+    """``handler`` answers the cadastre, the saved fixtures EELIS (the protection lookup)."""
+    wfs, requests = make_wfs(with_eelis(handler))
     return ToolDeps(wfs=wfs, settings=settings), requests
 
 
 async def run(cadastral_id: object, handler, settings):
-    """Run the tool against a mocked WFS; returns the output and the requests sent."""
+    """Run the tool against a mocked WFS; returns the output and the cadastre requests sent."""
     deps, requests = deps_for(handler, settings)
     output = await cadastral_unit.run({"cadastral_id": cadastral_id}, deps)
-    return output, requests
+    return output, [r for r in requests if not is_eelis(r)]
 
 
 async def test_found_maps_the_full_result(settings) -> None:
@@ -38,6 +39,7 @@ async def test_found_maps_the_full_result(settings) -> None:
     assert output.is_error is False
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
+    assert result.pop("protection")["areas"]  # in full below
     assert result == {
         "found": True,
         "cadastral_id": "21401:001:0123",
@@ -235,6 +237,7 @@ async def test_citation_names_the_cadastre_and_its_change_date(settings) -> None
     output, _ = await run("21401:001:0123", serve(FOUND), settings)
     assert output.citations == (
         Citation("Maa- ja Ruumiamet, katastriregister", "muudetud 17.10.2026"),
+        Citation("Keskkonnaagentuur, EELIS"),  # protection found near the unit
     )
 
 
@@ -254,7 +257,7 @@ async def test_a_unit_of_a_three_unit_property(deps, wfs_requests) -> None:
     output = await cadastral_unit.run({"cadastral_id": "20301:002:0962"}, deps)
     result = output.model_result
     assert (result["property_id"], result["property_unit_count"]) == ("641740", 3)
-    assert [r.url.params["CQL_FILTER"] for r in wfs_requests] == [
+    assert [r.url.params["CQL_FILTER"] for r in wfs_requests if not is_eelis(r)] == [
         "tunnus='20301:002:0962'",
         "kinnistu='641740'",
     ]
@@ -264,7 +267,7 @@ async def test_a_unit_without_a_property(deps, wfs_requests) -> None:
     output = await cadastral_unit.run({"cadastral_id": "35402:003:0543"}, deps)
     result = output.model_result
     assert (result["property_id"], result["property_unit_count"]) == (None, None)
-    assert len(wfs_requests) == 1  # nothing to count
+    assert len([r for r in wfs_requests if not is_eelis(r)]) == 1  # nothing to count
 
 
 async def test_a_failed_count_leaves_it_null(settings) -> None:
@@ -288,3 +291,92 @@ async def test_a_malformed_property_number_counts_as_none(settings) -> None:
     assert output.model_result["property_id"] is None
     assert output.model_result["property_unit_count"] is None
     assert len(requests) == 1  # the value never went into a filter
+
+
+# --- Nature protection (spec 08 §6.1) ---------------------------------------------------------
+
+EELIS = Citation("Keskkonnaagentuur, EELIS")
+CADASTRE = Citation("Maa- ja Ruumiamet, katastriregister", "muudetud 17.10.2026")
+
+
+async def test_protection_follows_the_property_count(deps) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "21401:001:0123"}, deps)
+    result = output.model_result
+    keys = list(result)
+    assert keys[keys.index("property_unit_count") + 1] == "protection"
+    # The lookup's own summary of the unit's outline (the same requests, from the cache).
+    found = await protection.lookup(FOUND["features"][0]["geometry"], deps)
+    assert found is not None
+    assert result["protection"] == protection.summary(found, deps.settings)
+    areas = {a["name"]: a for a in result["protection"]["areas"]}
+    lka = areas["Luitemaa looduskaitseala"]
+    assert (lka["type"], lka["relation"], lka["overlap_pct"]) == (
+        "looduskaitseala",
+        "overlaps",
+        99.7,
+    )
+    assert result["protection"]["key_habitats"]["overlaps"] == 39
+    assert output.citations == (CADASTRE, EELIS)
+    # The map is unchanged: protection reaches it through its endpoint, not as a map event.
+    assert [u.layer for u in output.map] == ["parcel"]
+
+
+async def test_one_key_habitat_nearby(deps) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "10501:001:0003"}, deps)
+    result = output.model_result["protection"]
+    assert result["areas"] == [] and result["objects"] == []  # Kullamäe männid: > 500 m
+    assert result["key_habitats"] == {
+        "overlaps": 0,
+        "overlap_ha": 0.0,
+        "nearby": 1,
+        "with_contract": 0,
+    }
+    assert output.citations[1:] == (EELIS,)
+
+
+async def test_nothing_near_gives_an_empty_summary_and_no_citation(deps) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "30101:001:0044"}, deps)
+    result = output.model_result["protection"]
+    assert (result["areas"], result["objects"]) == ([], [])
+    assert result["key_habitats"] == {
+        "overlaps": 0,
+        "overlap_ha": 0.0,
+        "nearby": 0,
+        "with_contract": 0,
+    }
+    assert result["source"] == "Keskkonnaagentuur, EELIS"
+    assert [c.source for c in output.citations] == ["Maa- ja Ruumiamet, katastriregister"]
+
+
+async def test_eelis_down_leaves_the_cadastre_data(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if is_eelis(request) else fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    output = await cadastral_unit.run(
+        {"cadastral_id": "21401:001:0123"}, ToolDeps(wfs=wfs, settings=settings)
+    )
+    assert output.is_error is False
+    result = output.model_result
+    assert (result["found"], result["area_ha"], result["property_unit_count"]) == (
+        True,
+        634.88,
+        1,
+    )
+    assert result["protection"] == {
+        "error": "service_unavailable",
+        "message": "The nature information service (EELIS) did not respond.",
+        "source": "Keskkonnaagentuur, EELIS",
+    }
+    assert output.citations == (CADASTRE,)
+    assert [u.layer for u in output.map] == ["parcel"]
+
+
+async def test_a_unit_without_geometry_has_no_protection(settings) -> None:
+    feature = FOUND["features"][0]
+    bare = {**FOUND, "features": [{**feature, "geometry": None}]}
+    deps, requests = deps_for(serve(bare), settings)
+    output = await cadastral_unit.run({"cadastral_id": "21401:001:0123"}, deps)
+    assert output.model_result["protection"] is None
+    assert not any(is_eelis(r) for r in requests)
+    assert output.citations == (CADASTRE,)

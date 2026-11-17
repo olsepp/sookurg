@@ -23,12 +23,13 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
 from app.config import Settings
-from app.tools.base import ToolDeps, utc_timestamp
-from app.wfs.client import WfsResult
+from app.tools.base import Citation, ToolDeps, utc_timestamp
+from app.wfs.client import WfsError, WfsResult
 
 log = logging.getLogger("app.tools.protection")
 
 SOURCE = "Keskkonnaagentuur, EELIS"
+CITATION = Citation(SOURCE)  # no detail: EELIS has no one data date (spec 08 §6.3)
 
 Kind = Literal[
     "object",
@@ -327,6 +328,21 @@ async def lookup(land_geometry: dict, deps: ToolDeps) -> Protection | None:
         area_names=names["kr_kaitseala"],
         object_names=names["kr_yksikobjektid"],
     )
+
+
+async def for_tool(land_geometry: dict | None, deps: ToolDeps) -> tuple[dict | None, bool]:
+    """``protection`` for a tool's result (spec 08 §6): the summary, ``unavailable()`` when the
+    service failed (the tool itself still succeeds), or None when the land has no area. The
+    flag is true when something lies within the radius: the tool then cites EELIS."""
+    if not land_geometry:
+        return None, False
+    try:
+        found = await lookup(land_geometry, deps)
+    except WfsError:
+        return unavailable(), False
+    if found is None:
+        return None, False
+    return summary(found, deps.settings), bool(found.found)
 
 
 # --- For the model (spec 08 §5.4) --------------------------------------------------------------

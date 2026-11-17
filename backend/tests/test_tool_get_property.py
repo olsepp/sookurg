@@ -5,29 +5,33 @@ import json
 import httpx
 import pytest
 
-from app.tools import geometry, get_property
+from app.tools import geometry, get_property, protection, units
 from app.tools.base import Citation, ToolDeps
 from app.tools.geometry import union_outline
-from tests.conftest import fixture_server, load_codes, load_fixture, make_wfs
+from tests.conftest import fixture_server, is_eelis, load_codes, load_fixture, make_wfs, with_eelis
 
 SOURCE = "Maa- ja Ruumiamet, katastriregister"
 
 
 async def run(cadastral_id: object, settings, handler=fixture_server, **overrides):
-    wfs, requests = make_wfs(handler)
+    """Run the tool; ``handler`` answers the cadastre, the saved fixtures EELIS. Returns the
+    output and the cadastre requests sent."""
+    wfs, requests = make_wfs(with_eelis(handler))
     deps = ToolDeps(wfs=wfs, settings=settings.model_copy(update=overrides), codes=load_codes())
     output = await get_property.run({"cadastral_id": cadastral_id}, deps)
-    return output, requests
+    return output, [r for r in requests if not is_eelis(r)]
 
 
 def filters(requests: list[httpx.Request]) -> list[str]:
-    return [r.url.params["CQL_FILTER"] for r in requests]
+    """The cadastre requests' filters (the EELIS ones left out)."""
+    return [r.url.params["CQL_FILTER"] for r in requests if not is_eelis(r)]
 
 
 async def test_a_three_unit_property(settings) -> None:
     output, requests = await run("20301:002:0962", settings)
     result = dict(output.model_result)
     assert result.pop("fetched_at")
+    assert result.pop("protection")["areas"]  # in full below
     assert result == {
         "found": True,
         "property_id": "641740",
@@ -75,7 +79,10 @@ async def test_a_three_unit_property(settings) -> None:
     # The unit's property number, then the property's units with their outlines.
     assert filters(requests) == ["tunnus='20301:002:0962'", "kinnistu='641740'"]
     assert "propertyName" not in requests[1].url.params
-    assert output.citations == (Citation(SOURCE, "muudetud 03.11.2026"),)
+    assert output.citations == (
+        Citation(SOURCE, "muudetud 03.11.2026"),
+        Citation("Keskkonnaagentuur, EELIS"),  # protection found near the property
+    )
 
 
 async def test_any_unit_gives_the_same_property(settings) -> None:
@@ -275,3 +282,117 @@ def test_schema_takes_either_number() -> None:
     schema = get_property.INPUT_SCHEMA
     assert schema["required"] == ["cadastral_id", "property_id"]
     assert set(schema["properties"]) == {"cadastral_id", "property_id"}
+
+
+# --- Nature protection (spec 08 §6.2) ---------------------------------------------------------
+
+EELIS = Citation("Keskkonnaagentuur, EELIS")
+
+
+async def expected_protection(land_units: list[dict], settings) -> dict:
+    """The lookup's own summary of the union of these units, without ``fetched_at``."""
+    wfs, _ = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings)
+    land = union_outline([u["geometry"] for u in land_units])
+    assert land is not None
+    found = await protection.lookup(land, deps)
+    assert found is not None
+    result = protection.summary(found, settings)
+    result.pop("fetched_at")
+    return result
+
+
+def without_time(result: dict) -> dict:
+    result = dict(result)
+    assert result.pop("fetched_at")
+    return result
+
+
+async def test_protection_of_the_whole_property(settings) -> None:
+    output, _ = await run("20301:002:0962", settings)
+    result = output.model_result["protection"]
+    land = load_fixture("kataster/kinnistu_641740.json")["features"]
+    assert without_time(result) == await expected_protection(land, settings)
+    (park,) = [a for a in result["areas"] if a["relation"] == "overlaps"]
+    assert (park["type"], park["name"], park["overlap_pct"]) == (
+        "kaitsealune park",
+        "Taagepera mõisa park",
+        7.1,
+    )
+    assert output.citations[1:] == (EELIS,)
+
+
+async def test_a_property_that_only_borders_protected_areas(settings) -> None:
+    output, _ = await run("28401:001:0640", settings)
+    relations = {a["name"]: a["relation"] for a in output.model_result["protection"]["areas"]}
+    assert "overlaps" not in relations.values()
+    assert relations["Ahja jõe hoiuala"] == relations["Hilba jõe hoiuala"] == "borders"
+    assert output.citations[1:] == (EELIS,)
+
+
+async def test_the_union_is_computed_once(settings, monkeypatch) -> None:
+    calls = []
+
+    def counting(geometries):
+        calls.append(len(geometries))
+        return union_outline(geometries)
+
+    monkeypatch.setattr(units, "union_outline", counting)
+    output, _ = await run("20301:002:0962", settings)
+    assert calls == [3]  # for the map's boundary and the protection lookup
+    assert [u.layer for u in output.map] == ["parcel", "property"]
+    assert output.model_result["protection"]["areas"]
+
+
+async def test_a_unit_without_a_property_gets_its_own_protection(settings) -> None:
+    output, _ = await run("35402:003:0543", settings)
+    unit = load_fixture("kataster/ky_kehtiv_35402-003-0543.json")["features"]
+    result = output.model_result["protection"]
+    assert without_time(result) == await expected_protection(unit, settings)
+
+
+async def test_nothing_near_gives_an_empty_summary_and_no_citation(settings) -> None:
+    output, _ = await run("35402:003:0780", settings)
+    result = output.model_result["protection"]
+    assert output.model_result["property_id"] == "268738"
+    assert (result["areas"], result["objects"], result["key_habitats"]["nearby"]) == ([], [], 0)
+    assert [c.source for c in output.citations] == [SOURCE]
+
+
+async def test_too_many_units_skips_the_lookup(settings) -> None:
+    wfs, requests = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings.model_copy(update={"max_property_units": 2}))
+    output = await get_property.run({"cadastral_id": "20301:002:0962", "property_id": ""}, deps)
+    assert output.model_result["protection"] == {"skipped": "too_many_units"}
+    assert not any(is_eelis(r) for r in requests)
+    assert [c.source for c in output.citations] == [SOURCE]
+    assert [u.layer for u in output.map] == ["parcel", "property"]
+
+
+async def test_a_failed_union_leaves_protection_null(settings, monkeypatch) -> None:
+    def broken(parts):
+        raise ValueError("TopologyException")
+
+    monkeypatch.setattr(geometry, "unary_union", broken)
+    wfs, requests = make_wfs(fixture_server)
+    output = await get_property.run(
+        {"cadastral_id": "20301:002:0962", "property_id": ""}, ToolDeps(wfs=wfs, settings=settings)
+    )
+    assert output.model_result["protection"] is None
+    assert not any(is_eelis(r) for r in requests)
+    assert [c.source for c in output.citations] == [SOURCE]
+
+
+async def test_eelis_down_leaves_the_cadastre_data(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if is_eelis(request) else fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    output = await get_property.run(
+        {"cadastral_id": "20301:002:0962", "property_id": ""}, ToolDeps(wfs=wfs, settings=settings)
+    )
+    assert output.is_error is False
+    assert (output.model_result["unit_count"], output.model_result["area_ha"]) == (3, 3.66)
+    assert output.model_result["protection"] == protection.unavailable()
+    assert [c.source for c in output.citations] == [SOURCE]
+    assert [u.layer for u in output.map] == ["parcel", "property"]

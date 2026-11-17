@@ -295,16 +295,26 @@ def unit_outlines(units: list[dict]) -> dict | None:
     )
 
 
-def property_map(prop: Property) -> tuple[MapUpdate, ...]:
+def property_boundary(prop: Property) -> dict | None:
+    """The property's outer boundary (a GeoJSON geometry): the union of its units' outlines,
+    or the outline of a unit without a property. None when there is none or the union failed.
+    The ``property`` map event draws it, the protection lookup measures against it: compute it
+    once and pass it to ``property_map``."""
+    if prop.property_id is None:
+        return prop.units[0].get("geometry") if prop.units else None
+    return union_outline([f["geometry"] for f in prop.units if f.get("geometry")])
+
+
+def property_map(prop: Property, boundary: dict | None) -> tuple[MapUpdate, ...]:
     """A property on the map: its units' outlines (``parcel``) and, for a property with a
-    number, its outer boundary (``property``). A unit without a property is one unit."""
+    number, its outer boundary (``property``, from ``property_boundary``). A unit without a
+    property is one unit."""
     outlines = unit_outlines(prop.units)
     if outlines is None:
         return ()
     if prop.property_id is None:
         return (unit_map("parcel", prop.unit_ids[0], outlines),)
     updates = [MapUpdate("parcel", prop.scope, outlines)]
-    boundary = union_outline([f["geometry"] for f in prop.units if f.get("geometry")])
     if boundary is not None:
         name = " / ".join(distinct(f["properties"].get("l_aadress") for f in prop.units))
         feature = {

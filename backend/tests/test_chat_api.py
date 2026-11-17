@@ -66,6 +66,7 @@ def test_chat_streams_status_while_a_tool_runs(api, fake_client, deps) -> None:
         f"event: map\ndata: {json.dumps(map_data)}\n\n"
         'event: source\ndata: {"source": "Maa- ja Ruumiamet, katastriregister", '
         '"detail": "muudetud 17.10.2026"}\n\n'
+        'event: source\ndata: {"source": "Keskkonnaagentuur, EELIS", "detail": null}\n\n'
         'event: text\ndata: {"delta": "Pindala on 634,88 ha."}\n\n'
         "event: done\ndata: {}\n\n"
     )

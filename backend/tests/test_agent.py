@@ -117,6 +117,7 @@ PARCEL_MAP = MapEvent(
 CADASTRE_SOURCE = SourceEvent(
     source="Maa- ja Ruumiamet, katastriregister", detail="muudetud 17.10.2026"
 )
+EELIS_SOURCE = SourceEvent(source="Keskkonnaagentuur, EELIS", detail=None)  # protection found
 STANDS_SOURCE = SourceEvent(
     source="Keskkonnaagentuur, metsaregister", detail="inventeeritud 2012–2022"
 )
@@ -164,12 +165,14 @@ async def test_one_tool_call_then_answer(fake_client, settings, deps, wfs_reques
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         PARCEL_MAP,  # after the tool run, before the next model call
         CADASTRE_SOURCE,  # right after the tool's map event
+        EELIS_SOURCE,
         TextEvent(delta="\n\nKatastriüksuse pindala "),  # separated from the earlier text
         TextEvent(delta="on 634,88 ha."),
         DoneEvent(),
     ]
-    # The unit, then how many units its property has (spec 07 §6.3).
-    assert [r.url.params["CQL_FILTER"] for r in wfs_requests] == [
+    # The unit, then how many units its property has (spec 07 §6.3); then the protection.
+    cadastre = [r for r in wfs_requests if r.url.params["typeNames"] == "kataster:ky_kehtiv"]
+    assert [r.url.params["CQL_FILTER"] for r in cadastre] == [
         "tunnus='21401:001:0123'",
         "kinnistu='5765750'",
     ]
@@ -325,6 +328,7 @@ async def test_api_error_after_a_tool_call(fake_client, settings, deps) -> None:
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         PARCEL_MAP,  # what already arrived stays on the map
         CADASTRE_SOURCE,
+        EELIS_SOURCE,
         TextEvent(delta="Katastri"),
         ErrorEvent(message=agent.MSG_RATE_LIMIT),
         DoneEvent(),
@@ -344,7 +348,7 @@ async def test_logs_llm_and_tool_calls(fake_client, settings, deps, app_logs) ->
     assert tool_log["input"] == {"cadastral_id": "21401:001:0123"}
     assert tool_log["is_error"] is False
     assert isinstance(tool_log["duration_ms"], int)
-    unit_log, count_log = app_logs("wfs_request")
+    unit_log, count_log = [r for r in app_logs("wfs_request") if r["layer"] == "kataster:ky_kehtiv"]
     assert unit_log["feature_count"] == count_log["feature_count"] == 1
 
 
@@ -367,12 +371,13 @@ async def test_parcel_question_calls_unit_and_stands_together(
     )
     events = await collect(fake_client, settings, deps)
 
-    stands_map = events[5]
+    stands_map = events[6]
     assert events == [
         StatusEvent(message="Otsin katastriüksust 21401:001:0123…"),
         StatusEvent(message="Otsin metsaeraldisi katastriüksusel 21401:001:0123…"),
         PARCEL_MAP,  # map and source events in tool_use order: unit, then stands
         CADASTRE_SOURCE,
+        EELIS_SOURCE,
         PARCEL_MAP,  # stands never show without their unit
         stands_map,
         STANDS_SOURCE,
@@ -388,7 +393,11 @@ async def test_parcel_question_calls_unit_and_stands_together(
     assert len(stands_map.geojson["features"]) == 255
     # The unit, its property's unit count and the stands; the outline drawn with the stands
     # comes from the cache.
-    layers = sorted(r.url.params["typeNames"] for r in wfs_requests)
+    layers = sorted(
+        r.url.params["typeNames"]
+        for r in wfs_requests
+        if not r.url.path.startswith("/geoserver/eelis")
+    )
     assert layers == ["kataster:ky_kehtiv", "kataster:ky_kehtiv", "metsaregister:eraldis"]
 
     _, second = fake_client.messages.calls

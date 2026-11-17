@@ -3,9 +3,11 @@ or from its number.
 
 Spec 07 §6.1. The property number is the land register's (kinnistu number, confirmed in
 docs/data-notes.md §1.2). Same allow-list as get_cadastral_unit: no taxable value, no admin
-IDs, no geometry in the model result.
+IDs, no geometry in the model result. The nature protection on and near the property's outer
+boundary comes from EELIS (spec 08 §6.2, ``protection``).
 """
 
+from app.tools import protection
 from app.tools.base import (
     Citation,
     Tool,
@@ -22,6 +24,7 @@ from app.tools.units import (
     PropertyRef,
     distinct,
     m2_to_ha,
+    property_boundary,
     property_map,
     property_ref,
     purposes,
@@ -34,7 +37,8 @@ NAME = "get_property"
 DESCRIPTION = (
     "Returns a whole property (kinnistu) from the Estonian cadastre: every cadastral unit "
     "(katastriüksus) it consists of, with total area, land-cover totals including forest "
-    "land, ownership, and a list of the units. Takes the cadastral number of any one of its "
+    "land, ownership, a list of the units, and nature protection on and within 500 m of the "
+    "property (as get_cadastral_unit). Takes the cadastral number of any one of its "
     "units, or the property number (kinnistu number); give one and '' for the other. Use it "
     "when the user wants the whole property, gives a property number, or chose one of "
     "find_properties' matches (pass a cadastral number of that match). A unit without a "
@@ -122,15 +126,24 @@ async def get_property(ref: PropertyRef, deps: ToolDeps) -> ToolOutput:
             for r in rows[:limit]
         ],
         "units_truncated": len(rows) > limit,
+        "protection": None,
         "last_changed": last_changed,
         "source": SOURCE,
         "fetched_at": fetched_at,
     }
+    boundary = property_boundary(prop)
+    protected = False
+    if len(rows) > deps.settings.max_property_units:
+        model_result["protection"] = {"skipped": "too_many_units"}
+    else:
+        # None when the union failed: no land to measure against.
+        model_result["protection"], protected = await protection.for_tool(boundary, deps)
     changed = estonian_date(last_changed)
+    citation = Citation(SOURCE, f"muudetud {changed}" if changed else None)
     return ToolOutput(
         model_result=model_result,
-        map=property_map(prop),
-        citations=(Citation(SOURCE, f"muudetud {changed}" if changed else None),),
+        map=property_map(prop, boundary),
+        citations=(citation, protection.CITATION) if protected else (citation,),
     )
 
 

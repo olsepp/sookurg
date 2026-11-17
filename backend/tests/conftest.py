@@ -245,6 +245,18 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=data)
 
 
+def is_eelis(request: httpx.Request) -> bool:
+    return request.url.params.get("typeNames", "").startswith("eelis:")
+
+
+def with_eelis(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> Callable[[httpx.Request], httpx.Response]:
+    """``handler`` for every request except EELIS ones, which the saved fixtures answer: for
+    tests that script the cadastre's answers to a tool that also looks up protection."""
+    return lambda request: fixture_server(request) if is_eelis(request) else handler(request)
+
+
 def make_wfs(
     handler: Callable[[httpx.Request], httpx.Response],
 ) -> tuple[WfsClient, list[httpx.Request]]:

@@ -209,10 +209,13 @@ def test_stored_answer_holds_sources_stands_scope_and_map_events(
     for s in streamed_sources:
         group = next((g for g in expected if g["source"] == s["source"]), None)
         if group is None:
-            expected.append({"source": s["source"], "details": [s["detail"]]})
-        elif s["detail"] not in group["details"]:
+            expected.append(
+                {"source": s["source"], "details": [s["detail"]] if s["detail"] else []}
+            )
+        elif s["detail"] and s["detail"] not in group["details"]:
             group["details"].append(s["detail"])
-    assert answer.sources == expected and len(expected) == 2
+    # Cadastre, EELIS (the unit's protection, no detail) and the forest register.
+    assert answer.sources == expected and len(expected) == 3
 
 
 def test_error_answer_is_stored_with_its_error(api: TestClient, fake_db: FakeDb) -> None:

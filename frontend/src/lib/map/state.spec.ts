@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FeatureCollection, MapEvent, MapLayer } from '../chat/types';
+import { toMapEvent } from '../chat/api';
 import { MapState } from './state.svelte';
 
 const A = '21401:001:0123';
@@ -18,7 +19,15 @@ function collection(...names: string[]): FeatureCollection {
 
 function event(layer: MapLayer, cadastral_id = A, geojson = collection('x')): MapEvent {
 	const highlight = layer === 'stand' ? (geojson.features[0]?.properties?.stand ?? null) : null;
-	return { type: 'map', layer, cadastral_id, geojson, highlight };
+	return {
+		type: 'map',
+		layer,
+		scope: `ky:${cadastral_id}`,
+		cadastral_id,
+		geojson,
+		highlight,
+		outline: null
+	};
 }
 
 /** A fake `fetchStands` whose requests the test answers by hand. */
@@ -60,7 +69,7 @@ describe('MapState.apply', () => {
 		const map = new MapState(fakeFetchStands().fetchStands);
 		map.apply(event('parcel', A, parcel));
 
-		expect(map.cadastralId).toBe(A);
+		expect(map.scope).toBe(`ky:${A}`);
 		expect(map.parcel).toBe(parcel);
 		expect(map.hasContent).toBe(true);
 		expect(map.fitTarget).toBe('parcel');
@@ -90,7 +99,7 @@ describe('MapState.apply', () => {
 
 		const other = collection('p');
 		map.apply(event('parcel', B, other));
-		expect(map.cadastralId).toBe(B);
+		expect(map.scope).toBe(`ky:${B}`);
 		expect(map.parcel).toBe(other);
 		expect(map.stands).toBeNull();
 		expect(map.highlight).toBeNull();
@@ -114,7 +123,7 @@ describe('MapState.apply', () => {
 		map.apply(event('stand'));
 
 		map.apply(event('stands', B));
-		expect(map.cadastralId).toBe(B);
+		expect(map.scope).toBe(`ky:${B}`);
 		expect(map.parcel).toBeNull(); // the old boundary is gone
 		expect(map.highlight).toBeNull();
 		expect(map.standsVisible).toBe(true);
@@ -137,7 +146,7 @@ describe('MapState.apply', () => {
 		map.apply(event('stands'));
 
 		map.apply(event('stand', B, collection('4')));
-		expect(map.cadastralId).toBe(B);
+		expect(map.scope).toBe(`ky:${B}`);
 		expect(map.parcel).toBeNull();
 		expect(map.stands).toBeNull();
 		expect(map.standsVisible).toBe(false);
@@ -185,7 +194,7 @@ describe('MapState panel', () => {
 		map.clear();
 
 		expect(calls[0].signal?.aborted).toBe(true);
-		expect(map.cadastralId).toBeNull();
+		expect(map.scope).toBeNull();
 		expect(map.hasContent).toBe(false);
 		expect(map.open).toBe(false);
 		expect(map.unseen).toBe(false);
@@ -309,7 +318,7 @@ describe('MapState "Eraldised" checkbox', () => {
 
 		calls[0].resolve(collection('old-1', 'old-2'));
 		await settle();
-		expect(map.cadastralId).toBe(B);
+		expect(map.scope).toBe(`ky:${B}`);
 		expect(map.stands).toBeNull();
 		expect(map.standsStatus).toBe('idle');
 		expect(map.standsVisible).toBe(false);
@@ -412,7 +421,223 @@ describe('MapState highlight from the map', () => {
 		map.clearHighlight();
 		expect(map.highlight).toBeNull();
 		expect(map.stands?.features).toHaveLength(1);
-		expect(map.cadastralId).toBe(A);
+		expect(map.scope).toBe(`ky:${A}`);
 		expect(map.fitTarget).toBeNull();
+	});
+});
+
+// --- Scopes (spec 07 §8) -----------------------------------------------------------------
+
+const PROPERTY = 'kinnistu:149838';
+const SEARCH = 'otsing:Kõnnu|Tõrva';
+const U1 = '28401:001:0640';
+const U2 = '35402:002:0664';
+
+/** Unit outlines, each with its cadastral number. */
+function units(...ids: string[]): FeatureCollection {
+	return {
+		type: 'FeatureCollection',
+		features: ids.map((cadastral_id) => ({
+			type: 'Feature',
+			geometry: { type: 'Polygon', coordinates: [] },
+			properties: { cadastral_id }
+		}))
+	};
+}
+
+/** A property's stands: `[unit, name]` pairs. */
+function unitStands(...stands: [string, string][]): FeatureCollection {
+	return {
+		type: 'FeatureCollection',
+		features: stands.map(([cadastral_id, stand]) => ({
+			type: 'Feature',
+			geometry: { type: 'Polygon', coordinates: [] },
+			properties: { cadastral_id, stand }
+		}))
+	};
+}
+
+function scoped(layer: MapLayer, scope: string, geojson: FeatureCollection): MapEvent {
+	const highlight = layer === 'stand' ? (geojson.features[0]?.properties?.stand ?? null) : null;
+	const cadastral_id = scope.startsWith('ky:') ? scope.slice(3) : null;
+	return { type: 'map', layer, scope, cadastral_id, geojson, highlight, outline: null };
+}
+
+/** A property with units U1 and U2 and its boundary on the map. */
+function withProperty() {
+	const fake = fakeFetchStands();
+	const property = fakeFetchStands();
+	const map = new MapState(fake.fetchStands, property.fetchStands);
+	map.apply(scoped('parcel', PROPERTY, units(U1, U2)));
+	map.apply(scoped('property', PROPERTY, collection('boundary')));
+	return { map, calls: fake.calls, propertyCalls: property.calls };
+}
+
+describe('MapState scopes', () => {
+	it('keeps the events of one property together', () => {
+		const { map } = withProperty();
+		const stands = unitStands([U1, '1'], [U2, '1']);
+		map.apply(scoped('stands', PROPERTY, stands));
+
+		expect(map.scope).toBe(PROPERTY);
+		expect(map.kind).toBe('property');
+		expect([...map.units]).toEqual([U1, U2]);
+		expect(map.property?.features).toHaveLength(1);
+		expect(map.stands).toBe(stands);
+		expect(map.standsVisible).toBe(true);
+		expect(map.fitTarget).toBe('stands');
+	});
+
+	it('stays on the property for a stand highlight of one of its units', () => {
+		const { map } = withProperty();
+		const parcel = map.parcel;
+		map.apply(scoped('stand', `ky:${U2}`, unitStands([U2, '4'])));
+
+		expect(map.scope).toBe(PROPERTY);
+		expect(map.parcel).toBe(parcel);
+		expect(map.property).not.toBeNull();
+		expect(map.highlight?.name).toBe('4');
+		expect(map.fitTarget).toBe('stand');
+	});
+
+	it.each(['parcel', 'stands'] as const)(
+		'switches to the unit for a %s event of one of its units',
+		(layer) => {
+			const { map } = withProperty();
+			map.apply(scoped(layer, `ky:${U1}`, units(U1)));
+			expect(map.scope).toBe(`ky:${U1}`);
+			expect(map.kind).toBe('unit');
+			expect(map.property).toBeNull();
+		}
+	);
+
+	it('switches for a stand of a unit outside the property, and draws its unit', () => {
+		const { map } = withProperty();
+		const outline = units(A);
+		map.apply({ ...scoped('stand', `ky:${A}`, collection('SJ286-14')), outline });
+
+		expect(map.scope).toBe(`ky:${A}`);
+		expect(map.parcel).toBe(outline);
+		expect(map.property).toBeNull();
+		expect(map.highlight?.name).toBe('SJ286-14');
+	});
+
+	it("keeps the unit's own outline when a stand highlight brings one too", () => {
+		const { map } = withParcel();
+		const parcel = map.parcel;
+		map.apply({ ...event('stand', A, collection('1')), outline: units(A) });
+		expect(map.parcel).toBe(parcel);
+	});
+
+	it('shows search matches and switches to a property after them', () => {
+		const map = new MapState(fakeFetchStands().fetchStands);
+		const matches = units(U1, A);
+		map.apply(scoped('matches', SEARCH, matches));
+
+		expect(map.kind).toBe('search');
+		expect(map.matches).toBe(matches);
+		expect(map.hasContent).toBe(true);
+		expect(map.fitTarget).toBe('matches');
+
+		map.apply(scoped('parcel', PROPERTY, units(U1, U2)));
+		expect(map.scope).toBe(PROPERTY);
+		expect(map.matches).toBeNull();
+	});
+
+	it('takes old events without a scope as one unit', () => {
+		const map = new MapState(fakeFetchStands().fetchStands);
+		const old = { layer: 'parcel', cadastral_id: A, geojson: units(A), highlight: null };
+		map.apply(toMapEvent(old)!);
+		expect(map.scope).toBe(`ky:${A}`);
+		expect([...map.units]).toEqual([A]);
+	});
+});
+
+describe('MapState layer checkboxes', () => {
+	it('hides the property and unit outlines without dropping them', () => {
+		const { map } = withProperty();
+		map.consumeFit();
+		map.propertyVisible = false;
+		map.unitsVisible = false;
+
+		expect(map.property).not.toBeNull();
+		expect(map.parcel).not.toBeNull();
+		expect(map.fitTarget).toBeNull();
+	});
+
+	it('turns every layer back to its default when the scope switches', () => {
+		const { map } = withProperty();
+		map.apply(scoped('stands', PROPERTY, unitStands([U1, '1'])));
+		map.propertyVisible = false;
+		map.unitsVisible = false;
+
+		map.apply(scoped('parcel', `ky:${A}`, units(A)));
+		expect(map.propertyVisible).toBe(true);
+		expect(map.unitsVisible).toBe(true);
+		expect(map.standsVisible).toBe(false);
+	});
+});
+
+describe('MapState "Eraldised" checkbox per scope', () => {
+	it("loads a property's stands by its smallest cadastral number", () => {
+		const fake = fakeFetchStands();
+		const property = fakeFetchStands();
+		const map = new MapState(fake.fetchStands, property.fetchStands);
+		map.apply(scoped('parcel', PROPERTY, units(U2, U1)));
+
+		expect(map.canLoadStands).toBe(true);
+		map.setStandsVisible(true);
+		expect(property.calls.map((c) => c.id)).toEqual([U1]);
+		expect(fake.calls).toHaveLength(0);
+	});
+
+	it("loads one unit's stands in unit scope", () => {
+		const { map, calls } = withParcel();
+		expect(map.canLoadStands).toBe(true);
+		map.setStandsVisible(true);
+		expect(calls.map((c) => c.id)).toEqual([A]);
+	});
+
+	it('is off in search scope and for a property without outlines', () => {
+		const fake = fakeFetchStands();
+		const map = new MapState(fake.fetchStands, fake.fetchStands);
+		map.apply(scoped('matches', SEARCH, units(U1)));
+		expect(map.canLoadStands).toBe(false);
+		map.setStandsVisible(true);
+		expect(map.standsVisible).toBe(false);
+
+		map.apply(scoped('property', PROPERTY, collection('boundary')));
+		expect(map.canLoadStands).toBe(false);
+		expect(fake.calls).toHaveLength(0);
+	});
+});
+
+describe('MapState stands of several units', () => {
+	it("highlights only the given unit's stand with a shared name", () => {
+		const { map } = withProperty();
+		map.apply(scoped('stands', PROPERTY, unitStands([U1, '1'], [U2, '1'], [U2, '2'])));
+		map.consumeFit();
+
+		map.focusStand('1', U2);
+		expect(map.highlight?.geojson.features.map((f) => f.properties?.cadastral_id)).toEqual([U2]);
+		expect(map.fitTarget).toBe('stand');
+
+		expect(map.highlightStand('2', U1)).toBe(false); // U1 has no stand 2
+		expect(map.highlightStand('1')).toBe(true); // without a unit: every stand named 1
+		expect(map.highlight?.geojson.features).toHaveLength(2);
+	});
+
+	it("takes a unit's own stands, which carry no cadastral number, as that unit's", () => {
+		const map = new MapState();
+		map.apply(event('stands', A, collection('4')));
+		expect(map.standUnit(undefined)).toBe(A);
+		expect(map.standUnit(U1)).toBe(U1);
+		expect(map.highlightStand('4', A)).toBe(true);
+		expect(map.highlightStand('4', U1)).toBe(false);
+	});
+
+	it('knows no unit for a stand without its own number outside a unit scope', () => {
+		const { map } = withProperty();
+		expect(map.standUnit(null)).toBeNull();
 	});
 });

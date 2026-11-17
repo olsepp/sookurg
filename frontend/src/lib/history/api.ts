@@ -16,7 +16,8 @@ export interface StoredMessage {
 	error: string | null;
 	stopped: boolean;
 	sources: MessageSource[];
-	stands_parcel: string | null;
+	/** The scope of the answer's `stands` map event, e.g. `ky:21401:001:0123`. */
+	stands_scope: string | null;
 }
 
 export interface Conversation extends ConversationSummary {

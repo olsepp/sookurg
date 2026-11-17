@@ -73,12 +73,33 @@ export async function fetchComposition(
  * without stands gives an empty FeatureCollection. Throws when the request fails or the answer
  * isn't a FeatureCollection; aborting `signal` rejects with an AbortError.
  */
-export async function fetchStands(
+export function fetchStands(
 	cadastralId: string,
 	signal?: AbortSignal,
 	fetchFn: typeof fetch = fetch
 ): Promise<FeatureCollection> {
-	const response = await fetchFn(`/api/map/stands/${encodeURIComponent(cadastralId)}`, {
+	return fetchStandsLayer(`/api/map/stands/${encodeURIComponent(cadastralId)}`, signal, fetchFn);
+}
+
+/**
+ * The stand polygons of every unit of the property `cadastralId` belongs to, each with its
+ * `cadastral_id` (spec 07 §8.2). Same answers and errors as `fetchStands`.
+ */
+export function fetchPropertyStands(
+	cadastralId: string,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<FeatureCollection> {
+	const url = `/api/map/property-stands/${encodeURIComponent(cadastralId)}`;
+	return fetchStandsLayer(url, signal, fetchFn);
+}
+
+async function fetchStandsLayer(
+	url: string,
+	signal: AbortSignal | undefined,
+	fetchFn: typeof fetch
+): Promise<FeatureCollection> {
+	const response = await fetchFn(url, {
 		headers: { Accept: 'application/json' },
 		signal
 	});

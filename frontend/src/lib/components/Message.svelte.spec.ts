@@ -23,7 +23,15 @@ function stands(...names: string[]): FeatureCollection {
 function mapWithStands(cadastralId = A, ...names: string[]): MapState {
 	const map = new MapState(async () => stands());
 	const geojson = stands(...(names.length ? names : ['1', '2', '3', '4']));
-	map.apply({ type: 'map', layer: 'stands', cadastral_id: cadastralId, geojson, highlight: null });
+	map.apply({
+		type: 'map',
+		layer: 'stands',
+		scope: `ky:${cadastralId}`,
+		cadastral_id: cadastralId,
+		geojson,
+		highlight: null,
+		outline: null
+	});
 	return map;
 }
 
@@ -67,7 +75,7 @@ function toggle(container: HTMLElement): HTMLButtonElement | null {
 describe('stand links', () => {
 	it('links only first-column cells of stand tables that name a stand of this parcel', async () => {
 		const map = mapWithStands();
-		const message = answer(`${STAND_TABLE}\n\n${OTHER_TABLE}`, { standsParcel: A });
+		const message = answer(`${STAND_TABLE}\n\n${OTHER_TABLE}`, { standsScope: `ky:${A}` });
 		const { container } = await render(Message, { props: { message, map } });
 		await tick();
 
@@ -79,7 +87,7 @@ describe('stand links', () => {
 
 	it('shows a clicked stand on the map', async () => {
 		const map = mapWithStands(A, '1', '4', '4');
-		const message = answer(STAND_TABLE, { standsParcel: A });
+		const message = answer(STAND_TABLE, { standsScope: `ky:${A}` });
 		const { container } = await render(Message, { props: { message, map } });
 		await tick();
 
@@ -92,7 +100,7 @@ describe('stand links', () => {
 
 	it('turns the links back into text when the map moves to another parcel', async () => {
 		const map = mapWithStands();
-		const message = answer(STAND_TABLE, { standsParcel: A });
+		const message = answer(STAND_TABLE, { standsScope: `ky:${A}` });
 		const { container } = await render(Message, { props: { message, map } });
 		await tick();
 		expect(links(container)).toEqual(['4', '3']);
@@ -100,9 +108,11 @@ describe('stand links', () => {
 		map.apply({
 			type: 'map',
 			layer: 'parcel',
+			scope: `ky:${B}`,
 			cadastral_id: B,
 			geojson: stands(),
-			highlight: null
+			highlight: null,
+			outline: null
 		});
 		await tick();
 		expect(links(container)).toEqual([]);
@@ -111,7 +121,7 @@ describe('stand links', () => {
 
 	it('has no links for an answer about another parcel', async () => {
 		const map = mapWithStands(B);
-		const message = answer(STAND_TABLE, { standsParcel: A });
+		const message = answer(STAND_TABLE, { standsScope: `ky:${A}` });
 		const { container } = await render(Message, { props: { message, map } });
 		await tick();
 		expect(links(container)).toEqual([]);

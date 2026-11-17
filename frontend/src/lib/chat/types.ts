@@ -27,8 +27,27 @@ export interface FeatureCollection {
 export interface GeoFeature {
 	type: 'Feature';
 	geometry: { type: string; coordinates: unknown } | null;
-	/** `StandProperties` on stand features, `cadastral_id` on the parcel feature. */
-	properties: (Partial<StandProperties> & { cadastral_id?: string }) | null;
+	/**
+	 * `StandProperties` on stand features; `cadastral_id` on unit outlines and on the stands of
+	 * a property; `MatchProperties` on search matches.
+	 */
+	properties: (Partial<StandProperties> & Partial<MatchProperties> & FeatureExtras) | null;
+}
+
+interface FeatureExtras {
+	/** The unit a unit outline, a property's stand or a match outline belongs to. */
+	cadastral_id?: string;
+	/** A unit's or property's name (its address), e.g. "Kõnnu"; null if it has none. */
+	name?: string | null;
+	/** On the property boundary: how many cadastral units the property has. */
+	unit_count?: number;
+}
+
+/** What a search match's unit outline carries (layer `matches`). */
+export interface MatchProperties {
+	/** The match's number in the bot's list, from 1. */
+	n: number;
+	municipality: string | null;
 }
 
 /** What a stand feature carries besides its polygon. */
@@ -42,17 +61,30 @@ export interface StandProperties {
 	area_ha: number | null;
 }
 
-/** What a `map` event carries: the parcel boundary, all its stands, or one stand to highlight. */
-export type MapLayer = 'parcel' | 'stands' | 'stand';
+/**
+ * What a `map` event carries: unit outlines (`parcel`), a property's outer boundary
+ * (`property`), stands, one stand to highlight, or search matches.
+ */
+export type MapLayer = 'parcel' | 'property' | 'stands' | 'stand' | 'matches';
+
+/**
+ * What the map shows (spec 07 §8.1): `ky:<cadastral_id>` (one unit),
+ * `kinnistu:<property>` (a whole property) or `otsing:<name>|<place>` (search matches).
+ */
+export type MapScope = string;
 
 /** Something for the map panel. Never part of the history sent back to the backend. */
 export interface MapEvent {
 	type: 'map';
 	layer: MapLayer;
-	cadastral_id: string;
+	scope: MapScope;
+	/** The unit, in a `ky:` scope; null for property and search events. */
+	cadastral_id: string | null;
 	geojson: FeatureCollection;
 	/** The stand name for layer `stand`, otherwise null. */
 	highlight: string | null;
+	/** Layer `stand`: its unit's outline, drawn when the highlight switches the map. */
+	outline: FeatureCollection | null;
 }
 
 /** Where a tool's data came from, for the sources line. Never sent back to the backend. */

@@ -50,7 +50,7 @@
 
 	/** The open stand popup: the clicked stand's properties, then its composition. */
 	interface Popup {
-		props: Partial<StandProperties>;
+		props: Partial<StandProperties> & { cadastral_id?: string };
 		status: 'loading' | 'ready' | 'error';
 		composition: StandComposition | null;
 		error: string | null;
@@ -62,9 +62,9 @@
 	let popupRequest: AbortController | null = null;
 
 	/** Open the popup for a stand at `coordinate` and load its composition. */
-	function openPopup(props: Partial<StandProperties>, coordinate: number[]) {
+	function openPopup(props: Popup['props'], coordinate: number[]) {
 		closePopup();
-		const cadastralId = map.cadastralId;
+		const cadastralId = map.standUnit(props.cadastral_id);
 		if (!props.stand || !cadastralId) return;
 
 		const controller = new AbortController();
@@ -247,7 +247,7 @@
 			}
 			const props = feature.getProperties();
 			// Mark the clicked stand too; no zoom: the user is already looking at it.
-			if (typeof props.stand === 'string') map.highlightStand(props.stand);
+			if (typeof props.stand === 'string') map.highlightStand(props.stand, props.cadastral_id);
 			openPopup(
 				{
 					stand: props.stand,
@@ -263,14 +263,14 @@
 			target.style.cursor = standAt(event.pixel) ? 'pointer' : '';
 		});
 
-		const sources: Record<MapLayer, VectorSource> = {
+		const sources: Partial<Record<MapLayer, VectorSource>> = {
 			parcel: parcelSource,
 			stands: standsSource,
 			stand: highlightSource
 		};
 
 		function fit(layer: MapLayer, duration: number) {
-			const extent = sources[layer].getExtent();
+			const extent = sources[layer]?.getExtent();
 			if (!extent || isEmpty(extent)) return; // nothing on that layer
 			view.fit(extent, { padding: [40, 40, 40, 40], maxZoom: 17, duration });
 		}
@@ -284,9 +284,9 @@
 		$effect(() => setFeatures(standsSource, map.stands));
 		$effect(() => standsLayer.setVisible(map.standsVisible));
 		$effect(() => setFeatures(highlightSource, map.highlight?.geojson ?? null));
-		// Another parcel (or a new conversation): the popup's stand is gone.
+		// Another unit or property (or a new conversation): the popup's stand is gone.
 		$effect(() => {
-			void map.cadastralId;
+			void map.scope;
 			untrack(closePopup);
 		});
 
@@ -344,26 +344,40 @@
 	class="fixed inset-0 z-20 bg-white lg:relative lg:inset-auto lg:z-auto lg:w-[min(56rem,55%)] lg:shrink-0 lg:overflow-hidden lg:border-l lg:border-stone-200"
 	aria-labelledby="map-panel-title"
 >
-	<!-- At its final width from the start, pinned to the right edge while the panel opens. -->
-	<div class="flex h-full flex-col lg:absolute lg:inset-y-0 lg:right-0 lg:w-[min(56rem,55vw)]">
-		<header class="border-b border-spruce-950 bg-spruce-900 text-white">
-			<div class="flex h-15 items-center justify-between gap-4 px-4">
-				<h2 id="map-panel-title" class="truncate text-lg font-semibold">
-					Kaart
-					{#if map.cadastralId}
-						<span class="font-normal text-lichen-100/70">· {map.cadastralId}</span>
-					{/if}
-				</h2>
-				<button
-					type="button"
-					onclick={onclose}
-					{@attach (button) => button.focus()}
-					aria-label="Sulge kaart"
-					class="rounded-lg px-2.5 py-1 text-lichen-100 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-lichen-200"
+	<!-- At its final width from the start, pinned to the right edge while the panel opens.
+	     `cqw`: 55% of the chat row (the container in ChatPanel), not of the window, which
+	     also holds the history sidebar. -->
+	<div class="flex h-full flex-col lg:absolute lg:inset-y-0 lg:right-0 lg:w-[min(56rem,55cqw)]">
+		<!-- Like the chat header next to it: same surface, 60px with its hairline. -->
+		<header
+			class="flex h-15 shrink-0 items-center justify-between gap-4 border-b border-stone-200 bg-stone-50 pr-3 pl-4"
+		>
+			<h2 id="map-panel-title" class="truncate text-base font-semibold text-stone-800">
+				Kaart
+				{#if map.kind === 'unit'}
+					<span class="font-normal text-stone-500">· {map.standUnit()}</span>
+				{/if}
+			</h2>
+			<button
+				type="button"
+				onclick={onclose}
+				{@attach (button) => button.focus()}
+				aria-label="Sulge kaart"
+				title="Sulge kaart"
+				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+			>
+				<svg
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					class="size-5"
+					aria-hidden="true"
 				>
-					✕
-				</button>
-			</div>
+					<path d="M6 6l12 12M18 6 6 18" />
+				</svg>
+			</button>
 		</header>
 
 		<div class="relative min-h-0 flex-1">
@@ -394,7 +408,7 @@
 						<input
 							type="checkbox"
 							checked={map.standsVisible}
-							disabled={map.cadastralId === null || map.standsStatus === 'empty'}
+							disabled={!map.canLoadStands || map.standsStatus === 'empty'}
 							onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
 							class="rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300"
 						/>

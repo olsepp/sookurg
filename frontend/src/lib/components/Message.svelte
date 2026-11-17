@@ -20,12 +20,12 @@
 	const html = $derived(message.role === 'assistant' ? renderMarkdown(message.content) : '');
 
 	/**
-	 * Stand names that may become links: only while the map shows the stands of the parcel this
-	 * answer listed. On another parcel the links turn back into text, so a click never points
-	 * at a stand of the wrong parcel.
+	 * Stand names that may become links: only while the map shows the stands of the unit or
+	 * property this answer listed. Elsewhere the links turn back into text, so a click never
+	 * points at a stand of the wrong unit.
 	 */
 	const standNames = $derived(
-		map && message.standsParcel && map.cadastralId === message.standsParcel && map.stands
+		map && message.standsScope && map.scope === message.standsScope && map.stands
 			? map.standNames
 			: null
 	);

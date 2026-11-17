@@ -19,8 +19,8 @@ export interface DisplayMessage {
 	status?: string;
 	/** Where the answer's data came from, grouped by register, in arrival order. */
 	sources?: MessageSource[];
-	/** The parcel whose stands this answer listed (its `stands` map event), for stand links. */
-	standsParcel?: string;
+	/** The map scope whose stands this answer listed (its `stands` map event), for stand links. */
+	standsScope?: string;
 	/**
 	 * The server has stored this turn (saved mode): a retry must delete it there first. False
 	 * when the request failed before the server stored anything (e.g. no connection).
@@ -85,6 +85,8 @@ export class ChatStore {
 	streaming = $state(false);
 	/** The saved conversation shown, or null for a new or anonymous chat. */
 	conversationId = $state<string | null>(null);
+	/** The saved conversation's title, as the server named it. */
+	#savedTitle = $state<string | null>(null);
 	/** A saved conversation is being opened. */
 	loading = $state(false);
 	/** A short note for the empty chat area, e.g. "Vestlust ei leitud.". Cleared by the next action. */
@@ -156,7 +158,7 @@ export class ChatStore {
 				} else if (event.type === 'map') {
 					if (current) {
 						this.map.apply(event);
-						if (event.layer === 'stands') reply.standsParcel = event.cadastral_id;
+						if (event.layer === 'stands') reply.standsScope = event.scope;
 					}
 				} else if (event.type === 'source') {
 					reply.sources = addSource(reply.sources ?? [], event.source, event.detail);
@@ -177,9 +179,18 @@ export class ChatStore {
 	#conversation(id: string, title: string): void {
 		this.conversationId ??= id;
 		if (this.conversationId !== id) return; // can't happen, but never mix two chats
+		this.#savedTitle = title;
 		// Only a timestamp string, never kept as state.
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity
 		this.#onConversation({ id, title, updated_at: new Date().toISOString() });
+	}
+
+	/**
+	 * What to call this chat in the header: the saved title, else the first question (an
+	 * anonymous chat, or a saved one before the server has named it). Null for an empty chat.
+	 */
+	get title(): string | null {
+		return this.#savedTitle ?? this.messages.find((m) => m.role === 'user')?.content ?? null;
 	}
 
 	/** The last answer failed (not stopped) and nothing is streaming: it can be retried. */
@@ -244,6 +255,7 @@ export class ChatStore {
 		try {
 			const conversation = await this.#history.getConversation(id);
 			if (token !== this.#openToken) return;
+			this.#savedTitle = conversation.title;
 			this.messages = conversation.messages.map((m) => this.#toDisplay(m));
 			for (const raw of conversation.map_events) {
 				const event = toMapEvent(raw);
@@ -271,6 +283,7 @@ export class ChatStore {
 		this.stop();
 		this.notice = null;
 		this.#openToken++;
+		this.#savedTitle = null;
 		this.messages = [];
 		this.map.clear();
 	}
@@ -283,7 +296,7 @@ export class ChatStore {
 			error: row.error ?? undefined,
 			stopped: row.stopped || undefined,
 			sources: row.sources.length ? row.sources : undefined,
-			standsParcel: row.stands_parcel ?? undefined,
+			standsScope: row.stands_scope ?? undefined,
 			stored: row.role === 'assistant' ? true : undefined
 		};
 	}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchComposition, fetchStands, StandRequestError } from './api';
+import { fetchComposition, fetchPropertyStands, fetchStands, StandRequestError } from './api';
 
 const stands = {
 	type: 'FeatureCollection',
@@ -32,6 +32,19 @@ describe('fetchStands', () => {
 		await expect(fetchStands('21401:001:0123', undefined, fetchFn)).rejects.toThrow(
 			'FeatureCollection'
 		);
+	});
+});
+
+describe('fetchPropertyStands', () => {
+	it("gets the stands of a unit's whole property from the backend", async () => {
+		const { fetchFn, urls } = fakeFetch({ cadastral_id: '28401:001:0640', geojson: stands });
+		expect(await fetchPropertyStands('28401:001:0640', undefined, fetchFn)).toEqual(stands);
+		expect(urls).toEqual(['/api/map/property-stands/28401%3A001%3A0640']);
+	});
+
+	it('throws on an error response', async () => {
+		const { fetchFn } = fakeFetch({ detail: 'Kinnistul on liiga palju katastriüksusi.' }, 409);
+		await expect(fetchPropertyStands('28401:001:0640', undefined, fetchFn)).rejects.toThrow('409');
 	});
 });
 

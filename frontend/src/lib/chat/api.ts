@@ -94,26 +94,38 @@ function toChatEvent(raw: SseEvent): ChatEvent | null {
 	}
 }
 
-const MAP_LAYERS: readonly string[] = ['parcel', 'stands', 'stand'] satisfies MapLayer[];
+const MAP_LAYERS: readonly string[] = [
+	'parcel',
+	'property',
+	'stands',
+	'stand',
+	'matches'
+] satisfies MapLayer[];
 
 /**
  * A `map` event's data (from the SSE stream, or restored from a saved conversation), or
- * null if it is malformed or has a layer this client doesn't know.
+ * null if it is malformed or has a layer this client doesn't know. Events stored before
+ * spec 07 have no `scope`: they were all about one unit, so it is `ky:<cadastral_id>`.
  */
 export function toMapEvent(data: unknown): MapEvent | null {
 	if (typeof data !== 'object' || data === null) return null;
-	const { layer, cadastral_id, geojson, highlight } = data as Record<string, unknown>;
+	const fields = data as Record<string, unknown>;
+	const { layer, scope, cadastral_id, geojson, highlight, outline } = fields;
 	if (typeof layer !== 'string' || !MAP_LAYERS.includes(layer)) return null;
-	if (typeof cadastral_id !== 'string' || !cadastral_id) return null;
+	const unit = typeof cadastral_id === 'string' && cadastral_id ? cadastral_id : null;
+	const eventScope = typeof scope === 'string' && scope ? scope : unit && `ky:${unit}`;
+	if (!eventScope) return null;
 	if (!isFeatureCollection(geojson)) return null;
 	// A stand to highlight needs its name.
 	if (layer === 'stand' && typeof highlight !== 'string') return null;
 	return {
 		type: 'map',
 		layer: layer as MapLayer,
-		cadastral_id,
+		scope: eventScope,
+		cadastral_id: unit,
 		geojson,
-		highlight: typeof highlight === 'string' ? highlight : null
+		highlight: typeof highlight === 'string' ? highlight : null,
+		outline: layer === 'stand' && isFeatureCollection(outline) ? outline : null
 	};
 }
 

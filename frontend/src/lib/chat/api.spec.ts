@@ -33,6 +33,7 @@ describe('streamChat', () => {
 	it('yields status, map, text, error and done events and skips unknown ones', async () => {
 		const parcel = {
 			layer: 'parcel',
+			scope: 'ky:21401:001:0123',
 			cadastral_id: '21401:001:0123',
 			geojson: {
 				type: 'FeatureCollection',
@@ -58,7 +59,7 @@ describe('streamChat', () => {
 		);
 		expect(events).toEqual([
 			{ type: 'status', message: 'Otsin katastriüksust 21401:001:0123…' },
-			{ type: 'map', ...parcel },
+			{ type: 'map', ...parcel, outline: null },
 			{ type: 'text', delta: 'Kasvu' },
 			{ type: 'text', delta: 'koht' },
 			{ type: 'error', message: 'Viga' },
@@ -70,6 +71,7 @@ describe('streamChat', () => {
 		const geojson = { type: 'FeatureCollection', features: [] };
 		const map = (data: object) => `event: map\ndata: ${JSON.stringify(data)}\n\n`;
 		const id = '21401:001:0123';
+		const scope = `ky:${id}`; // events without a scope (stored before spec 07)
 		const events = await collect(
 			fakeFetch([
 				map({ layer: 'stand', cadastral_id: id, geojson, highlight: 'SJ286-14' }),
@@ -84,8 +86,24 @@ describe('streamChat', () => {
 			])
 		);
 		expect(events).toEqual([
-			{ type: 'map', layer: 'stand', cadastral_id: id, geojson, highlight: 'SJ286-14' },
-			{ type: 'map', layer: 'stands', cadastral_id: id, geojson, highlight: null }
+			{
+				type: 'map',
+				layer: 'stand',
+				scope,
+				cadastral_id: id,
+				geojson,
+				highlight: 'SJ286-14',
+				outline: null
+			},
+			{
+				type: 'map',
+				layer: 'stands',
+				scope,
+				cadastral_id: id,
+				geojson,
+				highlight: null,
+				outline: null
+			}
 		]);
 	});
 
@@ -199,12 +217,46 @@ describe('toMapEvent', () => {
 		expect(toMapEvent({ layer: 'parcel', cadastral_id: 'x', geojson, highlight: null })).toEqual({
 			type: 'map',
 			layer: 'parcel',
+			scope: 'ky:x', // stored before spec 07: no scope
 			cadastral_id: 'x',
 			geojson,
-			highlight: null
+			highlight: null,
+			outline: null
 		});
 		expect(toMapEvent(null)).toBeNull();
 		expect(toMapEvent('parcel')).toBeNull();
 		expect(toMapEvent({ layer: 'stand', cadastral_id: 'x', geojson, highlight: null })).toBeNull();
+		// Neither a scope nor a unit to make one from.
+		expect(toMapEvent({ layer: 'parcel', cadastral_id: null, geojson })).toBeNull();
+	});
+
+	it('takes property and search events, which have no unit', () => {
+		const geojson = { type: 'FeatureCollection', features: [] };
+		for (const [layer, scope] of [
+			['parcel', 'kinnistu:149838'],
+			['property', 'kinnistu:149838'],
+			['stands', 'kinnistu:149838'],
+			['matches', 'otsing:Kõnnu|Tõrva']
+		]) {
+			expect(toMapEvent({ layer, scope, cadastral_id: null, geojson, highlight: null })).toEqual({
+				type: 'map',
+				layer,
+				scope,
+				cadastral_id: null,
+				geojson,
+				highlight: null,
+				outline: null
+			});
+		}
+	});
+
+	it("keeps a stand highlight's unit outline, and only that", () => {
+		const geojson = { type: 'FeatureCollection', features: [] };
+		const outline = { type: 'FeatureCollection', features: [] };
+		const stand = { layer: 'stand', scope: 'ky:x', cadastral_id: 'x', geojson, highlight: '1' };
+		expect(toMapEvent({ ...stand, outline })?.outline).toBe(outline);
+		expect(toMapEvent({ ...stand, outline: { type: 'Feature' } })?.outline).toBeNull();
+		const parcel = { ...stand, layer: 'parcel', highlight: null, outline };
+		expect(toMapEvent(parcel)?.outline).toBeNull();
 	});
 });

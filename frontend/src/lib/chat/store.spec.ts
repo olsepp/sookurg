@@ -95,17 +95,41 @@ describe('ChatStore sources', () => {
 	});
 });
 
-describe('ChatStore stand parcel', () => {
-	it('remembers which parcel an answer listed the stands of', async () => {
+describe('ChatStore stands scope', () => {
+	it('remembers which scope an answer listed the stands of', async () => {
 		const geojson = { type: 'FeatureCollection' as const, features: [] };
 		const { streamChat } = fakeStreamChat(
 			[
-				{ type: 'map', layer: 'parcel', cadastral_id: '21401:001:0123', geojson, highlight: null },
-				{ type: 'map', layer: 'stands', cadastral_id: '21401:001:0123', geojson, highlight: null },
+				{
+					type: 'map',
+					layer: 'parcel',
+					scope: 'ky:21401:001:0123',
+					cadastral_id: '21401:001:0123',
+					geojson,
+					highlight: null,
+					outline: null
+				},
+				{
+					type: 'map',
+					layer: 'stands',
+					scope: 'ky:21401:001:0123',
+					cadastral_id: '21401:001:0123',
+					geojson,
+					highlight: null,
+					outline: null
+				},
 				{ type: 'text', delta: 'Eraldised.' }
 			],
 			[
-				{ type: 'map', layer: 'parcel', cadastral_id: '10501:001:0003', geojson, highlight: null },
+				{
+					type: 'map',
+					layer: 'parcel',
+					scope: 'ky:10501:001:0003',
+					cadastral_id: '10501:001:0003',
+					geojson,
+					highlight: null,
+					outline: null
+				},
 				{ type: 'text', delta: 'Katastriüksus.' }
 			]
 		);
@@ -113,8 +137,51 @@ describe('ChatStore stand parcel', () => {
 		await chat.send('Millised eraldised on katastriüksusel 21401:001:0123?');
 		await chat.send('Räägi katastriüksusest 10501:001:0003');
 
-		expect(chat.messages[1].standsParcel).toBe('21401:001:0123');
-		expect(chat.messages[3].standsParcel).toBeUndefined(); // no stands in this answer
+		expect(chat.messages[1].standsScope).toBe('ky:21401:001:0123');
+		expect(chat.messages[3].standsScope).toBeUndefined(); // no stands in this answer
+	});
+
+	it("remembers a property's stands, and keeps the property for a stand of its unit", async () => {
+		const scope = 'kinnistu:149838';
+		const geojson = { type: 'FeatureCollection' as const, features: [] };
+		const parcel = {
+			type: 'FeatureCollection' as const,
+			features: [
+				{ type: 'Feature' as const, geometry: null, properties: { cadastral_id: '28401:001:0640' } }
+			]
+		};
+		const base = {
+			type: 'map' as const,
+			scope,
+			cadastral_id: null,
+			highlight: null,
+			outline: null
+		};
+		const { streamChat } = fakeStreamChat(
+			[
+				{ ...base, layer: 'parcel', geojson: parcel },
+				{ ...base, layer: 'stands', geojson },
+				{ type: 'text', delta: 'Eraldised.' }
+			],
+			[
+				{
+					...base,
+					layer: 'stand',
+					scope: 'ky:28401:001:0640',
+					cadastral_id: '28401:001:0640',
+					geojson,
+					highlight: '1'
+				},
+				{ type: 'text', delta: 'Koosseis.' }
+			]
+		);
+		const chat = new ChatStore({ streamChat });
+		await chat.send('Mis metsa on kinnistul?');
+		await chat.send('Mis on eraldise 1 koosseis?');
+
+		expect(chat.messages[1].standsScope).toBe(scope);
+		expect(chat.map.scope).toBe(scope);
+		expect(chat.map.highlight?.name).toBe('1');
 	});
 });
 
@@ -244,7 +311,7 @@ function stored(
 			error: null,
 			stopped: false,
 			sources: [],
-			stands_parcel: null,
+			stands_scope: null,
 			...m
 		})),
 		map_events
@@ -326,6 +393,34 @@ describe('ChatStore saving mode', () => {
 		expect(requests[2]).toEqual({ conversation_id: null, message: 'Kolmas' });
 	});
 
+	it('titles the chat by the first question until the server names it', async () => {
+		let release: () => void = () => {};
+		const chat = new ChatStore({
+			saving: () => true,
+			streamChat: async function* () {
+				await new Promise<void>((resolve) => (release = resolve));
+				yield conversation(ID, 'Katastriüksus 21401:001:0123');
+			}
+		});
+		expect(chat.title).toBeNull();
+		const sending = chat.send(TITLE);
+		expect(chat.title).toBe(TITLE);
+		await new Promise((resolve) => setTimeout(resolve));
+		release();
+		await sending;
+		expect(chat.title).toBe('Katastriüksus 21401:001:0123');
+		chat.reset();
+		expect(chat.title).toBeNull();
+	});
+
+	it('titles an anonymous chat by its first question', async () => {
+		const { streamChat } = fakeStreamChat([{ type: 'text', delta: 'Vastus.' }], []);
+		const chat = new ChatStore({ streamChat });
+		await chat.send('Mis on boniteet?');
+		await chat.send('Ja kõrgus?');
+		expect(chat.title).toBe('Mis on boniteet?');
+	});
+
 	it('reset clears the conversation ID', async () => {
 		const { streamChat } = fakeStreamChat([conversation()]);
 		const chat = new ChatStore({ streamChat, saving: () => true });
@@ -358,14 +453,14 @@ describe('ChatStore saving mode', () => {
 });
 
 describe('ChatStore.open', () => {
-	it('restores the messages, sources, stand parcels and stop marks', async () => {
+	it('restores the messages, sources, stands scopes and stop marks', async () => {
 		const sources = [
 			{ source: 'Keskkonnaagentuur, metsaregister', details: ['inventeeritud 2012'] }
 		];
 		const { history } = fakeHistory({
 			[ID]: stored([
 				{ content: TITLE },
-				{ content: 'Eraldised: …', sources, stands_parcel: PARCEL },
+				{ content: 'Eraldised: …', sources, stands_scope: `ky:${PARCEL}` },
 				{ content: 'Edasi?' },
 				{ content: 'Poo', stopped: true },
 				{ content: 'Ja siis?' },
@@ -379,19 +474,20 @@ describe('ChatStore.open', () => {
 		expect(chat.conversationId).toBe(ID);
 		await opening;
 		expect(chat.loading).toBe(false);
+		expect(chat.title).toBe(TITLE);
 
 		expect(
-			chat.messages.map(({ role, content, error, stopped, sources, standsParcel }) => ({
+			chat.messages.map(({ role, content, error, stopped, sources, standsScope }) => ({
 				role,
 				content,
 				error,
 				stopped,
 				sources,
-				standsParcel
+				standsScope
 			}))
 		).toEqual([
 			{ role: 'user', content: TITLE },
-			{ role: 'assistant', content: 'Eraldised: …', sources, standsParcel: PARCEL },
+			{ role: 'assistant', content: 'Eraldised: …', sources, standsScope: `ky:${PARCEL}` },
 			{ role: 'user', content: 'Edasi?' },
 			{ role: 'assistant', content: 'Poo', stopped: true },
 			{ role: 'user', content: 'Ja siis?' },
@@ -404,7 +500,7 @@ describe('ChatStore.open', () => {
 	it('restores the map without opening the panel, skipping invalid events', async () => {
 		const { history } = fakeHistory({
 			[ID]: stored(
-				[{ content: 'Q' }, { content: 'A', stands_parcel: PARCEL }],
+				[{ content: 'Q' }, { content: 'A', stands_scope: `ky:${PARCEL}` }],
 				[
 					{ layer: 'parcel', cadastral_id: PARCEL, geojson: features(), highlight: null },
 					{ layer: 'stands', cadastral_id: PARCEL, geojson: features('1', 'SJ286-14') },
@@ -421,7 +517,7 @@ describe('ChatStore.open', () => {
 		const chat = new ChatStore({ history });
 		await chat.open(ID);
 
-		expect(chat.map.cadastralId).toBe(PARCEL);
+		expect(chat.map.scope).toBe(`ky:${PARCEL}`);
 		expect(chat.map.parcel).not.toBeNull();
 		expect(chat.map.stands?.features).toHaveLength(2);
 		expect(chat.map.standsVisible).toBe(true);
@@ -434,14 +530,22 @@ describe('ChatStore.open', () => {
 	it('replaces the chat that was shown, map included', async () => {
 		const { history } = fakeHistory({ [ID]: stored([{ content: 'Q' }, { content: 'A' }]) });
 		const { streamChat } = fakeStreamChat([
-			{ type: 'map', layer: 'parcel', cadastral_id: PARCEL, geojson: features(), highlight: null },
+			{
+				type: 'map',
+				layer: 'parcel',
+				scope: `ky:${PARCEL}`,
+				cadastral_id: PARCEL,
+				geojson: features(),
+				highlight: null,
+				outline: null
+			},
 			{ type: 'text', delta: 'Vana.' }
 		]);
 		const chat = new ChatStore({ streamChat, history });
 		await chat.send('Vana küsimus');
 		await chat.open(ID);
 		expect(chat.messages.map((m) => m.content)).toEqual(['Q', 'A']);
-		expect(chat.map.cadastralId).toBeNull();
+		expect(chat.map.scope).toBeNull();
 	});
 
 	it('ignores a stale result when another chat was opened meanwhile', async () => {

@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     max_units_in_result: int = 30  # units listed in a get_property result
     max_property_units: int = 20  # units whose stands list_property_stands fetches at once
 
+    # Nature protection (spec 08 §11)
+    eelis_wfs_url: str = "https://gsavalik.envir.ee/geoserver/eelis/ows"
+    protection_radius_m: float = 500  # what counts as near the land
+    protection_edge_m: float = 5  # reaching no further into the land than this: borders
+    max_protection_areas: int = 15  # areas listed for the model
+    max_protection_objects: int = 10  # protected objects listed for the model
+
     # Database (accounts and chat history). Nothing connects at startup, so the app still
     # starts without Postgres; endpoints that need it answer 503.
     database_url: str = "postgresql+asyncpg://sookurg:sookurg@localhost:5432/sookurg"

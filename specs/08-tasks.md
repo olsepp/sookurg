@@ -163,7 +163,13 @@
 
 ## Frontend
 
-### T7: `MapState` protection (§8.1) · *needs T5*
+### T7: `MapState` protection (§8.1) · *needs T5* · ✅ done (`9b0a08a`)
+> Done. Types in `map/protection.ts` (`ProtectionCollection`, `ProtectionProperties`,
+> `PROTECTION_KINDS` in §5.1's order, `anyOverlaps`). `MapState`'s third constructor argument
+> is `{ unit?, property? }` protection fetchers (defaults: the endpoints); tests that render a
+> map should pass fakes. `setProtectionVisible(on)`; ticking after an error retries and shows
+> the answer even without an overlap. The load is once per scope: after an error, later
+> events don't retry by themselves, only the checkbox does.
 - `protection`, `protectionVisible`, `protectionStatus`; the load when a unit or property
   scope has its outlines (spec §8.1: after a `parcel` event or a `stand` event's `outline`;
   once per scope); on by itself when something overlaps; reset and cancel on

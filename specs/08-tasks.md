@@ -212,7 +212,26 @@
 
 ## Finish
 
-### T10: Docs and checks (§12)
+### T10: Docs and checks (§12) · ✅ done (`d4db84a`)
+> Done. Full check list green (backend 590 passed, 15 skipped; frontend 277 passed).
+> **Manual run** (2026-11-17, real model, live services, anonymous chats via `POST /api/chat`;
+> the map side checked through the live endpoints, not in a browser):
+> - 21401:001:0123 ✓: kaitseala 99.7 %, the four skv with shares, Natura loodus- and linnuala,
+>   39 VEPs, kaitse-eeskiri/Keskkonnaamet, EELIS cited. Endpoint: 15 `overlaps` → layer on.
+> - property 149838 ✓ with a miss: says it borders Ihamaru LKA, Ahja jõe and Hilba jõe hoiuala
+>   and the loodusala; endpoint has no `overlaps` → layer off. But it also gives the bordering
+>   slivers' shares ("loodusala 0,3 %, Ahja jõe hoiuala 0,2 %…") and names the skv, longer than
+>   the prompt's one sentence. Follow-up: drop `overlap_pct`/`overlap_ha` from `borders` areas in
+>   the summary, or say so in `system.md`.
+> - 10501:001:0003 ✗ (length): the endpoint has the one VEP (nearby), so "Lähedal pole" doesn't
+>   show ✓; but the answer has three sentences on protection (no areas, the VEP within 500 m, a
+>   pointer to EELIS) instead of at most a short line. Follow-up: a prompt line for "only nearby
+>   key habitats".
+> - Reopening a saved chat: *pending* in the UI (not run: it needs an account in the dev
+>   database and a browser). Covered by tests: `final_map_events` keeps the `parcel` event and
+>   `MapState` loads protection again on replay (`state.spec.ts`).
+> - The popup inside 21401:001:0123: *pending* by eye, with the T8 style check; the click
+>   path is covered by `MapPanel.svelte.spec.ts`.
 - Backend README: protection in the two tools, the endpoints, settings, `citations`. CLAUDE.md:
   protection is loaded by the map from its endpoints, not sent as a map event; a failed layer
   fails the whole lookup. `forest-chatbot-spec.md` §13.2: partly done.

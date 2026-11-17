@@ -152,7 +152,12 @@
   for EELIS and for the cadastre with their messages; 409 for too many units; a tool run and the
   endpoint for the same unit send each EELIS request once (cache).
 
-### T6: System prompt (§10) · *needs T4*
+### T6: System prompt (§10) · *needs T4* · ✅ done (`7cc128c`)
+> Done. New section "Nature protection" in `system.md`, plus the capability line, the map
+> paragraph (the "Looduskaitse" checkbox, which the UI gets in T8), the "doesn't cover" list
+> and the glossary. Beyond §10: a partial share is never "the whole land is protected";
+> `*_truncated` lists aren't complete; `protection: null` → say nothing; a stand question gets
+> the unit's/property's protection and a pointer to the stand popup (§2 keeps stands out).
 - The rules, the "can do" and "doesn't cover" lists, the map sentence and the glossary.
 - No automated test (there is none for the prompt today); checked in T10's manual run.
 

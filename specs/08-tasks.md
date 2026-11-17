@@ -124,7 +124,13 @@
   Plus: one layer failing → error; caps and `areas_truncated`; no geometry or admin IDs in the
   summary.
 
-### T4: Protection in `get_cadastral_unit` and `get_property` (§6) · *needs T2, T3*
+### T4: Protection in `get_cadastral_unit` and `get_property` (§6) · *needs T2, T3* · ✅ done (`04f1e0b`)
+> Done. `protection.for_tool(land, deps)` → `(summary | unavailable() | None, found)`;
+> `protection.CITATION`. `units.property_boundary(prop)` is the land for a property (union, or
+> a lone unit's outline); `property_map(prop, boundary)` now takes it. In `get_property`
+> `protection` sits after `units_truncated`. The tool descriptions mention protection. Tests:
+> `conftest.with_eelis(handler)` / `is_eelis(request)` for tests that script the cadastre;
+> fixture units with nothing within 500 m: 30101:001:0044, 35402:003:0780 (property 268738).
 - `get_cadastral_unit`: the lookup on the unit's outline, at the same time as the property
   count; `protection` after `property_unit_count`; the EELIS citation when something was found.
 - `get_property`: the lookup on the property's union (the one `property_map` builds; share it,

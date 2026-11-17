@@ -63,7 +63,7 @@ def test_error_results_name_the_problem() -> None:
     assert name.is_error and name.model_result["error"] == "invalid_name"
     assert place.is_error and place.model_result["error"] == "invalid_place"
     assert "Kõnnu'" in name.model_result["message"]
-    assert name.map == () and name.citation is None
+    assert name.map == () and name.citations == ()
 
 
 # --- Case variants --------------------------------------------------------------------------

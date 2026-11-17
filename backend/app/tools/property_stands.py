@@ -165,7 +165,7 @@ async def property_stands(ref: PropertyRef, deps: ToolDeps, *, draw_units: bool)
     return ToolOutput(
         model_result=model_result,
         map=stands_map(prop, stand_polygons(features, deps, per_unit=True), draw_units),
-        citation=inventory_citation(oldest and oldest[:4], newest and newest[:4]),
+        citations=(inventory_citation(oldest and oldest[:4], newest and newest[:4]),),
     )
 
 

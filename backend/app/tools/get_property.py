@@ -130,7 +130,7 @@ async def get_property(ref: PropertyRef, deps: ToolDeps) -> ToolOutput:
     return ToolOutput(
         model_result=model_result,
         map=property_map(prop),
-        citation=Citation(SOURCE, f"muudetud {changed}" if changed else None),
+        citations=(Citation(SOURCE, f"muudetud {changed}" if changed else None),),
     )
 
 

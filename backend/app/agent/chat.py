@@ -144,14 +144,14 @@ async def run_turn(
             results[index] = result
 
         # Map updates and citations go to the UI only, in tool_use order, before the next
-        # model call: each tool's map event, then its source event.
+        # model call: each tool's map events, then its source events.
         for _, output in outcomes:
             if output is None or output.is_error:
                 continue
             for update in output.map:
                 yield _map_event(update)
-            if output.citation is not None:
-                yield SourceEvent(source=output.citation.source, detail=output.citation.detail)
+            for citation in output.citations:
+                yield SourceEvent(source=citation.source, detail=citation.detail)
 
         # All tool_result blocks of one response go back in one user message.
         working.append({"role": "user", "content": results})

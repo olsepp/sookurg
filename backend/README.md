@@ -226,7 +226,7 @@ app/
     messages.py      # ChatRequest / ChatMessage + history validation
     prompts/system.md
   tools/
-    base.py          # Tool, ToolOutput (model_result / is_error / map / citation), MapUpdate,
+    base.py          # Tool, ToolOutput (model_result / is_error / map / citations), MapUpdate,
                      # Citation, ToolDeps
     registry.py      # TOOLS list -> definitions for Claude, lookup by name
     validation.py    # shared input checks: cadastral numbers, property numbers, names and
@@ -266,7 +266,7 @@ tests/               # no test calls the Anthropic API or the live services
 
 Each user turn runs `run_turn()`: stream Claude's answer, append its full content (thinking, text
 and `tool_use` blocks) unchanged, run any requested tools concurrently, yield a `map` event and
-then a `source` event for each tool output that has a map update or citation (in `tool_use`
+then a `source` event per citation, for each tool output (in `tool_use`
 order), send all `tool_result` blocks back
 in one user message, repeat. At most `MAX_TOOL_CALLS_PER_TURN` (6) tool calls per turn;
 after that, tool calls get an error result, and if the model still insists the turn ends with an
@@ -296,8 +296,8 @@ one `db_unavailable` per request that couldn't reach Postgres; and `history_save
      FeatureCollection, and the cadastral number in a `ky:` scope; `unit_map()` builds one),
      never in `model_result`; each reaches the browser as a `map` event. Never send stands
      without their unit outlines.
-     For found data, set `citation` (a `Citation`: source name and an Estonian date note); it
-     reaches the browser as a `source` event.
+     For found data, set `citations` (a tuple of `Citation`s: source name and an Estonian
+     date note); each reaches the browser as a `source` event, after the tool's `map` events.
    - Use `deps.wfs` (shared client with cache and retry), `deps.settings` and `deps.codes`
      (code lists; call `deps.codes.ensure_loaded(...)` before using them).
 2. Add it to `TOOLS` in `app/tools/registry.py`.

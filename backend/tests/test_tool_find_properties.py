@@ -64,7 +64,7 @@ async def test_too_many_names_the_most_common_municipalities(settings) -> None:
     assert request.url.params["count"] == "200"
     assert "geom" not in request.url.params["propertyName"].split(",")
     assert output.map == ()
-    assert output.citation == Citation(SOURCE)
+    assert output.citations == (Citation(SOURCE),)
 
 
 async def test_too_many_without_counts_when_not_every_row_was_read(settings) -> None:
@@ -128,7 +128,7 @@ async def test_one_property(settings) -> None:
     assert "count" not in requests[1].url.params
     # One match: no map; the bot goes on with get_property, which draws it.
     assert output.map == ()
-    assert output.citation == Citation(SOURCE)
+    assert output.citations == (Citation(SOURCE),)
 
 
 async def test_two_matches_one_without_a_property(settings) -> None:
@@ -237,7 +237,7 @@ async def test_nothing_found(settings) -> None:
         "fetched_at": output.model_result["fetched_at"],
     }
     assert len(requests) == 2  # exact, then prefix
-    assert output.map == () and output.citation is None
+    assert output.map == () and output.citations == ()
 
 
 # --- Input and failures ----------------------------------------------------------------------
@@ -270,7 +270,7 @@ async def test_service_failure(fail_after: int, settings) -> None:
     output, _ = await run("Ronni", "Kanepi", settings, handler=failing_after(fail_after))
     assert output.is_error is True
     assert output.model_result["error"] == "service_unavailable"
-    assert output.map == () and output.citation is None
+    assert output.map == () and output.citations == ()
 
 
 def test_status_message() -> None:

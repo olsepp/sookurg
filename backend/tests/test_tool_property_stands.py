@@ -140,7 +140,7 @@ async def test_a_property_without_any_stands(settings) -> None:
     result = output.model_result
     assert result["stand_count"] == 0
     assert [u["stand_count"] for u in result["by_unit"]] == [0, 0, 0]
-    assert output.map == () and output.citation is None
+    assert output.map == () and output.citations == ()
 
 
 async def test_unit_not_found(settings) -> None:
@@ -210,8 +210,8 @@ def test_no_stands_on_the_map_without_their_units() -> None:
 
 async def test_citation_gives_the_inventory_years(settings) -> None:
     output, _ = await run("35402:002:0664", settings)
-    assert output.citation is not None
-    assert output.citation.detail and output.citation.detail.startswith("inventeeritud ")
+    (citation,) = output.citations
+    assert citation.detail and citation.detail.startswith("inventeeritud ")
 
 
 def test_status_message() -> None:

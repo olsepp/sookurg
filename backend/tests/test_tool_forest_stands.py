@@ -312,8 +312,8 @@ def fixture_stands(cadastral_id: str) -> list[dict]:
 
 async def test_citation_gives_the_inventory_years(settings) -> None:
     output, _ = await run(STATE, settings)
-    assert output.citation == Citation(
-        "Keskkonnaagentuur, metsaregister", "inventeeritud 2012–2022"
+    assert output.citations == (
+        Citation("Keskkonnaagentuur, metsaregister", "inventeeritud 2012–2022"),
     )
 
 
@@ -335,6 +335,6 @@ async def test_no_citation_without_data(settings) -> None:
     no_stands, _ = await run(NO_STANDS, settings)
     invalid, _ = await run("21401:1:123", settings)
     failed, _ = await run(STATE, settings, handler=lambda r: httpx.Response(503))
-    assert no_stands.citation is None
-    assert invalid.citation is None
-    assert failed.citation is None
+    assert no_stands.citations == ()
+    assert invalid.citations == ()
+    assert failed.citations == ()

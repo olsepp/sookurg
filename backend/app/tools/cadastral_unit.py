@@ -116,7 +116,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     return ToolOutput(
         model_result=model_result,
         map=(unit_map("parcel", cadastral_id, boundary),) if boundary else (),
-        citation=Citation(SOURCE, f"muudetud {changed}" if changed else None),
+        citations=(Citation(SOURCE, f"muudetud {changed}" if changed else None),),
     )
 
 

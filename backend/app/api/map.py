@@ -118,7 +118,7 @@ async def stand(
     """One stand's species composition by storey, for the map popup.
 
     Runs the get_stand_composition tool (same WFS client, cache and code lists as the chat).
-    Only the composition is returned, not the tool's map update or citation.
+    Only the composition is returned, not the tool's map update or citations.
     """
     started = time.perf_counter()
     record: dict = {"cadastral_id": None, "stand": None, "status": 200}

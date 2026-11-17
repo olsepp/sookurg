@@ -68,8 +68,8 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
 - The property number (`kinnistu`) is the land register's kinnistu number: `get_property` and
   `list_property_stands` take either `cadastral_id` or `property_id` (exactly one, '' for the
   other; `units.py:property_ref`).
-- Found data sets `ToolOutput.citation` → `source` event (emitted right after that tool's `map` event,
-  in `tool_use` order).
+- Found data sets `ToolOutput.citations` (a tuple) → one `source` event each (emitted right after
+  that tool's `map` events, in `tool_use` order).
 - New tools must also be mentioned in `agent/prompts/system.md`.
 - Step-by-step guide: "How to add a tool" in `backend/README.md`.
 

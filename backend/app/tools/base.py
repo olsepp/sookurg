@@ -97,15 +97,16 @@ class ToolOutput:
     """The result of one tool run.
 
     ``model_result`` is the compact JSON sent to Claude: data with ``source`` and
-    ``fetched_at``, or ``error`` + ``message``. ``map`` and ``citation`` are for the UI and
+    ``fetched_at``, or ``error`` + ``message``. ``map`` and ``citations`` are for the UI and
     are never sent to Claude; errors and not-found results have neither. ``map`` holds the
-    run's map updates, emitted in this order.
+    run's map updates and ``citations`` its sources (one per register its data came from),
+    each emitted in this order: the map events first, then the sources.
     """
 
     model_result: dict
     is_error: bool = False
     map: tuple[MapUpdate, ...] = ()
-    citation: Citation | None = None
+    citations: tuple[Citation, ...] = ()
 
 
 @dataclass(frozen=True)

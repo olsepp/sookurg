@@ -526,12 +526,12 @@ async def test_source_events_follow_their_map_events_in_tool_use_order(
         return ToolOutput(
             model_result={"tool": "slow"},
             map=(unit_map("parcel", "21401:001:0123", EMPTY_COLLECTION),),
-            citation=Citation("A", "muudetud 01.02.2026"),
+            citations=(Citation("A", "muudetud 01.02.2026"),),
         )
 
     async def fast(tool_input, deps) -> ToolOutput:
         second_finished.set()
-        return ToolOutput(model_result={"tool": "fast"}, citation=Citation("B"))  # no map
+        return ToolOutput(model_result={"tool": "fast"}, citations=(Citation("B"),))  # no map
 
     registry = ToolRegistry([fake_tool("slow", slow), fake_tool("fast", fast)])
     fake_client.script(tool_call(("tu_a", "slow", {}), ("tu_b", "fast", {})), text("Valmis."))
@@ -553,6 +553,30 @@ async def test_source_events_follow_their_map_events_in_tool_use_order(
     # Citations are for the UI only.
     sent = "\n".join(str(call["messages"]) for call in fake_client.messages.calls)
     assert "muudetud 01.02.2026" not in sent
+
+
+async def test_a_tool_with_two_citations_gives_two_source_events_after_its_maps(
+    fake_client, settings, deps
+) -> None:
+    async def both(tool_input, deps) -> ToolOutput:
+        return ToolOutput(
+            model_result={"tool": "both"},
+            map=(
+                unit_map("parcel", "21401:001:0123", EMPTY_COLLECTION),
+                unit_map("stands", "21401:001:0123", EMPTY_COLLECTION),
+            ),
+            citations=(Citation("A", "muudetud 01.02.2026"), Citation("B")),
+        )
+
+    registry = ToolRegistry([fake_tool("both", both)])
+    fake_client.script(tool_call(("tu_a", "both", {})), text("Valmis."))
+    events = await collect(fake_client, settings, deps, registry)
+
+    assert [e.type for e in events] == ["status", "map", "map", "source", "source", "text", "done"]
+    assert events[3:5] == [
+        SourceEvent(source="A", detail="muudetud 01.02.2026"),
+        SourceEvent(source="B", detail=None),
+    ]
 
 
 async def test_logs_one_map_line_per_event_without_coordinates(

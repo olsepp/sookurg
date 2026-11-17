@@ -233,16 +233,18 @@ def test_registry_rejects_duplicate_names() -> None:
 
 async def test_citation_names_the_cadastre_and_its_change_date(settings) -> None:
     output, _ = await run("21401:001:0123", serve(FOUND), settings)
-    assert output.citation == Citation("Maa- ja Ruumiamet, katastriregister", "muudetud 17.10.2026")
+    assert output.citations == (
+        Citation("Maa- ja Ruumiamet, katastriregister", "muudetud 17.10.2026"),
+    )
 
 
 async def test_no_citation_without_data(settings) -> None:
     not_found, _ = await run("00000:000:0000", serve(NOT_FOUND), settings)
     invalid, _ = await run("21401:1:123", serve(FOUND), settings)
     failed, _ = await run("21401:001:0123", lambda r: httpx.Response(503), settings)
-    assert not_found.citation is None
-    assert invalid.citation is None
-    assert failed.citation is None
+    assert not_found.citations == ()
+    assert invalid.citations == ()
+    assert failed.citations == ()
 
 
 # --- The property a unit belongs to (spec 07 §6.3) -------------------------------------------

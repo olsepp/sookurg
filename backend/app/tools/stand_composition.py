@@ -217,7 +217,7 @@ async def look_up(
     return ToolOutput(
         model_result=result,
         map=(unit_map("stand", cadastral_id, polygon, highlight=name),) if polygon else (),
-        citation=Citation(SOURCE, f"inventeeritud {inventory}" if inventory else None),
+        citations=(Citation(SOURCE, f"inventeeritud {inventory}" if inventory else None),),
     )
 
 

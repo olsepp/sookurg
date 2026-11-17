@@ -75,7 +75,7 @@ async def test_a_three_unit_property(settings) -> None:
     # The unit's property number, then the property's units with their outlines.
     assert filters(requests) == ["tunnus='20301:002:0962'", "kinnistu='641740'"]
     assert "propertyName" not in requests[1].url.params
-    assert output.citation == Citation(SOURCE, "muudetud 03.11.2026")
+    assert output.citations == (Citation(SOURCE, "muudetud 03.11.2026"),)
 
 
 async def test_any_unit_gives_the_same_property(settings) -> None:
@@ -121,7 +121,7 @@ async def test_unit_not_found(settings) -> None:
     result = output.model_result
     assert result["found"] is False
     assert result["cadastral_id"] == "99999:999:9999"
-    assert output.map == () and output.citation is None
+    assert output.map == () and output.citations == ()
     assert len(requests) == 1
 
 
@@ -226,7 +226,7 @@ async def test_by_property_number_is_the_same_property(settings) -> None:
     assert result.pop("fetched_at") and expected.pop("fetched_at")
     assert result == expected
     assert [u.layer for u in by_number.map] == ["parcel", "property"]
-    assert by_number.citation == by_unit.citation
+    assert by_number.citations == by_unit.citations
 
 
 async def test_by_property_number_with_spaces_around(settings) -> None:
@@ -240,7 +240,7 @@ async def test_an_unknown_property_number(settings) -> None:
     assert output.model_result["found"] is False
     assert output.model_result["property_id"] == "999999"
     assert "cadastral_id" not in output.model_result
-    assert output.map == () and output.citation is None
+    assert output.map == () and output.citations == ()
     assert len(requests) == 1
 
 

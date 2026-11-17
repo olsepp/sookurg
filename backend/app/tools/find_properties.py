@@ -210,7 +210,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
             "fetched_at": utc_timestamp(min(found.fetched_at, units.fetched_at)),
         },
         map=updates,
-        citation=Citation(SOURCE),
+        citations=(Citation(SOURCE),),
     )
 
 
@@ -295,7 +295,7 @@ def too_many(
             "source": SOURCE,
             "fetched_at": utc_timestamp(found.fetched_at),
         },
-        citation=Citation(SOURCE),
+        citations=(Citation(SOURCE),),
     )
 
 

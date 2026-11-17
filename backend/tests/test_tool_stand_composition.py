@@ -295,8 +295,8 @@ def test_status_message() -> None:
 
 async def test_citation_gives_the_inventory_date(settings) -> None:
     output, _ = await run({"cadastral_id": STATE, "stand": "SJ286-14"}, settings)
-    assert output.citation == Citation(
-        "Keskkonnaagentuur, metsaregister", "inventeeritud 01.01.2012"
+    assert output.citations == (
+        Citation("Keskkonnaagentuur, metsaregister", "inventeeritud 01.01.2012"),
     )
 
 
@@ -304,9 +304,9 @@ async def test_no_citation_without_data(settings) -> None:
     not_found, _ = await run({"cadastral_id": STATE, "stand": "SJ286-999"}, settings)
     ambiguous, _ = await run({"cadastral_id": STATE, "stand": "14"}, settings)
     invalid, _ = await run({"cadastral_id": STATE, "stand": "SJ286 14"}, settings)
-    assert not_found.citation is None
-    assert ambiguous.citation is None
-    assert invalid.citation is None
+    assert not_found.citations == ()
+    assert ambiguous.citations == ()
+    assert invalid.citations == ()
 
 
 def test_undivided_stand_comes_before_single_trees() -> None:

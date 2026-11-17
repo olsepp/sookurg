@@ -39,7 +39,12 @@
 
 ## Backend
 
-### T1: Data notes and fixtures (§4, §12) · *needs nothing*
+### T1: Data notes and fixtures (§4, §12) · *needs nothing* · ✅ done (`1c477a6`)
+> Done. Fixtures saved as compact JSON (1.4 MB). The live data matched §4. Findings in
+> data-notes §6: protected objects can be Polygons, `voond_ulat` can be null, the service
+> returns features up to ~20 m outside the box. 5 m edge checked on 1,032 unit × area pairs: no
+> clean gap between slivers and real overlaps, 5 m kept (§6.3); 641740's park overlap is itself
+> a 3–5 m strip.
 - `docs/data-notes.md` §6 "Nature protection: EELIS": the service, the 10 layers and their
   fields, the `BBOX` filter, `ala_id` links, the `tyyp` counts, sizes, the four samples (§4's
   tables), the sliver finding. Link it from the top of the file.
@@ -71,7 +76,8 @@
 - **Tests:** the fake answers a sample's box with its features, a box far away with none, and a
   malformed filter with 400.
 
-### T2: Citations as a tuple (§6.3) · *needs nothing*
+### T2: Citations as a tuple (§6.3) · *needs nothing* · ✅ done (`c75ce2d`)
+> Done. Also updated the `citation` lines in `backend/README.md` and `CLAUDE.md`.
 - `ToolOutput.citation` → `citations: tuple[Citation, ...]` (default `()`); `agent/chat.py`
   (around line 153) emits one `source` event per citation, in order, after the tool's map
   events. Every tool in `app/tools/` passes its citation in a tuple (`grep -rn citation
@@ -82,7 +88,12 @@
 - **Tests:** a fake tool with two citations gives two `source` events in order, after its map
   events.
 
-### T3: The protection lookup (§5) · *needs T1*
+### T3: The protection lookup (§5) · *needs T1* · ✅ done (`649d245`)
+> Done. API for T4/T5: `await protection.lookup(land_geometry, deps)` → `Protection | None`
+> (None: land without area; raises `WfsError` when any layer fails), `summary(p, settings)` →
+> the model's `protection` dict, `unavailable()` → the error dict, `map_features(p)` → the
+> FeatureCollection, `protection.SOURCE` for the citation. Map feature properties: optional
+> keys are left out when the data has no value (not sent as null).
 - `tools/protection.py`:
   - the layer table (§5.1) with kinds, labels and the `tyyp` → label map;
   - the box: land bounds + radius, metres → degrees at the middle latitude, rounded outward to

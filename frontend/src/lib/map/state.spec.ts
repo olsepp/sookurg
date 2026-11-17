@@ -641,3 +641,145 @@ describe('MapState stands of several units', () => {
 		expect(map.standUnit(null)).toBeNull();
 	});
 });
+
+describe('MapState measuring tool', () => {
+	const P1: [number, number] = [26, 58];
+	const P2: [number, number] = [26, 58.01];
+	const P3: [number, number] = [26.01, 58];
+
+	/** `count` finished lines from P1 to P2. */
+	function measured(map: MapState, count: number) {
+		for (let i = 0; i < count; i++) {
+			map.addMeasurePoint(P1);
+			map.addMeasurePoint(P2);
+		}
+	}
+
+	it('starts in the select tool, in metres, without lines', () => {
+		const map = new MapState(fakeFetchStands().fetchStands);
+		expect(map.tool).toBe('select');
+		expect(map.distanceUnit).toBe('m');
+		expect(map.measurements).toEqual([]);
+		expect(map.measureStart).toBeNull();
+	});
+
+	it('finishes a line with every second click and keeps the earlier ones', () => {
+		const { map } = withParcel();
+		map.setTool('measure');
+		map.addMeasurePoint(P1);
+		expect(map.measureStart).toEqual(P1);
+		expect(map.measurements).toEqual([]);
+
+		map.addMeasurePoint(P2);
+		map.addMeasurePoint(P1);
+		map.addMeasurePoint(P3);
+		expect(map.measureStart).toBeNull();
+		expect(map.measurements.map(({ from, to }) => [from, to])).toEqual([
+			[P1, P2],
+			[P1, P3]
+		]);
+		expect(map.measurements[0].meters).toBeCloseTo(1112, 0);
+		expect(map.measurements[1].meters).toBeCloseTo(589, 0);
+		expect(new Set(map.measurements.map((line) => line.id)).size).toBe(2);
+	});
+
+	it('holds at most five lines and starts none while full', () => {
+		const { map } = withParcel();
+		measured(map, 5);
+		expect(map.canStartMeasurement).toBe(false);
+
+		map.addMeasurePoint(P3);
+		expect(map.measureStart).toBeNull();
+		expect(map.measurements).toHaveLength(5);
+
+		map.removeMeasurement(map.measurements[2].id);
+		expect(map.measurements).toHaveLength(4);
+		expect(map.canStartMeasurement).toBe(true);
+		map.addMeasurePoint(P3);
+		expect(map.measureStart).toEqual(P3);
+	});
+
+	it('finishes the line being drawn as the fifth', () => {
+		const { map } = withParcel();
+		measured(map, 4);
+		map.addMeasurePoint(P1);
+		map.addMeasurePoint(P3);
+		expect(map.measurements).toHaveLength(5);
+	});
+
+	it('removes one line by its ✕ and keeps the others in order', () => {
+		const { map } = withParcel();
+		measured(map, 3);
+		const [first, second, third] = map.measurements;
+		map.removeMeasurement(second.id);
+		expect(map.measurements).toEqual([first, third]);
+	});
+
+	it('removes every line and the one being drawn', () => {
+		const { map } = withParcel();
+		measured(map, 2);
+		map.addMeasurePoint(P3);
+		map.clearMeasurements();
+		expect(map.measurements).toEqual([]);
+		expect(map.measureStart).toBeNull();
+	});
+
+	it('cancels only the line being drawn', () => {
+		const { map } = withParcel();
+		measured(map, 1);
+		map.addMeasurePoint(P3);
+		map.cancelMeasureStart();
+		expect(map.measureStart).toBeNull();
+		expect(map.measurements).toHaveLength(1);
+	});
+
+	it('keeps finished lines in the select tool, but not the line being drawn', () => {
+		const { map } = withParcel();
+		map.setTool('measure');
+		measured(map, 2);
+		map.addMeasurePoint(P3);
+		map.setTool('select');
+		expect(map.measurements).toHaveLength(2);
+		expect(map.measureStart).toBeNull();
+	});
+
+	it('keeps the lines, the tool and the unit while the panel is closed', () => {
+		const { map } = withParcel();
+		map.show();
+		map.setTool('measure');
+		map.distanceUnit = 'km';
+		measured(map, 2);
+		map.close();
+		map.show();
+
+		expect(map.measurements).toHaveLength(2);
+		expect(map.tool).toBe('measure');
+		expect(map.distanceUnit).toBe('km');
+	});
+
+	it('keeps the lines for events of the same scope, drops them when the scope switches', () => {
+		const { map } = withParcel();
+		measured(map, 2);
+		map.addMeasurePoint(P3);
+
+		map.apply(event('stands'));
+		expect(map.measurements).toHaveLength(2);
+		expect(map.measureStart).toEqual(P3);
+
+		map.apply(event('parcel', B));
+		expect(map.measurements).toEqual([]);
+		expect(map.measureStart).toBeNull();
+	});
+
+	it('a new conversation drops the lines and goes back to the select tool', () => {
+		const { map } = withParcel();
+		map.setTool('measure');
+		map.distanceUnit = 'km';
+		measured(map, 1);
+		map.clear();
+
+		expect(map.measurements).toEqual([]);
+		expect(map.tool).toBe('select');
+		expect(map.distanceUnit).toBe('km'); // a preference, not part of the map
+	});
+});

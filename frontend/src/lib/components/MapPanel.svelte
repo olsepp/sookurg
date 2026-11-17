@@ -3,13 +3,14 @@
 	import { isEmpty } from 'ol/extent';
 	import Feature, { type FeatureLike } from 'ol/Feature';
 	import GeoJSON from 'ol/format/GeoJSON';
+	import LineString from 'ol/geom/LineString';
 	import Point from 'ol/geom/Point';
 	import TileLayer from 'ol/layer/Tile';
 	import VectorLayer from 'ol/layer/Vector';
 	import OlMap from 'ol/Map';
 	import Overlay from 'ol/Overlay';
 	import type { Pixel } from 'ol/pixel';
-	import { fromLonLat, transformExtent } from 'ol/proj';
+	import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 	import VectorSource from 'ol/source/Vector';
 	import XYZ from 'ol/source/XYZ';
 	import { Circle, Fill, Stroke, Style, Text } from 'ol/style';
@@ -27,6 +28,13 @@
 		DEFAULT_BASEMAP,
 		type BasemapId
 	} from '#lib/map/basemaps.js';
+	import {
+		DISTANCE_UNITS,
+		distanceMeters,
+		formatDistance,
+		MAX_MEASUREMENTS,
+		type LonLat
+	} from '#lib/map/measure.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import { compositionFooter, popupStoreys, standSummary } from '#lib/map/popup.js';
 	import {
@@ -36,7 +44,7 @@
 		withAlpha,
 		type SpeciesGroupId
 	} from '#lib/map/species.js';
-	import type { MapState } from '#lib/map/state.svelte.js';
+	import type { MapState, MapTool } from '#lib/map/state.svelte.js';
 
 	interface Props {
 		map: MapState;
@@ -53,6 +61,18 @@
 	const title = $derived(mapTitle(map.kind, map.scope, map.parcel));
 	/** The search matches' numbered markers, also listed in the control box. */
 	const markers = $derived(matchMarkers(map.matches));
+
+	/** The tool buttons, in order. */
+	const TOOLS: { id: MapTool; label: string; title: string }[] = [
+		{ id: 'select', label: 'Vali', title: 'Liiguta kaarti ja vali eraldisi' },
+		{ id: 'measure', label: 'Mõõda', title: 'Mõõda kahe punkti kaugust' }
+	];
+
+	function chooseTool(tool: MapTool) {
+		// Clicks now place points: a stand popup would only be in the way.
+		if (tool === 'measure') closePopup();
+		map.setTool(tool);
+	}
 
 	/** Set once the map exists: zoom to a search match (its row or marker was clicked). */
 	let zoomToMatch: ((marker: MatchMarker) => void) | null = null;
@@ -129,6 +149,8 @@
 	const LABEL_FONT = '600 12px system-ui, sans-serif';
 	/** Search matches: a blue that neither the parcels, the stands nor the highlight use. */
 	const MATCH_COLOR = '#1d4ed8';
+	/** The measured line: a colour no other layer uses. */
+	const MEASURE_COLOR = '#c026d3';
 	const CHECKBOX_CLASS =
 		'rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300';
 
@@ -303,6 +325,57 @@
 			style: (feature) => markerStyle(Number(feature.get('n')))
 		});
 
+		// The measured lines with their distance at the middle (and their number in the list,
+		// once there are several), never decluttered. The line being drawn (first point to the
+		// pointer) is dashed and in a layer of its own, as it changes with every pointer move.
+		const measureLine = [
+			new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) }),
+			new Style({ stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 }) })
+		];
+		const measureDraft = [
+			new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) }),
+			new Style({ stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5, lineDash: [8, 6] }) })
+		];
+		const measurePoint = new Style({
+			image: new Circle({
+				radius: 5,
+				fill: new Fill({ color: '#ffffff' }),
+				stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 })
+			})
+		});
+		const measureLabel = new Style({
+			text: new Text({
+				font: LABEL_FONT,
+				fill: new Fill({ color: '#1c1917' }),
+				backgroundFill: new Fill({ color: '#ffffff' }),
+				backgroundStroke: new Stroke({ color: MEASURE_COLOR, width: 1.5 }),
+				padding: [3, 6, 2, 6],
+				overflow: true
+			})
+		});
+		function measureStyle(feature: FeatureLike): Style | Style[] {
+			if (feature.getGeometry()?.getType() === 'Point') return measurePoint;
+			// The unit is read when drawn, so the m / km switch only has to redraw the layers.
+			const distance = formatDistance(Number(feature.get('meters')), map.distanceUnit);
+			const n = feature.get('n');
+			measureLabel.getText()?.setText(typeof n === 'number' ? `${n} · ${distance}` : distance);
+			return [...(feature.get('draft') ? measureDraft : measureLine), measureLabel];
+		}
+		const measureSource = new VectorSource();
+		const measureLayer = new VectorLayer({ source: measureSource, style: measureStyle });
+		const draftSource = new VectorSource();
+		const draftLayer = new VectorLayer({ source: draftSource, style: measureStyle });
+		const draft = new Feature<LineString>({ draft: true });
+
+		/** The line being drawn, from the first point to `coordinate` (view projection). */
+		function drawDraft(coordinate: number[]) {
+			const from = map.measureStart;
+			if (map.tool !== 'measure' || from === null) return;
+			draft.setGeometry(new LineString([fromLonLat(from), coordinate]));
+			draft.set('meters', distanceMeters(from, lonLat(coordinate)));
+			if (!draftSource.hasFeature(draft)) draftSource.addFeature(draft);
+		}
+
 		const created = new OlMap({
 			target,
 			view,
@@ -314,7 +387,9 @@
 				propertyLayer,
 				matchesLayer,
 				highlightLayer,
-				markerLayer
+				markerLayer,
+				draftLayer,
+				measureLayer
 			]
 		});
 
@@ -340,6 +415,10 @@
 		}
 
 		created.on('singleclick', (event) => {
+			if (map.tool === 'measure') {
+				map.addMeasurePoint(lonLat(event.coordinate));
+				return;
+			}
 			const marker = markerAt(event.pixel);
 			if (marker) {
 				zoomToMatch?.(marker);
@@ -367,6 +446,10 @@
 		});
 		created.on('pointermove', (event) => {
 			if (event.dragging) return;
+			if (map.tool === 'measure') {
+				drawDraft(event.coordinate);
+				return;
+			}
 			target.style.cursor = markerAt(event.pixel) || standAt(event.pixel) ? 'pointer' : '';
 		});
 
@@ -413,6 +496,34 @@
 			unitLabelLayer.setVisible(ofProperty && map.unitsVisible);
 		});
 		$effect(() => propertyLayer.setVisible(map.propertyVisible));
+		$effect(() => {
+			measureSource.clear();
+			const several = map.measurements.length > 1;
+			map.measurements.forEach(({ from, to, meters }, index) => {
+				const ends = [fromLonLat(from), fromLonLat(to)];
+				const n = several ? index + 1 : null;
+				measureSource.addFeature(new Feature({ geometry: new LineString(ends), meters, n }));
+				measureSource.addFeatures(ends.map((end) => new Feature(new Point(end))));
+			});
+			if (map.measureStart) {
+				measureSource.addFeature(new Feature(new Point(fromLonLat(map.measureStart))));
+			}
+		});
+		// The line being drawn exists only between its first and its second point.
+		$effect(() => {
+			if (map.tool !== 'measure' || map.measureStart === null) draftSource.clear();
+		});
+		$effect(() => {
+			void map.distanceUnit;
+			measureLayer.changed();
+			draftLayer.changed();
+		});
+		$effect(() => {
+			// No crosshair once the lines are full: a click would do nothing.
+			const placing = map.measureStart !== null || map.canStartMeasurement;
+			target.style.cursor = map.tool === 'measure' && placing ? 'crosshair' : '';
+		});
+		const stopDraft = on(target, 'pointerleave', () => draftSource.clear());
 		$effect(() => standsLayer.setVisible(map.standsVisible));
 		// Another unit, property or search (or a new conversation): the popup's stand is gone.
 		$effect(() => {
@@ -440,16 +551,24 @@
 
 		olMap = created;
 		return () => {
+			stopDraft();
 			olMap = null;
 			zoomToMatch = null;
 			created.setTarget(undefined);
 		};
 	}
 
+	/** A view coordinate (Web Mercator) as `[lon, lat]`. */
+	function lonLat(coordinate: number[]): LonLat {
+		const [lon, lat] = toLonLat(coordinate);
+		return [lon, lat];
+	}
+
 	function onkeydown(event: KeyboardEvent) {
 		if (event.key !== 'Escape') return;
-		// The popup first, the panel on the next Escape.
-		if (popup) closePopup();
+		// A line being drawn first, then the popup, the panel on the next Escape.
+		if (map.tool === 'measure' && map.measureStart) map.cancelMeasureStart();
+		else if (popup) closePopup();
 		else onclose();
 	}
 
@@ -533,6 +652,111 @@
 						</button>
 					{/each}
 				</div>
+
+				<div
+					class="flex overflow-hidden rounded-md border border-stone-300"
+					role="group"
+					aria-label="Tööriist"
+				>
+					{#each TOOLS as { id, label, title } (id)}
+						<button
+							type="button"
+							onclick={() => chooseTool(id)}
+							aria-pressed={map.tool === id}
+							{title}
+							class="flex flex-1 items-center justify-center gap-1.5 px-2 py-1 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
+						>
+							<svg
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="size-4"
+								aria-hidden="true"
+							>
+								{#if id === 'select'}
+									<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
+								{:else}
+									<path d="M3 16.5 16.5 3 21 7.5 7.5 21 3 16.5Z" />
+									<path d="m7.5 12 2 2M10.5 9l2 2M13.5 6l2 2" />
+								{/if}
+							</svg>
+							{label}
+						</button>
+					{/each}
+				</div>
+
+				{#if map.tool === 'measure' || map.measurements.length > 0}
+					<div
+						class="flex flex-col gap-1.5 rounded-md border border-fuchsia-200 bg-fuchsia-50/60 p-1.5 text-xs"
+					>
+						<div class="flex items-center gap-2">
+							<span class="flex-1 font-medium text-stone-800">Mõõtmine</span>
+							<div
+								class="flex overflow-hidden rounded border border-stone-300 bg-white"
+								role="group"
+								aria-label="Mõõtühik"
+							>
+								{#each DISTANCE_UNITS as unit (unit)}
+									<button
+										type="button"
+										onclick={() => (map.distanceUnit = unit)}
+										aria-pressed={map.distanceUnit === unit}
+										class="px-2 py-0.5 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
+									>
+										{unit}
+									</button>
+								{/each}
+							</div>
+						</div>
+						{#if map.measurements.length > 0}
+							{@const several = map.measurements.length > 1}
+							<ol class="flex flex-col" aria-label="Mõõtmised">
+								{#each map.measurements as line, index (line.id)}
+									<li class="flex items-center gap-2">
+										{#if several}
+											<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
+										{/if}
+										<span class="flex-1 font-semibold text-stone-900 tabular-nums">
+											{formatDistance(line.meters, map.distanceUnit)}
+										</span>
+										<button
+											type="button"
+											onclick={() => map.removeMeasurement(line.id)}
+											aria-label={several ? `Eemalda mõõtmine ${index + 1}` : 'Eemalda mõõtmine'}
+											title="Eemalda mõõtmine"
+											class="rounded px-1.5 text-stone-500 hover:bg-white hover:text-stone-800"
+										>
+											✕
+										</button>
+									</li>
+								{/each}
+							</ol>
+						{/if}
+						{#if map.tool === 'measure'}
+							<p class="text-stone-600" aria-live="polite">
+								{#if map.measureStart}
+									Klõpsa lõpp-punkti.
+								{:else if map.canStartMeasurement}
+									Klõpsa kaardil alguspunkti.
+								{:else}
+									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
+								{/if}
+							</p>
+						{/if}
+						{#if map.measurements.length > 1}
+							<button
+								type="button"
+								onclick={() => map.clearMeasurements()}
+								class="self-start rounded px-1 text-stone-600 underline hover:bg-white hover:text-stone-900"
+							>
+								Eemalda kõik
+							</button>
+						{/if}
+					</div>
+				{/if}
 
 				{#if map.kind === 'search'}
 					<!-- The matches are the whole map: a list instead of layer checkboxes. A row

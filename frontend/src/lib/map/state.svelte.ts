@@ -4,12 +4,22 @@ import {
 	fetchStands as fetchStandsFromBackend,
 	type FetchStands
 } from './api';
+import {
+	distanceMeters,
+	MAX_MEASUREMENTS,
+	type DistanceUnit,
+	type LonLat,
+	type Measurement
+} from './measure';
 
 /** `loading`: the checkbox request is running. `empty`: the scope has no stands. */
 export type StandsStatus = 'idle' | 'loading' | 'empty' | 'error';
 
 /** The checkbox request for the current scope. */
 type StandsRequest = (signal: AbortSignal) => Promise<FeatureCollection>;
+
+/** What a click on the map does: the usual (`select`: popups, markers) or measuring. */
+export type MapTool = 'select' | 'measure';
 
 /** One unit, a whole property, or search matches (spec 07 §8.1). */
 export type ScopeKind = 'unit' | 'property' | 'search';
@@ -80,6 +90,18 @@ export class MapState {
 	unitsVisible = $state(true);
 	propertyVisible = $state(true);
 
+	/** The tool buttons. */
+	tool = $state<MapTool>('select');
+	/** The m / km switch of the measuring tool. */
+	distanceUnit = $state<DistanceUnit>('m');
+	/**
+	 * The finished lines, oldest first, at most `MAX_MEASUREMENTS`. Kept while the panel is
+	 * closed and in the select tool; gone when the scope switches or the user removes them.
+	 */
+	measurements = $state.raw<readonly Measurement[]>([]);
+	/** The first point of the line being drawn; null when none is. */
+	measureStart = $state.raw<LonLat | null>(null);
+
 	/** The panel is open. */
 	open = $state(false);
 	/** The map content changed while the panel was closed. */
@@ -91,6 +113,7 @@ export class MapState {
 	readonly #fetchPropertyStands: FetchStands;
 	/** The running checkbox request, if any. */
 	#request: AbortController | null = null;
+	#nextMeasurementId = 1;
 
 	constructor(
 		fetchStands: FetchStands = fetchStandsFromBackend,
@@ -224,6 +247,49 @@ export class MapState {
 		this.highlight = null;
 	}
 
+	/** Another line can be started: fewer than `MAX_MEASUREMENTS` are finished. */
+	get canStartMeasurement(): boolean {
+		return this.measurements.length < MAX_MEASUREMENTS;
+	}
+
+	/** A tool button. Leaving the measuring tool drops the line being drawn. */
+	setTool(tool: MapTool): void {
+		this.tool = tool;
+		if (tool !== 'measure') this.measureStart = null;
+	}
+
+	/**
+	 * A click in the measuring tool: the start of a new line, or the end of the line being
+	 * drawn. A start is ignored while `MAX_MEASUREMENTS` lines are finished.
+	 */
+	addMeasurePoint(point: LonLat): void {
+		const from = this.measureStart;
+		if (from === null) {
+			if (this.canStartMeasurement) this.measureStart = point;
+			return;
+		}
+		const id = this.#nextMeasurementId++;
+		const line = { id, from, to: point, meters: distanceMeters(from, point) };
+		this.measurements = [...this.measurements, line];
+		this.measureStart = null;
+	}
+
+	/** Escape while a line is being drawn: drop its first point. */
+	cancelMeasureStart(): void {
+		this.measureStart = null;
+	}
+
+	/** A line's ✕. */
+	removeMeasurement(id: number): void {
+		this.measurements = this.measurements.filter((line) => line.id !== id);
+	}
+
+	/** "Eemalda kõik": every line, and the one being drawn. */
+	clearMeasurements(): void {
+		this.measurements = [];
+		this.measureStart = null;
+	}
+
 	show(): void {
 		this.open = true;
 		this.unseen = false;
@@ -238,9 +304,10 @@ export class MapState {
 		this.fitTarget = null;
 	}
 
-	/** A new conversation: empty the map and close the panel. */
+	/** A new conversation: empty the map, back to the select tool, close the panel. */
 	clear(): void {
 		this.#startScope(null);
+		this.tool = 'select';
 		this.open = false;
 		this.unseen = false;
 		this.fitTarget = null;
@@ -259,6 +326,7 @@ export class MapState {
 		this.standsStatus = 'idle';
 		this.unitsVisible = true;
 		this.propertyVisible = true;
+		this.clearMeasurements();
 	}
 
 	/** The unit the map shows, in a unit scope. */

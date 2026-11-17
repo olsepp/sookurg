@@ -1,17 +1,18 @@
 <script lang="ts">
 	import 'ol/ol.css';
 	import { isEmpty } from 'ol/extent';
-	import type { FeatureLike } from 'ol/Feature';
+	import Feature, { type FeatureLike } from 'ol/Feature';
 	import GeoJSON from 'ol/format/GeoJSON';
+	import Point from 'ol/geom/Point';
 	import TileLayer from 'ol/layer/Tile';
 	import VectorLayer from 'ol/layer/Vector';
 	import OlMap from 'ol/Map';
 	import Overlay from 'ol/Overlay';
 	import type { Pixel } from 'ol/pixel';
-	import { fromLonLat } from 'ol/proj';
+	import { fromLonLat, transformExtent } from 'ol/proj';
 	import VectorSource from 'ol/source/Vector';
 	import XYZ from 'ol/source/XYZ';
-	import { Fill, Stroke, Style, Text } from 'ol/style';
+	import { Circle, Fill, Stroke, Style, Text } from 'ol/style';
 	import View from 'ol/View';
 	import { tick, untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
@@ -26,6 +27,7 @@
 		DEFAULT_BASEMAP,
 		type BasemapId
 	} from '#lib/map/basemaps.js';
+	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import { compositionFooter, popupStoreys, standSummary } from '#lib/map/popup.js';
 	import {
 		darken,
@@ -47,6 +49,13 @@
 
 	/** The legend of the stands on the map: species groups by total area. */
 	const legend = $derived(map.stands ? legendRows(map.stands.features) : []);
+	/** What follows "Kaart" in the header, per scope. */
+	const title = $derived(mapTitle(map.kind, map.scope, map.parcel));
+	/** The search matches' numbered markers, also listed in the control box. */
+	const markers = $derived(matchMarkers(map.matches));
+
+	/** Set once the map exists: zoom to a search match (its row or marker was clicked). */
+	let zoomToMatch: ((marker: MatchMarker) => void) | null = null;
 
 	/** The open stand popup: the clicked stand's properties, then its composition. */
 	interface Popup {
@@ -118,6 +127,15 @@
 	const ESTONIA = [25.0, 58.6]; // lon, lat
 	const LABEL_MIN_ZOOM = 14;
 	const LABEL_FONT = '600 12px system-ui, sans-serif';
+	/** Search matches: a blue that neither the parcels, the stands nor the highlight use. */
+	const MATCH_COLOR = '#1d4ed8';
+	const CHECKBOX_CLASS =
+		'rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300';
+
+	/** An EPSG:4326 extent in the view's projection. */
+	function toView(extent: Extent): number[] {
+		return transformExtent(extent, 'EPSG:4326', 'EPSG:3857');
+	}
 
 	/** The backend sends EPSG:4326; the view (like the basemap tiles) is Web Mercator. */
 	const geojson = new GeoJSON({ dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' });
@@ -197,13 +215,48 @@
 					: standShape(feature)
 		});
 
-		// Parcel: a dark outline on a white halo, readable on the map and on the photo.
+		// Unit outlines (spec 07 §8.4). One unit: a dark outline on a white halo, readable on the
+		// map and on the photo. A property's units: thinner and dashed, so the property's own
+		// edge stands out.
+		const unitStyle = [
+			new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) }),
+			new Style({ stroke: new Stroke({ color: '#1c1917', width: 3 }) })
+		];
+		const propertyUnitStyle = [
+			new Style({ stroke: new Stroke({ color: '#ffffff', width: 3 }) }),
+			new Style({ stroke: new Stroke({ color: '#1c1917', width: 1.5, lineDash: [6, 4] }) })
+		];
 		const parcelSource = new VectorSource();
-		const parcelLayer = new VectorLayer({
+		const parcelLayer = new VectorLayer({ source: parcelSource, style: unitStyle });
+
+		// A property's cadastral numbers, when zoomed in. Their own layer below the stands, so
+		// decluttering lets the stand names win (higher layers have priority).
+		const unitName = standLabel();
+		const unitLabelLayer = new VectorLayer({
 			source: parcelSource,
+			visible: false,
+			declutter: true,
+			style: (feature, resolution) => {
+				if (resolution > labelMaxResolution) return undefined;
+				unitName.getText()?.setText(String(feature.get('cadastral_id') ?? ''));
+				return unitName;
+			}
+		});
+
+		// The property's outer boundary: the single-unit style, above the dashed unit outlines.
+		const propertySource = new VectorSource();
+		const propertyLayer = new VectorLayer({ source: propertySource, style: unitStyle });
+
+		// Search matches: their own colour (not used by parcels, stands or the highlight).
+		const matchesSource = new VectorSource();
+		const matchesLayer = new VectorLayer({
+			source: matchesSource,
 			style: [
-				new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) }),
-				new Style({ stroke: new Stroke({ color: '#1c1917', width: 3 }) })
+				new Style({ stroke: new Stroke({ color: '#ffffff', width: 4 }) }),
+				new Style({
+					fill: new Fill({ color: withAlpha(MATCH_COLOR, 0.15) }),
+					stroke: new Stroke({ color: MATCH_COLOR, width: 2 })
+				})
 			]
 		});
 
@@ -222,10 +275,47 @@
 			style: (feature) => [...highlightShape, withName(highlightName, feature)]
 		});
 
+		// One numbered marker per match, on top of everything and never decluttered, so
+		// far-apart matches show at country scale while their outlines are too small to see.
+		const markerStyles: Record<number, Style> = {};
+		function markerStyle(n: number): Style {
+			let style = markerStyles[n];
+			if (!style) {
+				style = new Style({
+					image: new Circle({
+						radius: 11,
+						fill: new Fill({ color: MATCH_COLOR }),
+						stroke: new Stroke({ color: '#ffffff', width: 2 })
+					}),
+					text: new Text({
+						text: String(n),
+						font: '700 12px system-ui, sans-serif',
+						fill: new Fill({ color: '#ffffff' })
+					})
+				});
+				markerStyles[n] = style;
+			}
+			return style;
+		}
+		const markerSource = new VectorSource();
+		const markerLayer = new VectorLayer({
+			source: markerSource,
+			style: (feature) => markerStyle(Number(feature.get('n')))
+		});
+
 		const created = new OlMap({
 			target,
 			view,
-			layers: [...basemapLayers.flatMap((b) => b.layers), standsLayer, parcelLayer, highlightLayer]
+			layers: [
+				...basemapLayers.flatMap((b) => b.layers),
+				unitLabelLayer,
+				standsLayer,
+				parcelLayer,
+				propertyLayer,
+				matchesLayer,
+				highlightLayer,
+				markerLayer
+			]
 		});
 
 		/** The stand under `pixel`: the highlighted one first, then the visible stands. */
@@ -239,7 +329,22 @@
 			);
 		}
 
+		/** The search match marker under `pixel`, if any. */
+		function markerAt(pixel: Pixel): MatchMarker | null {
+			const feature = created.forEachFeatureAtPixel(pixel, (f) => f, {
+				hitTolerance: 2,
+				layerFilter: (layer) => layer === markerLayer
+			});
+			const n = feature?.get('n');
+			return markers.find((m) => m.n === n) ?? null;
+		}
+
 		created.on('singleclick', (event) => {
+			const marker = markerAt(event.pixel);
+			if (marker) {
+				zoomToMatch?.(marker);
+				return;
+			}
 			const feature = standAt(event.pixel);
 			if (!feature) {
 				closePopup();
@@ -253,27 +358,37 @@
 					stand: props.stand,
 					main_species_code: props.main_species_code ?? null,
 					main_species: props.main_species ?? null,
-					area_ha: props.area_ha ?? null
+					area_ha: props.area_ha ?? null,
+					// A property's stands carry their unit: the popup asks for that one's stand.
+					cadastral_id: props.cadastral_id
 				},
 				event.coordinate
 			);
 		});
 		created.on('pointermove', (event) => {
 			if (event.dragging) return;
-			target.style.cursor = standAt(event.pixel) ? 'pointer' : '';
+			target.style.cursor = markerAt(event.pixel) || standAt(event.pixel) ? 'pointer' : '';
 		});
 
-		const sources: Partial<Record<MapLayer, VectorSource>> = {
+		const sources: Record<MapLayer, VectorSource> = {
 			parcel: parcelSource,
+			property: propertySource,
 			stands: standsSource,
-			stand: highlightSource
+			stand: highlightSource,
+			matches: matchesSource
 		};
 
+		// A hidden layer still has its features, so fitting works the same with it hidden.
 		function fit(layer: MapLayer, duration: number) {
-			const extent = sources[layer]?.getExtent();
-			if (!extent || isEmpty(extent)) return; // nothing on that layer
+			fitExtent(sources[layer].getExtent(), duration);
+		}
+
+		function fitExtent(extent: number[] | null, duration: number) {
+			if (!extent || isEmpty(extent)) return; // nothing there
 			view.fit(extent, { padding: [40, 40, 40, 40], maxZoom: 17, duration });
 		}
+
+		zoomToMatch = (marker) => fitExtent(toView(marker.extent), 300);
 
 		$effect(() => {
 			for (const { id, layers } of basemapLayers) {
@@ -281,10 +396,25 @@
 			}
 		});
 		$effect(() => setFeatures(parcelSource, map.parcel));
+		$effect(() => setFeatures(propertySource, map.property));
 		$effect(() => setFeatures(standsSource, map.stands));
-		$effect(() => standsLayer.setVisible(map.standsVisible));
+		$effect(() => setFeatures(matchesSource, map.matches));
 		$effect(() => setFeatures(highlightSource, map.highlight?.geojson ?? null));
-		// Another unit or property (or a new conversation): the popup's stand is gone.
+		$effect(() => {
+			markerSource.clear();
+			markerSource.addFeatures(
+				markers.map(({ n, center }) => new Feature({ geometry: new Point(fromLonLat(center)), n }))
+			);
+		});
+		$effect(() => {
+			const ofProperty = map.kind === 'property';
+			parcelLayer.setStyle(ofProperty ? propertyUnitStyle : unitStyle);
+			parcelLayer.setVisible(map.unitsVisible);
+			unitLabelLayer.setVisible(ofProperty && map.unitsVisible);
+		});
+		$effect(() => propertyLayer.setVisible(map.propertyVisible));
+		$effect(() => standsLayer.setVisible(map.standsVisible));
+		// Another unit, property or search (or a new conversation): the popup's stand is gone.
 		$effect(() => {
 			void map.scope;
 			untrack(closePopup);
@@ -300,7 +430,7 @@
 				if (opening) {
 					// On opening: the most specific thing there is.
 					opening = false;
-					fit(map.highlight ? 'stand' : 'parcel', 0);
+					fit(map.highlight ? 'stand' : map.matches ? 'matches' : 'parcel', 0);
 				} else if (requested) {
 					fit(requested, 300);
 				}
@@ -311,6 +441,7 @@
 		olMap = created;
 		return () => {
 			olMap = null;
+			zoomToMatch = null;
 			created.setTarget(undefined);
 		};
 	}
@@ -354,8 +485,8 @@
 		>
 			<h2 id="map-panel-title" class="truncate text-base font-semibold text-stone-800">
 				Kaart
-				{#if map.kind === 'unit'}
-					<span class="font-normal text-stone-500">· {map.standUnit()}</span>
+				{#if title}
+					<span class="font-normal text-stone-500">· {title}</span>
 				{/if}
 			</h2>
 			<button
@@ -403,25 +534,75 @@
 					{/each}
 				</div>
 
-				<div class="flex items-center gap-2 px-0.5">
-					<label class="flex items-center gap-2 has-disabled:text-stone-400">
-						<input
-							type="checkbox"
-							checked={map.standsVisible}
-							disabled={!map.canLoadStands || map.standsStatus === 'empty'}
-							onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
-							class="rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300"
-						/>
-						{map.standsStatus === 'loading' ? 'Eraldised (laen…)' : 'Eraldised'}
-					</label>
-					<span class="text-xs" aria-live="polite">
-						{#if map.standsStatus === 'empty'}
-							<span class="text-stone-500">Eraldisi pole</span>
-						{:else if map.standsStatus === 'error'}
-							<span class="text-red-700">Laadimine ebaõnnestus</span>
-						{/if}
-					</span>
-				</div>
+				{#if map.kind === 'search'}
+					<!-- The matches are the whole map: a list instead of layer checkboxes. A row
+					     zooms to its match; choosing one happens in the chat. -->
+					<ol class="flex max-h-64 flex-col overflow-y-auto" aria-label="Otsingu vasted">
+						{#each markers as marker (marker.n)}
+							<li>
+								<button
+									type="button"
+									onclick={() => zoomToMatch?.(marker)}
+									title="Näita kaardil"
+									class="flex w-full items-center gap-2 rounded px-0.5 py-0.5 text-left hover:bg-stone-100"
+								>
+									<span
+										class="grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold text-white"
+										style:background-color={MATCH_COLOR}
+										aria-hidden="true">{marker.n}</span
+									>
+									<span class="truncate">
+										<span class="sr-only">{marker.n}.</span>
+										{marker.label}
+									</span>
+								</button>
+							</li>
+						{/each}
+					</ol>
+				{:else}
+					{@const ofProperty = map.kind === 'property'}
+					{#if ofProperty}
+						<label class="flex items-center gap-2 px-0.5 has-disabled:text-stone-400">
+							<input
+								type="checkbox"
+								bind:checked={map.propertyVisible}
+								disabled={!map.property}
+								class={CHECKBOX_CLASS}
+							/>
+							Kinnistu
+						</label>
+					{/if}
+					{#if map.kind !== null}
+						<label class="flex items-center gap-2 px-0.5 has-disabled:text-stone-400">
+							<input
+								type="checkbox"
+								bind:checked={map.unitsVisible}
+								disabled={!map.parcel}
+								class={CHECKBOX_CLASS}
+							/>
+							{ofProperty ? 'Katastriüksused' : 'Katastriüksus'}
+						</label>
+					{/if}
+					<div class="flex items-center gap-2 px-0.5">
+						<label class="flex items-center gap-2 has-disabled:text-stone-400">
+							<input
+								type="checkbox"
+								checked={map.standsVisible}
+								disabled={!map.canLoadStands || map.standsStatus === 'empty'}
+								onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
+								class={CHECKBOX_CLASS}
+							/>
+							{map.standsStatus === 'loading' ? 'Eraldised (laen…)' : 'Eraldised'}
+						</label>
+						<span class="text-xs" aria-live="polite">
+							{#if map.standsStatus === 'empty'}
+								<span class="text-stone-500">Eraldisi pole</span>
+							{:else if map.standsStatus === 'error'}
+								<span class="text-red-700">Laadimine ebaõnnestus</span>
+							{/if}
+						</span>
+					</div>
+				{/if}
 
 				{#if map.standsVisible && legend.length > 0}
 					<ul

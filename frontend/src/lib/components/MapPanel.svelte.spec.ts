@@ -33,8 +33,16 @@ function event(layer: MapLayer, scope: string, geojson: FeatureCollection): MapE
 	return { type: 'map', layer, scope, cadastral_id, geojson, highlight: null, outline: null };
 }
 
-function panel(map: MapState) {
-	return render(MapPanel, { props: { map, onclose: () => {} } });
+/**
+ * Renders the panel and waits until it has slid in: a click while it still moves can miss
+ * (the target is measured, then the panel moves on).
+ */
+async function panel(map: MapState, onclose: () => void = () => {}) {
+	const result = render(MapPanel, { props: { map, onclose } });
+	const aside = document.querySelector('aside')!;
+	await new Promise(requestAnimationFrame); // the intro has started by now
+	await expect.poll(() => aside.getAnimations().length).toBe(0);
+	return result;
 }
 
 const noStands = async () => collection();
@@ -43,7 +51,7 @@ describe('MapPanel', () => {
 	it('shows one unit with its checkboxes', async () => {
 		const map = new MapState(noStands, noStands);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
-		panel(map);
+		await panel(map);
 
 		await expect.element(page.getByRole('heading')).toHaveTextContent('Kaart · 21401:001:0123');
 		await expect.element(page.getByLabelText('Katastriüksus', { exact: true })).toBeChecked();
@@ -60,7 +68,7 @@ describe('MapPanel', () => {
 		);
 		map.apply(event('parcel', scope, units));
 		map.apply(event('property', scope, collection(square(26, 58, { name: 'Kõnnu' }))));
-		panel(map);
+		await panel(map);
 
 		await expect
 			.element(page.getByRole('heading'))
@@ -80,7 +88,7 @@ describe('MapPanel', () => {
 			square(27, 59, { n: 2, name: 'Kõnnu', municipality: 'Kanepi vald' })
 		);
 		map.apply(event('matches', 'otsing:Kõnnu|', matches));
-		panel(map);
+		await panel(map);
 
 		await expect.element(page.getByRole('heading')).toHaveTextContent('Kaart · otsingu vasted');
 		const rows = page.getByRole('list', { name: 'Otsingu vasted' }).getByRole('button');
@@ -94,10 +102,10 @@ describe('MapPanel', () => {
 	it('measures between two clicked points and switches the unit', async () => {
 		const map = new MapState(noStands, noStands);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
-		panel(map);
+		await panel(map);
 
 		const select = page.getByRole('button', { name: 'Vali' });
-		const measure = page.getByRole('button', { name: 'Mõõda' });
+		const measure = page.getByRole('button', { name: 'Mõõda kaugust' });
 		await expect.element(select).toHaveAttribute('aria-pressed', 'true');
 		await measure.click();
 		await expect.element(measure).toHaveAttribute('aria-pressed', 'true');
@@ -129,8 +137,8 @@ describe('MapPanel', () => {
 	it('numbers several lines, removes one or all, and says when it is full', async () => {
 		const map = new MapState(noStands, noStands);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
-		panel(map);
-		await page.getByRole('button', { name: 'Mõõda' }).click();
+		await panel(map);
+		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
 		for (let i = 0; i < 5; i++) {
 			map.addMeasurePoint([26, 58]);
 			map.addMeasurePoint([26, 58 + 0.01 * (i + 1)]);
@@ -155,7 +163,7 @@ describe('MapPanel', () => {
 		const map = new MapState(noStands, noStands);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		let closed = false;
-		render(MapPanel, { props: { map, onclose: () => (closed = true) } });
+		await panel(map, () => (closed = true));
 		map.setTool('measure');
 		map.addMeasurePoint([26, 58]);
 		map.addMeasurePoint([26, 58.01]);
@@ -167,5 +175,204 @@ describe('MapPanel', () => {
 		expect(closed).toBe(false);
 		await userEvent.keyboard('{Escape}');
 		expect(closed).toBe(true);
+	});
+
+	it('has the tools as icon buttons in the bottom-left corner', async () => {
+		const map = new MapState(noStands, noStands);
+		await panel(map);
+
+		const tools = page.getByRole('group', { name: 'Tööriist' });
+		const buttons = tools.getByRole('button');
+		await expect.element(buttons.nth(2)).toBeVisible();
+		expect(buttons.elements().map((b) => b.getAttribute('aria-label'))).toEqual([
+			'Vali',
+			'Mõõda kaugust',
+			'Mõõda pindala'
+		]);
+		expect(buttons.elements().map((b) => b.textContent?.trim())).toEqual(['', '', '']);
+
+		const box = tools.element().getBoundingClientRect();
+		const mapBox = page.getByRole('region', { name: 'Kaart' }).element().getBoundingClientRect();
+		expect(box.left - mapBox.left).toBeLessThan(20);
+		expect(mapBox.bottom - box.bottom).toBeLessThan(20);
+	});
+
+	/** Clicks the map at `x`, `y` and waits until `done` holds (a single click waits a bit). */
+	async function clickMap(x: number, y: number, done: () => boolean) {
+		await page.getByRole('region', { name: 'Kaart' }).click({ position: { x, y } });
+		await expect.poll(done).toBe(true);
+	}
+
+	it('draws an area, closes it on the first point and shows it in m², ha and km²', async () => {
+		const map = new MapState(noStands, noStands);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		await panel(map);
+
+		const area = page.getByRole('button', { name: 'Mõõda pindala' });
+		await area.click();
+		await expect.element(area).toHaveAttribute('aria-pressed', 'true');
+		await expect.element(page.getByText('Klõpsa kaardil ala esimest punkti.')).toBeVisible();
+
+		const { width, height } = page
+			.getByRole('region', { name: 'Kaart' })
+			.element()
+			.getBoundingClientRect();
+		const [x, y] = [width * 0.6, height - 170];
+		await clickMap(x - 60, y + 60, () => map.areaPoints.length === 1);
+		await clickMap(x + 60, y + 60, () => map.areaPoints.length === 2);
+		await expect.element(page.getByText('Klõpsa järgmist punkti.')).toBeVisible();
+		await clickMap(x, y - 60, () => map.areaPoints.length === 3);
+		await expect
+			.element(page.getByText('Klõpsa järgmist punkti või lõpeta ala esimesel punktil.'))
+			.toBeVisible();
+		// A few pixels off the first point still closes the area.
+		await clickMap(x - 57, y + 62, () => map.areas.length === 1);
+		expect(map.areaPoints).toEqual([]);
+		expect(map.areas[0].points).toHaveLength(3);
+
+		const rows = page.getByRole('list', { name: 'Pindalad' }).getByRole('listitem');
+		await expect.element(rows.nth(0)).toHaveTextContent(/^[\d\s]+ m²\s*✕$/);
+		const units = page.getByRole('group', { name: 'Mõõtühik' });
+		await units.getByRole('button', { name: 'ha' }).click();
+		await expect.element(rows.nth(0)).toHaveTextContent(/^\d+,\d\d ha\s*✕$/);
+		await units.getByRole('button', { name: 'km' }).click();
+		await expect.element(rows.nth(0)).toHaveTextContent(/^\d+,\d\d km²\s*✕$/);
+
+		await page.getByRole('button', { name: 'Eemalda pindala' }).click();
+		expect(map.areas).toEqual([]);
+	});
+
+	it('refuses a point whose side would cross another and says why', async () => {
+		const map = new MapState(noStands, noStands);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		await panel(map);
+		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+
+		const { width, height } = page
+			.getByRole('region', { name: 'Kaart' })
+			.element()
+			.getBoundingClientRect();
+		const [x, y] = [width * 0.6, height - 170];
+		await clickMap(x - 60, y - 60, () => map.areaPoints.length === 1);
+		await clickMap(x + 60, y + 60, () => map.areaPoints.length === 2);
+		await clickMap(x + 60, y - 60, () => map.areaPoints.length === 3);
+		// Back across the first side: a figure 8.
+		await page.getByRole('region', { name: 'Kaart' }).click({ position: { x: x - 60, y: y + 60 } });
+		await expect.element(page.getByText('Ala küljed ei tohi ristuda.')).toBeVisible();
+		expect(map.areaPoints).toHaveLength(3);
+	});
+
+	it('takes back points and cancels the area with the buttons and the keys', async () => {
+		const map = new MapState(noStands, noStands);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		let closed = false;
+		await panel(map, () => (closed = true));
+		map.setTool('area');
+		for (const p of [
+			[26, 58],
+			[26.01, 58],
+			[26.01, 58.01],
+			[26, 58.01]
+		] as [number, number][]) {
+			map.addAreaPoint(p);
+		}
+
+		await page.getByRole('button', { name: 'Võta tagasi' }).click();
+		expect(map.areaPoints).toHaveLength(3);
+		await userEvent.keyboard('{Backspace}');
+		expect(map.areaPoints).toHaveLength(2);
+
+		// Backspace in a text field (the chat input next to the map) is for the text.
+		const input = document.createElement('input');
+		document.body.append(input);
+		input.focus();
+		await userEvent.keyboard('{Backspace}');
+		expect(map.areaPoints).toHaveLength(2);
+		input.remove();
+
+		await page.getByRole('button', { name: 'Katkesta' }).click();
+		expect(map.areaPoints).toEqual([]);
+		expect(page.getByRole('button', { name: 'Võta tagasi' }).elements()).toHaveLength(0);
+
+		map.addAreaPoint([26, 58]);
+		await userEvent.keyboard('{Escape}');
+		expect(map.areaPoints).toEqual([]);
+		expect(closed).toBe(false);
+	});
+
+	it('moves a corner by dragging it, and puts it back when the sides would cross', async () => {
+		const map = new MapState(noStands, noStands);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		await panel(map);
+		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+
+		const region = page.getByRole('region', { name: 'Kaart' });
+		const { width, height } = region.element().getBoundingClientRect();
+		const [x, y] = [width * 0.6, height - 170];
+		const corners = [
+			[x - 60, y + 60],
+			[x + 60, y + 60],
+			[x + 60, y - 60],
+			[x - 60, y - 60]
+		];
+		for (const [i, [cx, cy]] of corners.entries()) {
+			await clickMap(cx, cy, () => map.areaPoints.length === i + 1);
+		}
+		await clickMap(x - 60, y + 60, () => map.areas.length === 1);
+		const [before] = map.areas;
+
+		// Over a corner: the open hand; off it, the crosshair of the area tool.
+		await region.hover({ position: { x: x + 60, y: y - 60 } });
+		await expect.poll(() => region.element().style.cursor).toBe('grab');
+		await region.hover({ position: { x, y } });
+		await expect.poll(() => region.element().style.cursor).toBe('crosshair');
+
+		// Out to the top right: a bigger area, the other corners stay.
+		await userEvent.dragAndDrop(region, region, {
+			sourcePosition: { x: x + 60, y: y - 60 },
+			targetPosition: { x: x + 100, y: y - 100 }
+		});
+		await expect.poll(() => map.areas[0].squareMeters).toBeGreaterThan(before.squareMeters);
+		expect(map.areas[0].points[0]).toEqual(before.points[0]);
+		expect(map.areas[0].points[2]).not.toEqual(before.points[2]);
+		expect(map.areaPoints).toEqual([]); // the drag added no point
+
+		// The first corner right of the east side: the sides would cross, so it goes back.
+		const moved = map.areas[0];
+		const drops: boolean[] = [];
+		const endDrag = map.endDrag.bind(map);
+		map.endDrag = () => {
+			drops.push(endDrag());
+			return drops.at(-1)!;
+		};
+		await userEvent.dragAndDrop(region, region, {
+			sourcePosition: { x: x - 60, y: y + 60 },
+			targetPosition: { x: x + 120, y }
+		});
+		await expect.poll(() => drops).toEqual([false]);
+		expect(map.areas[0]).toEqual(moved);
+	});
+
+	it('says when the areas are full', async () => {
+		const map = new MapState(noStands, noStands);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		await panel(map);
+		map.setTool('area');
+		for (let i = 0; i < 3; i++) {
+			for (const p of [
+				[26, 58],
+				[26.01, 58],
+				[26.01, 58.01]
+			] as [number, number][]) {
+				map.addAreaPoint(p);
+			}
+			map.closeArea();
+		}
+
+		const rows = page.getByRole('list', { name: 'Pindalad' }).getByRole('listitem');
+		await expect.element(rows.nth(2)).toHaveTextContent(/^3\s*[\d\s]+ m²\s*✕$/);
+		await expect.element(page.getByText('Kõige rohkem 3 pindala.', { exact: false })).toBeVisible();
+		await page.getByRole('button', { name: 'Eemalda kõik' }).click();
+		expect(map.areas).toEqual([]);
 	});
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FeatureCollection, MapEvent, MapLayer } from '../chat/types';
 import { toMapEvent } from '../chat/api';
+import { distanceMeters as distance } from './measure';
 import { MapState } from './state.svelte';
 
 const A = '21401:001:0123';
@@ -658,7 +659,7 @@ describe('MapState measuring tool', () => {
 	it('starts in the select tool, in metres, without lines', () => {
 		const map = new MapState(fakeFetchStands().fetchStands);
 		expect(map.tool).toBe('select');
-		expect(map.distanceUnit).toBe('m');
+		expect(map.measureUnit).toBe('m');
 		expect(map.measurements).toEqual([]);
 		expect(map.measureStart).toBeNull();
 	});
@@ -747,14 +748,14 @@ describe('MapState measuring tool', () => {
 		const { map } = withParcel();
 		map.show();
 		map.setTool('measure');
-		map.distanceUnit = 'km';
+		map.measureUnit = 'km';
 		measured(map, 2);
 		map.close();
 		map.show();
 
 		expect(map.measurements).toHaveLength(2);
 		expect(map.tool).toBe('measure');
-		expect(map.distanceUnit).toBe('km');
+		expect(map.measureUnit).toBe('km');
 	});
 
 	it('keeps the lines for events of the same scope, drops them when the scope switches', () => {
@@ -774,12 +775,236 @@ describe('MapState measuring tool', () => {
 	it('a new conversation drops the lines and goes back to the select tool', () => {
 		const { map } = withParcel();
 		map.setTool('measure');
-		map.distanceUnit = 'km';
+		map.measureUnit = 'km';
 		measured(map, 1);
 		map.clear();
 
 		expect(map.measurements).toEqual([]);
 		expect(map.tool).toBe('select');
-		expect(map.distanceUnit).toBe('km'); // a preference, not part of the map
+		expect(map.measureUnit).toBe('km'); // a preference, not part of the map
+	});
+});
+
+describe('MapState area tool', () => {
+	// A square of about 589 m × 1112 m, corners counter-clockwise.
+	const SW: [number, number] = [26, 58];
+	const SE: [number, number] = [26.01, 58];
+	const NE: [number, number] = [26.01, 58.01];
+	const NW: [number, number] = [26, 58.01];
+
+	/** `count` finished squares. */
+	function drawn(map: MapState, count: number) {
+		for (let i = 0; i < count; i++) {
+			for (const p of [SW, SE, NE, NW]) map.addAreaPoint(p);
+			map.closeArea();
+		}
+	}
+
+	it('adds points until the first one closes the area', () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		expect(map.addAreaPoint(SW)).toBe(true);
+		expect(map.addAreaPoint(SE)).toBe(true);
+		expect(map.canCloseArea).toBe(false);
+		expect(map.closeArea()).toBe(false);
+		map.addAreaPoint(NE);
+		map.addAreaPoint(NW);
+		expect(map.areaPoints).toEqual([SW, SE, NE, NW]);
+
+		expect(map.closeArea()).toBe(true);
+		expect(map.areaPoints).toEqual([]);
+		expect(map.areas).toHaveLength(1);
+		const [area] = map.areas;
+		expect(area.points).toEqual([SW, SE, NE, NW]);
+		expect(area.sides.map(Math.round)).toEqual([589, 1112, 589, 1112]);
+		expect(area.squareMeters / (589 * 1112)).toBeCloseTo(1, 2);
+	});
+
+	it('closes with three points', () => {
+		const { map } = withParcel();
+		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
+		expect(map.closeArea()).toBe(true);
+		expect(map.areas[0].sides).toHaveLength(3);
+	});
+
+	it('refuses a point whose side would cross another', () => {
+		const { map } = withParcel();
+		for (const p of [SW, NE, SE]) map.addAreaPoint(p);
+		// SE -> NW crosses SW -> NE.
+		expect(map.addAreaPoint(NW)).toBe(false);
+		expect(map.areaPoints).toEqual([SW, NE, SE]);
+	});
+
+	it('refuses to close when the closing side would cross another', () => {
+		const { map } = withParcel();
+		for (const p of [SW, SE, NW, NE]) map.addAreaPoint(p);
+		// NE -> SW crosses SE -> NW.
+		expect(map.closeArea()).toBe(false);
+		expect(map.areaPoints).toHaveLength(4);
+		expect(map.areas).toEqual([]);
+	});
+
+	it('holds at most three areas and starts none while full', () => {
+		const { map } = withParcel();
+		drawn(map, 3);
+		expect(map.canStartArea).toBe(false);
+		expect(map.addAreaPoint(SW)).toBe(false);
+		expect(map.areaPoints).toEqual([]);
+
+		map.removeArea(map.areas[1].id);
+		expect(map.areas).toHaveLength(2);
+		expect(map.addAreaPoint(SW)).toBe(true);
+	});
+
+	it('finishes the area being drawn as the third', () => {
+		const { map } = withParcel();
+		drawn(map, 2);
+		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
+		expect(map.closeArea()).toBe(true);
+		expect(map.areas).toHaveLength(3);
+		expect(new Set(map.areas.map((area) => area.id)).size).toBe(3);
+	});
+
+	it('undoes the last point and cancels the area being drawn', () => {
+		const { map } = withParcel();
+		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
+		map.undoAreaPoint();
+		expect(map.areaPoints).toEqual([SW, SE]);
+		map.cancelArea();
+		expect(map.areaPoints).toEqual([]);
+		map.undoAreaPoint();
+		expect(map.areaPoints).toEqual([]);
+	});
+
+	it('keeps finished areas in other tools, but not the area being drawn', () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		drawn(map, 1);
+		map.addAreaPoint(SW);
+		map.setTool('measure');
+		expect(map.areas).toHaveLength(1);
+		expect(map.areaPoints).toEqual([]);
+	});
+
+	it('"Eemalda kõik" removes the lines and the areas', () => {
+		const { map } = withParcel();
+		map.addMeasurePoint(SW);
+		map.addMeasurePoint(NE);
+		drawn(map, 2);
+		map.addAreaPoint(SW);
+		map.clearMeasurements();
+		expect(map.measurements).toEqual([]);
+		expect(map.areas).toEqual([]);
+		expect(map.areaPoints).toEqual([]);
+	});
+
+	it('keeps the areas for events of the same scope, drops them when the scope switches', () => {
+		const { map } = withParcel();
+		drawn(map, 1);
+		map.addAreaPoint(SW);
+
+		map.apply(event('stands'));
+		expect(map.areas).toHaveLength(1);
+		expect(map.areaPoints).toEqual([SW]);
+
+		map.apply(event('parcel', B));
+		expect(map.areas).toEqual([]);
+		expect(map.areaPoints).toEqual([]);
+	});
+
+	it('shows a dragged corner live and keeps it where it is dropped', () => {
+		const { map } = withParcel();
+		drawn(map, 1);
+		const [square] = map.areas;
+		const handle = { kind: 'area', id: square.id, index: 2 } as const;
+		const corner: [number, number] = [26.02, 58.02];
+
+		map.startDrag(handle);
+		expect(map.sketch.areas).toBe(map.areas); // not moved yet
+		map.dragTo(corner);
+		expect(map.sketch.areas[0].points[2]).toEqual(corner);
+		expect(map.sketch.areas[0].squareMeters).toBeGreaterThan(square.squareMeters);
+		expect(map.areas[0]).toBe(square); // nothing changes until the drop
+		expect(map.dragBlocked).toBe(false);
+
+		expect(map.endDrag()).toBe(true);
+		expect(map.drag).toBeNull();
+		expect(map.areas[0].points[2]).toEqual(corner);
+		expect(map.areas[0].id).toBe(square.id);
+		expect(map.sketch.areas).toBe(map.areas);
+	});
+
+	it('puts a dropped corner back when the sides would cross', () => {
+		const { map } = withParcel();
+		drawn(map, 1);
+		const [square] = map.areas;
+		map.startDrag({ kind: 'area', id: square.id, index: 0 });
+		map.dragTo([26.005, 58.02]); // above the north side
+		expect(map.dragBlocked).toBe(true);
+		expect(map.sketch.areas[0].points[0]).toEqual([26.005, 58.02]);
+
+		expect(map.endDrag()).toBe(false);
+		expect(map.areas).toEqual([square]);
+		expect(map.dragBlocked).toBe(false);
+	});
+
+	it('Escape while dragging puts the point back', () => {
+		const { map } = withParcel();
+		drawn(map, 1);
+		const [square] = map.areas;
+		map.startDrag({ kind: 'area', id: square.id, index: 2 });
+		map.dragTo([26.02, 58.02]);
+		map.cancelDrag();
+		expect(map.drag).toBeNull();
+		expect(map.endDrag()).toBe(true); // the mouse button comes up later: nothing to do
+		expect(map.areas).toEqual([square]);
+	});
+
+	it('moves the points of lines and of the area being drawn', () => {
+		const { map } = withParcel();
+		map.addMeasurePoint(SW);
+		map.addMeasurePoint(SE);
+		const [line] = map.measurements;
+		map.startDrag({ kind: 'line', id: line.id, end: 'to' });
+		map.dragTo(NE);
+		expect(map.sketch.measurements[0].meters).toBeCloseTo(distance(SW, NE), 6);
+		map.endDrag();
+		expect(map.measurements[0].to).toEqual(NE);
+
+		map.setTool('area');
+		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
+		map.startDrag({ kind: 'drawing', index: 1 });
+		map.dragTo(NW);
+		map.endDrag();
+		expect(map.areaPoints).toEqual([SW, NW, NE]);
+	});
+
+	it('a click without a move changes nothing', () => {
+		const { map } = withParcel();
+		drawn(map, 1);
+		const before = map.areas;
+		map.startDrag({ kind: 'area', id: before[0].id, index: 0 });
+		expect(map.endDrag()).toBe(true);
+		expect(map.areas).toBe(before);
+	});
+
+	it('drops a drag when the measurements are cleared', () => {
+		const { map } = withParcel();
+		drawn(map, 1);
+		map.startDrag({ kind: 'area', id: map.areas[0].id, index: 0 });
+		map.dragTo(NE);
+		map.apply(event('parcel', B));
+		expect(map.drag).toBeNull();
+		expect(map.endDrag()).toBe(true);
+		expect(map.areas).toEqual([]);
+	});
+
+	it('a new conversation drops the areas', () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		drawn(map, 1);
+		map.clear();
+		expect(map.areas).toEqual([]);
+		expect(map.tool).toBe('select');
 	});
 });

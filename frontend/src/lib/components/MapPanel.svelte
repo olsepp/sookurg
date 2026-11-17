@@ -5,7 +5,9 @@
 	import GeoJSON from 'ol/format/GeoJSON';
 	import LineString from 'ol/geom/LineString';
 	import Point from 'ol/geom/Point';
+	import Polygon from 'ol/geom/Polygon';
 	import TileLayer from 'ol/layer/Tile';
+	import PointerInteraction from 'ol/interaction/Pointer';
 	import VectorLayer from 'ol/layer/Vector';
 	import OlMap from 'ol/Map';
 	import Overlay from 'ol/Overlay';
@@ -29,11 +31,15 @@
 		type BasemapId
 	} from '#lib/map/basemaps.js';
 	import {
-		DISTANCE_UNITS,
+		crossesOutline,
 		distanceMeters,
+		formatArea,
 		formatDistance,
+		MAX_AREAS,
 		MAX_MEASUREMENTS,
-		type LonLat
+		MEASURE_UNITS,
+		type LonLat,
+		type PointHandle
 	} from '#lib/map/measure.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import { compositionFooter, popupStoreys, standSummary } from '#lib/map/popup.js';
@@ -62,17 +68,24 @@
 	/** The search matches' numbered markers, also listed in the control box. */
 	const markers = $derived(matchMarkers(map.matches));
 
-	/** The tool buttons, in order. */
+	/** The tool buttons, in order: icons, with `label` as their name and `title` as tooltip. */
 	const TOOLS: { id: MapTool; label: string; title: string }[] = [
-		{ id: 'select', label: 'Vali', title: 'Liiguta kaarti ja vali eraldisi' },
-		{ id: 'measure', label: 'Mõõda', title: 'Mõõda kahe punkti kaugust' }
+		{ id: 'select', label: 'Vali', title: 'Vali: liiguta kaarti ja vali eraldisi' },
+		{ id: 'measure', label: 'Mõõda kaugust', title: 'Mõõda kahe punkti kaugust' },
+		{ id: 'area', label: 'Mõõda pindala', title: 'Mõõda ala pindala' }
 	];
 
 	function chooseTool(tool: MapTool) {
 		// Clicks now place points: a stand popup would only be in the way.
-		if (tool === 'measure') closePopup();
+		if (tool !== 'select') closePopup();
+		blocked = false;
 		map.setTool(tool);
 	}
+
+	/** The pointer would add (or a click tried to add) an area side that crosses another. */
+	let blocked = $state(false);
+	/** Finished lines and areas together, for "Eemalda kõik". */
+	const totalMeasured = $derived(map.measurements.length + map.areas.length);
 
 	/** Set once the map exists: zoom to a search match (its row or marker was clicked). */
 	let zoomToMatch: ((marker: MatchMarker) => void) | null = null;
@@ -149,8 +162,12 @@
 	const LABEL_FONT = '600 12px system-ui, sans-serif';
 	/** Search matches: a blue that neither the parcels, the stands nor the highlight use. */
 	const MATCH_COLOR = '#1d4ed8';
-	/** The measured line: a colour no other layer uses. */
+	/** The measured lines and areas: a colour no other layer uses. */
 	const MEASURE_COLOR = '#c026d3';
+	/** A side that may not be added: it would cross another side. */
+	const BLOCKED_COLOR = '#dc2626';
+	/** How close (px) a click must be to the first point to close an area. */
+	const SNAP_PIXELS = 10;
 	const CHECKBOX_CLASS =
 		'rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300';
 
@@ -326,20 +343,54 @@
 		});
 
 		// The measured lines with their distance at the middle (and their number in the list,
-		// once there are several), never decluttered. The line being drawn (first point to the
-		// pointer) is dashed and in a layer of its own, as it changes with every pointer move.
+		// once there are several), never decluttered. Areas: filled, each side's length at its
+		// middle and the area inside. What follows the pointer (the line being drawn, the
+		// area's preview, the ring around the first point when a click would close the area) is
+		// in a layer of its own, as it changes with every pointer move.
+		const halo = new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) });
 		const measureLine = [
-			new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) }),
+			halo,
 			new Style({ stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 }) })
 		];
 		const measureDraft = [
-			new Style({ stroke: new Stroke({ color: '#ffffff', width: 5 }) }),
+			halo,
 			new Style({ stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5, lineDash: [8, 6] }) })
 		];
+		const blockedDraft = [
+			halo,
+			new Style({ stroke: new Stroke({ color: BLOCKED_COLOR, width: 2.5, lineDash: [8, 6] }) })
+		];
+		// A dragged point makes the sides cross: the area (or the area being drawn) in red.
+		const blockedLine = [
+			halo,
+			new Style({ stroke: new Stroke({ color: BLOCKED_COLOR, width: 2.5 }) })
+		];
+		const blockedArea = [
+			halo,
+			new Style({
+				fill: new Fill({ color: withAlpha(BLOCKED_COLOR, 0.15) }),
+				stroke: new Stroke({ color: BLOCKED_COLOR, width: 2.5 })
+			})
+		];
+		const areaShape = [
+			halo,
+			new Style({
+				fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.18) }),
+				stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 })
+			})
+		];
+		const areaPreview = new Style({ fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.1) }) });
 		const measurePoint = new Style({
 			image: new Circle({
 				radius: 5,
 				fill: new Fill({ color: '#ffffff' }),
+				stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 })
+			})
+		});
+		const snapRing = new Style({
+			image: new Circle({
+				radius: 9,
+				fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.25) }),
 				stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 })
 			})
 		});
@@ -353,27 +404,139 @@
 				overflow: true
 			})
 		});
-		function measureStyle(feature: FeatureLike): Style | Style[] {
-			if (feature.getGeometry()?.getType() === 'Point') return measurePoint;
-			// The unit is read when drawn, so the m / km switch only has to redraw the layers.
-			const distance = formatDistance(Number(feature.get('meters')), map.distanceUnit);
+		// The area, at a point inside the outline (the centre of a concave area can be outside).
+		const areaLabel = new Style({
+			geometry: (feature) => (feature.getGeometry() as Polygon).getInteriorPoint(),
+			text: new Text({
+				font: '700 13px system-ui, sans-serif',
+				fill: new Fill({ color: '#ffffff' }),
+				backgroundFill: new Fill({ color: MEASURE_COLOR }),
+				padding: [4, 7, 3, 7],
+				overflow: true
+			})
+		});
+		/** `label` showing `value`, after the feature's number in the list if it has one. */
+		function labelled(label: Style, feature: FeatureLike, value: string): Style {
 			const n = feature.get('n');
-			measureLabel.getText()?.setText(typeof n === 'number' ? `${n} · ${distance}` : distance);
-			return [...(feature.get('draft') ? measureDraft : measureLine), measureLabel];
+			label.getText()?.setText(typeof n === 'number' ? `${n} · ${value}` : value);
+			return label;
+		}
+		function measureStyle(feature: FeatureLike): Style | Style[] {
+			// The unit is read when drawn, so the unit switch only has to redraw the layers.
+			const unit = map.measureUnit;
+			switch (feature.get('kind')) {
+				case 'point':
+					return measurePoint;
+				case 'snap':
+					return snapRing;
+				case 'preview':
+					return areaPreview;
+				case 'area':
+					return [
+						...(feature.get('blocked') ? blockedArea : areaShape),
+						labelled(areaLabel, feature, formatArea(feature.get('m2'), unit))
+					];
+				case 'side':
+					// A finished area's side: the outline is the area's, only the length here.
+					return labelled(measureLabel, feature, formatDistance(feature.get('meters'), unit));
+			}
+			const draft = feature.get('draft');
+			const line = feature.get('blocked')
+				? draft
+					? blockedDraft
+					: blockedLine
+				: draft
+					? measureDraft
+					: measureLine;
+			return [
+				...line,
+				labelled(measureLabel, feature, formatDistance(feature.get('meters'), unit))
+			];
+		}
+		/** A measured point (an end of a line, a corner of an area) that can be grabbed. */
+		function point(coordinate: number[], handle: PointHandle): Feature {
+			return new Feature({ geometry: new Point(coordinate), kind: 'point', handle });
 		}
 		const measureSource = new VectorSource();
 		const measureLayer = new VectorLayer({ source: measureSource, style: measureStyle });
 		const draftSource = new VectorSource();
 		const draftLayer = new VectorLayer({ source: draftSource, style: measureStyle });
-		const draft = new Feature<LineString>({ draft: true });
 
-		/** The line being drawn, from the first point to `coordinate` (view projection). */
-		function drawDraft(coordinate: number[]) {
-			const from = map.measureStart;
-			if (map.tool !== 'measure' || from === null) return;
-			draft.setGeometry(new LineString([fromLonLat(from), coordinate]));
-			draft.set('meters', distanceMeters(from, lonLat(coordinate)));
-			if (!draftSource.hasFeature(draft)) draftSource.addFeature(draft);
+		/** The pointer over the map (view projection); null while it is outside. */
+		let pointer: number[] | null = null;
+
+		/** Whether `coordinate` (view) is within `SNAP_PIXELS` of `other` on the screen. */
+		function near(coordinate: number[], other: LonLat): boolean {
+			const a = created.getPixelFromCoordinate(coordinate);
+			const b = created.getPixelFromCoordinate(fromLonLat(other));
+			if (!a || !b) return false;
+			return Math.hypot(a[0] - b[0], a[1] - b[1]) <= SNAP_PIXELS;
+		}
+
+		/** A click at `coordinate` (view) would close the area being drawn. */
+		function closesArea(coordinate: number[]): boolean {
+			return map.canCloseArea && near(coordinate, map.areaPoints[0]);
+		}
+
+		/**
+		 * What follows the pointer: the line from the first point (line tool), or the area's
+		 * next side with a preview of the area (area tool), red if the side would cross another.
+		 */
+		function drawDraft() {
+			draftSource.clear();
+			let crossing = false;
+			const at = pointer;
+			if (map.drag) {
+				// Nothing follows the pointer but the dragged point.
+			} else if (at && map.tool === 'measure' && map.measureStart) {
+				const from = map.measureStart;
+				draftSource.addFeature(
+					new Feature({
+						geometry: new LineString([fromLonLat(from), at]),
+						draft: true,
+						meters: distanceMeters(from, lonLat(at))
+					})
+				);
+			} else if (at && map.tool === 'area' && map.areaPoints.length > 0) {
+				const points = map.areaPoints;
+				const closing = closesArea(at);
+				const end = closing ? points[0] : lonLat(at);
+				const last = points[points.length - 1];
+				crossing = crossesOutline(points, end);
+				const corners = points.map((p) => fromLonLat(p));
+				const preview = closing ? corners : [...corners, at];
+				if (preview.length >= 3) {
+					const ring = [...preview, preview[0]];
+					draftSource.addFeature(new Feature({ geometry: new Polygon([ring]), kind: 'preview' }));
+				}
+				draftSource.addFeature(
+					new Feature({
+						geometry: new LineString([fromLonLat(last), closing ? corners[0] : at]),
+						draft: true,
+						blocked: crossing,
+						meters: distanceMeters(last, end)
+					})
+				);
+				if (closing) {
+					draftSource.addFeature(new Feature({ geometry: new Point(corners[0]), kind: 'snap' }));
+				}
+			}
+			blocked = crossing;
+		}
+
+		/** A click in the area tool: close the area, or add the next point. */
+		function clickArea(coordinate: number[]) {
+			const points = map.areaPoints;
+			if (closesArea(coordinate)) {
+				if (!map.closeArea()) blocked = true;
+				return;
+			}
+			// On the first or the last point: a double point, not a side.
+			if (points.some((p, i) => (i === 0 || i === points.length - 1) && near(coordinate, p))) {
+				return;
+			}
+			// Refused with points down: the side would cross. Said also without a hover (touch).
+			if (!map.addAreaPoint(lonLat(coordinate))) blocked = points.length > 0;
 		}
 
 		const created = new OlMap({
@@ -414,11 +577,66 @@
 			return markers.find((m) => m.n === n) ?? null;
 		}
 
+		/** The measuring point under `pixel` that can be grabbed, if any. */
+		function handleAt(pixel: Pixel): PointHandle | null {
+			const handle = created.forEachFeatureAtPixel(
+				pixel,
+				(feature) => feature.get('handle') as PointHandle | undefined,
+				{ hitTolerance: 4, layerFilter: (layer) => layer === measureLayer }
+			);
+			return handle ?? null;
+		}
+
+		/** The pointer's last position over the map, for the cursor; null while outside. */
+		let hover: Pixel | null = null;
+
+		function cursorAt(pixel: Pixel | null): string {
+			if (map.drag) return 'grabbing';
+			if (pixel && handleAt(pixel)) return 'grab';
+			if (map.tool === 'select') {
+				return pixel && (markerAt(pixel) || standAt(pixel)) ? 'pointer' : '';
+			}
+			// No crosshair once the lines or areas are full: a click would do nothing.
+			const placing =
+				map.tool === 'measure'
+					? map.measureStart !== null || map.canStartMeasurement
+					: map.areaPoints.length > 0 || map.canStartArea;
+			return placing ? 'crosshair' : '';
+		}
+
+		// Measuring points can be grabbed and moved in every tool. Added after the default
+		// interactions, so it sees a press first and stops the map from panning with it.
+		created.addInteraction(
+			new PointerInteraction({
+				handleDownEvent: (event) => {
+					if ((event.originalEvent as PointerEvent).button !== 0) return false;
+					const handle = handleAt(event.pixel);
+					if (!handle) return false;
+					map.startDrag(handle);
+					return true;
+				},
+				handleDragEvent: (event) => {
+					hover = event.pixel;
+					map.dragTo(lonLat(event.coordinate));
+				},
+				handleUpEvent: () => {
+					map.endDrag(); // back where it was if the sides would cross
+					return false;
+				}
+			})
+		);
+
 		created.on('singleclick', (event) => {
 			if (map.tool === 'measure') {
 				map.addMeasurePoint(lonLat(event.coordinate));
 				return;
 			}
+			if (map.tool === 'area') {
+				clickArea(event.coordinate);
+				return;
+			}
+			// A measuring point is on top: it is there to be grabbed, not to choose a stand.
+			if (handleAt(event.pixel)) return;
 			const marker = markerAt(event.pixel);
 			if (marker) {
 				zoomToMatch?.(marker);
@@ -446,11 +664,12 @@
 		});
 		created.on('pointermove', (event) => {
 			if (event.dragging) return;
-			if (map.tool === 'measure') {
-				drawDraft(event.coordinate);
-				return;
+			hover = event.pixel;
+			if (map.tool !== 'select') {
+				pointer = event.coordinate;
+				drawDraft();
 			}
-			target.style.cursor = markerAt(event.pixel) || standAt(event.pixel) ? 'pointer' : '';
+			target.style.cursor = cursorAt(hover);
 		});
 
 		const sources: Record<MapLayer, VectorSource> = {
@@ -498,32 +717,78 @@
 		$effect(() => propertyLayer.setVisible(map.propertyVisible));
 		$effect(() => {
 			measureSource.clear();
-			const several = map.measurements.length > 1;
-			map.measurements.forEach(({ from, to, meters }, index) => {
+			const { measurements, measureStart, areas, areaPoints } = map.sketch;
+			// The dragged point makes these sides cross: drawn in red.
+			const crossing = map.dragBlocked ? map.drag?.handle : undefined;
+
+			const severalLines = measurements.length > 1;
+			measurements.forEach(({ id, from, to, meters }, index) => {
 				const ends = [fromLonLat(from), fromLonLat(to)];
-				const n = several ? index + 1 : null;
+				const n = severalLines ? index + 1 : null;
 				measureSource.addFeature(new Feature({ geometry: new LineString(ends), meters, n }));
-				measureSource.addFeatures(ends.map((end) => new Feature(new Point(end))));
+				measureSource.addFeatures([
+					point(ends[0], { kind: 'line', id, end: 'from' }),
+					point(ends[1], { kind: 'line', id, end: 'to' })
+				]);
 			});
-			if (map.measureStart) {
-				measureSource.addFeature(new Feature(new Point(fromLonLat(map.measureStart))));
+			if (measureStart) {
+				measureSource.addFeature(point(fromLonLat(measureStart), { kind: 'start' }));
 			}
+
+			const severalAreas = areas.length > 1;
+			areas.forEach(({ id, points, sides, squareMeters }, index) => {
+				const corners = points.map((p) => fromLonLat(p));
+				const ring = [...corners, corners[0]];
+				const n = severalAreas ? index + 1 : null;
+				const blocked = crossing?.kind === 'area' && crossing.id === id;
+				measureSource.addFeature(
+					new Feature({ geometry: new Polygon([ring]), kind: 'area', m2: squareMeters, n, blocked })
+				);
+				sides.forEach((meters, i) => {
+					const geometry = new LineString([ring[i], ring[i + 1]]);
+					measureSource.addFeature(new Feature({ geometry, kind: 'side', meters }));
+				});
+				measureSource.addFeatures(
+					corners.map((corner, i) => point(corner, { kind: 'area', id, index: i }))
+				);
+			});
+
+			// The area being drawn: its sides so far, with their lengths, and its points.
+			const corners = areaPoints.map((p) => fromLonLat(p));
+			const blocked = crossing?.kind === 'drawing';
+			for (let i = 1; i < corners.length; i++) {
+				const geometry = new LineString([corners[i - 1], corners[i]]);
+				const meters = distanceMeters(areaPoints[i - 1], areaPoints[i]);
+				measureSource.addFeature(new Feature({ geometry, meters, blocked }));
+			}
+			measureSource.addFeatures(
+				corners.map((corner, i) => point(corner, { kind: 'drawing', index: i }))
+			);
 		});
-		// The line being drawn exists only between its first and its second point.
+		// What follows the pointer changes with the tool and the points too.
 		$effect(() => {
-			if (map.tool !== 'measure' || map.measureStart === null) draftSource.clear();
+			void map.tool;
+			void map.measureStart;
+			void map.areaPoints;
+			void map.drag;
+			untrack(drawDraft);
 		});
 		$effect(() => {
-			void map.distanceUnit;
+			void map.measureUnit;
 			measureLayer.changed();
 			draftLayer.changed();
 		});
+		// The cursor changes with the tool, the points and a drag too, not only on a move.
+		// After the effect above, so the points under the pointer are the new ones.
 		$effect(() => {
-			// No crosshair once the lines are full: a click would do nothing.
-			const placing = map.measureStart !== null || map.canStartMeasurement;
-			target.style.cursor = map.tool === 'measure' && placing ? 'crosshair' : '';
+			void map.sketch;
+			target.style.cursor = cursorAt(hover);
 		});
-		const stopDraft = on(target, 'pointerleave', () => draftSource.clear());
+		const stopDraft = on(target, 'pointerleave', () => {
+			pointer = null;
+			hover = null;
+			drawDraft();
+		});
 		$effect(() => standsLayer.setVisible(map.standsVisible));
 		// Another unit, property or search (or a new conversation): the popup's stand is gone.
 		$effect(() => {
@@ -564,10 +829,42 @@
 		return [lon, lat];
 	}
 
+	const drawingArea = $derived(map.tool === 'area' && map.areaPoints.length > 0);
+
+	/** Backspace in the area tool: drop the last point. */
+	function undoAreaPoint() {
+		blocked = false;
+		map.undoAreaPoint();
+	}
+
+	/** Escape in the area tool: drop the area being drawn. */
+	function cancelArea() {
+		blocked = false;
+		map.cancelArea();
+	}
+
+	/** The key goes to a text field (e.g. the chat input next to the map), not to the map. */
+	function typing(event: KeyboardEvent): boolean {
+		const target = event.target;
+		return (
+			target instanceof HTMLElement &&
+			(target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+		);
+	}
+
 	function onkeydown(event: KeyboardEvent) {
+		if (event.key === 'Backspace') {
+			if (!drawingArea || map.drag || typing(event)) return;
+			event.preventDefault();
+			undoAreaPoint();
+			return;
+		}
 		if (event.key !== 'Escape') return;
-		// A line being drawn first, then the popup, the panel on the next Escape.
-		if (map.tool === 'measure' && map.measureStart) map.cancelMeasureStart();
+		// A dragged point first (back where it was), then a line or area being drawn, then the
+		// popup, the panel on the next Escape.
+		if (map.drag) map.cancelDrag();
+		else if (map.tool === 'measure' && map.measureStart) map.cancelMeasureStart();
+		else if (drawingArea) cancelArea();
 		else if (popup) closePopup();
 		else onclose();
 	}
@@ -653,42 +950,7 @@
 					{/each}
 				</div>
 
-				<div
-					class="flex overflow-hidden rounded-md border border-stone-300"
-					role="group"
-					aria-label="Tööriist"
-				>
-					{#each TOOLS as { id, label, title } (id)}
-						<button
-							type="button"
-							onclick={() => chooseTool(id)}
-							aria-pressed={map.tool === id}
-							{title}
-							class="flex flex-1 items-center justify-center gap-1.5 px-2 py-1 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
-						>
-							<svg
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.8"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								class="size-4"
-								aria-hidden="true"
-							>
-								{#if id === 'select'}
-									<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
-								{:else}
-									<path d="M3 16.5 16.5 3 21 7.5 7.5 21 3 16.5Z" />
-									<path d="m7.5 12 2 2M10.5 9l2 2M13.5 6l2 2" />
-								{/if}
-							</svg>
-							{label}
-						</button>
-					{/each}
-				</div>
-
-				{#if map.tool === 'measure' || map.measurements.length > 0}
+				{#if map.tool !== 'select' || totalMeasured > 0}
 					<div
 						class="flex flex-col gap-1.5 rounded-md border border-fuchsia-200 bg-fuchsia-50/60 p-1.5 text-xs"
 					>
@@ -699,11 +961,11 @@
 								role="group"
 								aria-label="Mõõtühik"
 							>
-								{#each DISTANCE_UNITS as unit (unit)}
+								{#each MEASURE_UNITS as unit (unit)}
 									<button
 										type="button"
-										onclick={() => (map.distanceUnit = unit)}
-										aria-pressed={map.distanceUnit === unit}
+										onclick={() => (map.measureUnit = unit)}
+										aria-pressed={map.measureUnit === unit}
 										class="px-2 py-0.5 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
 									>
 										{unit}
@@ -711,16 +973,16 @@
 								{/each}
 							</div>
 						</div>
-						{#if map.measurements.length > 0}
-							{@const several = map.measurements.length > 1}
+						{#if map.sketch.measurements.length > 0}
+							{@const several = map.sketch.measurements.length > 1}
 							<ol class="flex flex-col" aria-label="Mõõtmised">
-								{#each map.measurements as line, index (line.id)}
+								{#each map.sketch.measurements as line, index (line.id)}
 									<li class="flex items-center gap-2">
 										{#if several}
 											<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
 										{/if}
 										<span class="flex-1 font-semibold text-stone-900 tabular-nums">
-											{formatDistance(line.meters, map.distanceUnit)}
+											{formatDistance(line.meters, map.measureUnit)}
 										</span>
 										<button
 											type="button"
@@ -735,6 +997,39 @@
 								{/each}
 							</ol>
 						{/if}
+						{#if map.sketch.areas.length > 0}
+							{@const several = map.sketch.areas.length > 1}
+							<ol class="flex flex-col" aria-label="Pindalad">
+								{#each map.sketch.areas as area, index (area.id)}
+									<li class="flex items-center gap-2">
+										<span
+											class="size-3 shrink-0 rounded-sm border-2 border-fuchsia-600 bg-fuchsia-200"
+											aria-hidden="true"
+										></span>
+										{#if several}
+											<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
+										{/if}
+										<span class="flex-1 font-semibold text-stone-900 tabular-nums">
+											{formatArea(area.squareMeters, map.measureUnit)}
+										</span>
+										<button
+											type="button"
+											onclick={() => map.removeArea(area.id)}
+											aria-label={several ? `Eemalda pindala ${index + 1}` : 'Eemalda pindala'}
+											title="Eemalda pindala"
+											class="rounded px-1.5 text-stone-500 hover:bg-white hover:text-stone-800"
+										>
+											✕
+										</button>
+									</li>
+								{/each}
+							</ol>
+						{/if}
+						{#if map.dragBlocked}
+							<p class="max-w-52 text-red-700" aria-live="polite">
+								Ala küljed ei tohi ristuda. Siin lahti lastes läheb punkt tagasi.
+							</p>
+						{/if}
 						{#if map.tool === 'measure'}
 							<p class="text-stone-600" aria-live="polite">
 								{#if map.measureStart}
@@ -745,8 +1040,45 @@
 									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
 								{/if}
 							</p>
+						{:else if map.tool === 'area'}
+							<p
+								class={['max-w-52', blocked ? 'text-red-700' : 'text-stone-600']}
+								aria-live="polite"
+							>
+								{#if blocked}
+									Ala küljed ei tohi ristuda.
+								{:else if map.canCloseArea}
+									Klõpsa järgmist punkti või lõpeta ala esimesel punktil.
+								{:else if map.areaPoints.length > 0}
+									Klõpsa järgmist punkti.
+								{:else if map.canStartArea}
+									Klõpsa kaardil ala esimest punkti.
+								{:else}
+									Kõige rohkem {MAX_AREAS} pindala. Uue jaoks eemalda mõni.
+								{/if}
+							</p>
+							{#if drawingArea}
+								<div class="flex gap-1.5">
+									<button
+										type="button"
+										onclick={undoAreaPoint}
+										title="Eemalda viimane punkt (Backspace)"
+										class="rounded border border-stone-300 bg-white px-2 py-0.5 font-medium text-stone-700 hover:bg-stone-100"
+									>
+										Võta tagasi
+									</button>
+									<button
+										type="button"
+										onclick={cancelArea}
+										title="Loobu alast (Esc)"
+										class="rounded border border-stone-300 bg-white px-2 py-0.5 font-medium text-stone-700 hover:bg-stone-100"
+									>
+										Katkesta
+									</button>
+								</div>
+							{/if}
 						{/if}
-						{#if map.measurements.length > 1}
+						{#if totalMeasured > 1}
 							<button
 								type="button"
 								onclick={() => map.clearMeasurements()}
@@ -867,6 +1199,49 @@
 						</button>
 					</div>
 				{/if}
+			</div>
+
+			<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->
+			<div
+				class="absolute bottom-2 left-2 flex overflow-hidden rounded-lg border border-stone-300 bg-white/95 text-stone-700 shadow-sm"
+				role="group"
+				aria-label="Tööriist"
+			>
+				{#each TOOLS as { id, label, title } (id)}
+					<button
+						type="button"
+						onclick={() => chooseTool(id)}
+						aria-pressed={map.tool === id}
+						aria-label={label}
+						{title}
+						class="grid size-9 place-items-center hover:bg-stone-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700 aria-pressed:bg-emerald-800 aria-pressed:text-white"
+					>
+						<svg
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							class="size-5"
+							aria-hidden="true"
+						>
+							{#if id === 'select'}
+								<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
+							{:else if id === 'measure'}
+								<path d="M3 16.5 16.5 3 21 7.5 7.5 21 3 16.5Z" />
+								<path d="m7.5 12 2 2M10.5 9l2 2M13.5 6l2 2" />
+							{:else}
+								<path d="M5 8.5 12 4l7 5.5-2.5 9.5h-9L5 8.5Z" />
+								<circle cx="5" cy="8.5" r="1.6" fill="currentColor" />
+								<circle cx="12" cy="4" r="1.6" fill="currentColor" />
+								<circle cx="19" cy="9.5" r="1.6" fill="currentColor" />
+								<circle cx="16.5" cy="19" r="1.6" fill="currentColor" />
+								<circle cx="7.5" cy="19" r="1.6" fill="currentColor" />
+							{/if}
+						</svg>
+					</button>
+				{/each}
 			</div>
 
 			<!-- The stand popup: an OpenLayers overlay, positioned at the clicked point. -->

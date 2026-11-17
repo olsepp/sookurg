@@ -5,12 +5,25 @@ import {
 	type FetchStands
 } from './api';
 import {
+	crossesOutline,
 	distanceMeters,
+	makeArea,
+	MAX_AREAS,
 	MAX_MEASUREMENTS,
-	type DistanceUnit,
+	movePoint,
+	type AreaMeasurement,
 	type LonLat,
-	type Measurement
+	type Measurement,
+	type MeasureUnit,
+	type PointHandle,
+	type Sketch
 } from './measure';
+
+/** A measuring point being dragged; `to` is null until the pointer has moved. */
+export interface PointDrag {
+	handle: PointHandle;
+	to: LonLat | null;
+}
 
 /** `loading`: the checkbox request is running. `empty`: the scope has no stands. */
 export type StandsStatus = 'idle' | 'loading' | 'empty' | 'error';
@@ -18,8 +31,11 @@ export type StandsStatus = 'idle' | 'loading' | 'empty' | 'error';
 /** The checkbox request for the current scope. */
 type StandsRequest = (signal: AbortSignal) => Promise<FeatureCollection>;
 
-/** What a click on the map does: the usual (`select`: popups, markers) or measuring. */
-export type MapTool = 'select' | 'measure';
+/**
+ * What a click on the map does: the usual (`select`: popups, markers), measuring a line
+ * (`measure`) or an area (`area`).
+ */
+export type MapTool = 'select' | 'measure' | 'area';
 
 /** One unit, a whole property, or search matches (spec 07 §8.1). */
 export type ScopeKind = 'unit' | 'property' | 'search';
@@ -92,8 +108,8 @@ export class MapState {
 
 	/** The tool buttons. */
 	tool = $state<MapTool>('select');
-	/** The m / km switch of the measuring tool. */
-	distanceUnit = $state<DistanceUnit>('m');
+	/** The m / ha / km switch of the measuring tools. */
+	measureUnit = $state<MeasureUnit>('m');
 	/**
 	 * The finished lines, oldest first, at most `MAX_MEASUREMENTS`. Kept while the panel is
 	 * closed and in the select tool; gone when the scope switches or the user removes them.
@@ -101,6 +117,15 @@ export class MapState {
 	measurements = $state.raw<readonly Measurement[]>([]);
 	/** The first point of the line being drawn; null when none is. */
 	measureStart = $state.raw<LonLat | null>(null);
+	/**
+	 * The finished areas, oldest first, at most `MAX_AREAS`. Kept and dropped like
+	 * `measurements`.
+	 */
+	areas = $state.raw<readonly AreaMeasurement[]>([]);
+	/** The corners of the area being drawn, in order; empty when none is. */
+	areaPoints = $state.raw<readonly LonLat[]>([]);
+	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
+	drag = $state.raw<PointDrag | null>(null);
 
 	/** The panel is open. */
 	open = $state(false);
@@ -114,6 +139,7 @@ export class MapState {
 	/** The running checkbox request, if any. */
 	#request: AbortController | null = null;
 	#nextMeasurementId = 1;
+	#nextAreaId = 1;
 
 	constructor(
 		fetchStands: FetchStands = fetchStandsFromBackend,
@@ -124,6 +150,22 @@ export class MapState {
 	}
 
 	readonly kind: ScopeKind | null = $derived(scopeKind(this.scope));
+
+	/** The measurements with the dragged point where the pointer is; null without a move. */
+	readonly #dragged = $derived.by(() => {
+		const drag = this.drag;
+		if (drag?.to == null) return null;
+		return movePoint(this.#measured(), drag.handle, drag.to);
+	});
+
+	/**
+	 * The measurements as shown: with the point being dragged where the pointer is, its
+	 * lengths and areas measured again. Without a drag, the measurements themselves.
+	 */
+	readonly sketch: Sketch = $derived(this.#dragged?.sketch ?? this.#measured());
+
+	/** The dragged point makes an area's sides cross: dropping it there puts it back. */
+	readonly dragBlocked: boolean = $derived(this.#dragged !== null && !this.#dragged.valid);
 
 	/** The cadastral numbers of the unit outlines on the map. */
 	readonly units: ReadonlySet<string> = $derived(
@@ -252,10 +294,11 @@ export class MapState {
 		return this.measurements.length < MAX_MEASUREMENTS;
 	}
 
-	/** A tool button. Leaving the measuring tool drops the line being drawn. */
+	/** A tool button. Leaving a measuring tool drops the line or area being drawn. */
 	setTool(tool: MapTool): void {
 		this.tool = tool;
 		if (tool !== 'measure') this.measureStart = null;
+		if (tool !== 'area') this.areaPoints = [];
 	}
 
 	/**
@@ -284,10 +327,106 @@ export class MapState {
 		this.measurements = this.measurements.filter((line) => line.id !== id);
 	}
 
-	/** "Eemalda kõik": every line, and the one being drawn. */
+	/** Another area can be started: fewer than `MAX_AREAS` are finished. */
+	get canStartArea(): boolean {
+		return this.areas.length < MAX_AREAS;
+	}
+
+	/** The area being drawn has enough corners to be closed. */
+	get canCloseArea(): boolean {
+		return this.areaPoints.length >= 3;
+	}
+
+	/**
+	 * A click in the area tool that doesn't close the area: the next corner. Ignored (returns
+	 * false) when no area can be started, or when the new side would cross an earlier one.
+	 */
+	addAreaPoint(point: LonLat): boolean {
+		const points = this.areaPoints;
+		if (points.length === 0 && !this.canStartArea) return false;
+		if (crossesOutline(points, point)) return false;
+		this.areaPoints = [...points, point];
+		return true;
+	}
+
+	/**
+	 * A click on the first corner: the last side goes back to it and the area is finished.
+	 * Ignored (returns false) with fewer than 3 corners or when the closing side would cross
+	 * another side.
+	 */
+	closeArea(): boolean {
+		const points = this.areaPoints;
+		if (points.length < 3 || crossesOutline(points, points[0])) return false;
+		this.areas = [...this.areas, makeArea(this.#nextAreaId++, points)];
+		this.areaPoints = [];
+		return true;
+	}
+
+	/** A measuring point was grabbed. */
+	startDrag(handle: PointHandle): void {
+		this.drag = { handle, to: null };
+	}
+
+	/** The grabbed point follows the pointer. */
+	dragTo(point: LonLat): void {
+		if (this.drag) this.drag = { ...this.drag, to: point };
+	}
+
+	/**
+	 * The grabbed point was dropped: it stays where it is, unless that makes an area's sides
+	 * cross; then it goes back (returns false).
+	 */
+	endDrag(): boolean {
+		const moved = this.#dragged;
+		this.drag = null;
+		if (moved === null) return true; // not moved, or the point is gone
+		if (!moved.valid) return false;
+		({
+			measurements: this.measurements,
+			measureStart: this.measureStart,
+			areas: this.areas,
+			areaPoints: this.areaPoints
+		} = moved.sketch);
+		return true;
+	}
+
+	/** Escape while dragging: the point goes back. */
+	cancelDrag(): void {
+		this.drag = null;
+	}
+
+	/** Backspace or "Võta tagasi" while an area is being drawn: drop its last corner. */
+	undoAreaPoint(): void {
+		this.areaPoints = this.areaPoints.slice(0, -1);
+	}
+
+	/** Escape or "Katkesta" while an area is being drawn: drop it. */
+	cancelArea(): void {
+		this.areaPoints = [];
+	}
+
+	/** An area's ✕. */
+	removeArea(id: number): void {
+		this.areas = this.areas.filter((area) => area.id !== id);
+	}
+
+	/** "Eemalda kõik": every line and area, and the one being drawn. */
 	clearMeasurements(): void {
 		this.measurements = [];
 		this.measureStart = null;
+		this.areas = [];
+		this.areaPoints = [];
+		this.drag = null;
+	}
+
+	/** The measurements as they are, without a drag. */
+	#measured(): Sketch {
+		return {
+			measurements: this.measurements,
+			measureStart: this.measureStart,
+			areas: this.areas,
+			areaPoints: this.areaPoints
+		};
 	}
 
 	show(): void {

@@ -101,7 +101,9 @@
   geometry, `liik_id` or admin IDs in the summary. Existing protection tests change only by the
   new keys and features.
 
-### T3: Tools and endpoints on ANELI (§6, §10) · *needs T2*
+### T3: Tools and endpoints on ANELI (§6, §10) · *needs T2* · ✅ done (`ddcae6b`)
+> Done. No code change, as expected: three tests added (`get_cadastral_unit`, `get_property` by
+> kinnistu 2333908, `GET /api/map/protection/81501:004:0038` and its property endpoint).
 - No new code expected: the tools and endpoints use the lookup. Add ANELI to the tests.
 - **Tests:** `get_cadastral_unit` for 81501:004:0038: `protection.compensation_zones` with
   `in_listed_area: false`, the two species, the EELIS citation; `get_property` by `kinnistu`

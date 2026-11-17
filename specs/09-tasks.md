@@ -110,7 +110,10 @@
   2333908 gives the same; `GET /api/map/protection/81501:004:0038` has `compensation_zone` and
   `species_site` features with `relation: "overlaps"`.
 
-### T4: System prompt (§8) · *needs T2*
+### T4: System prompt (§8) · *needs T2* · ✅ done (`0f8526e`)
+> Done. Capability, "do not cover", map lines, two new bullets (compensation zones, species), the
+> "nothing found" and truncation bullets extended, glossary entries. Note: the lookup measures
+> ANELI's zone as 3,92 ha (the register's `pindala_ha` says 3,95), so the bot will say 3,92 ha.
 - `agent/prompts/system.md`, section "Nature protection" and the capability, "do not cover",
   map and glossary lines, as §8 says. Keep the spec's example sentences' style (Estonian,
   decimal comma).

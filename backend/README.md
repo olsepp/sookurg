@@ -106,11 +106,14 @@ The property number (`kinnistu`) is the land register's kinnistu number (confirm
 `docs/data-notes.md` §1.2): the bot shows it and takes it as input. Cadastral numbers remain the
 main key: the map and the stand links work with them.
 
-### Nature protection (spec 08)
+### Nature protection (spec 08, spec 09)
 
 `tools/protection.py` looks up what lies within `PROTECTION_RADIUS_M` (500 m) of a unit or a
-property in 10 layers of the EELIS WFS (Keskkonnaagentuur): kaitsealad and their zones,
-hoiualad, Natura 2000 sites, vääriselupaigad, protected single objects and their zones. One
+property in 14 layers of the EELIS WFS (Keskkonnaagentuur): kaitsealad and their zones,
+hoiualad, Natura 2000 sites, vääriselupaigad, protected single objects and their zones, the
+sites of category III protected species (animals, plants, fungi and lichens) and forest
+compensation zones (`toetus_mets`: zones where a nature-protection forest compensation is paid,
+often the only public trace of a species protection site). One
 `BBOX` request per layer, all at once, through the shared WFS client and cache; the box is the
 land's bounds grown by the radius, written with a fixed float format, so nothing from the user
 reaches the filter. Each feature is measured against the land in local metres (shapely): it
@@ -121,7 +124,12 @@ never reports "nothing protected" because a layer was missing. See `docs/data-no
 - `get_cadastral_unit` and `get_property` add a `protection` summary to their result (after
   `property_unit_count` / `units_truncated`): the areas (overlapping first, at most
   `MAX_PROTECTION_AREAS`), key habitat counts, the objects (at most `MAX_PROTECTION_OBJECTS`);
-  never geometry. EELIS down: `{"error": "service_unavailable", …}` and the tool still answers;
+  then `compensation_zones` (the ones on the land, largest first, each with `in_listed_area`:
+  whether at least `PROTECTION_LISTED_AREA_SHARE` of it lies in the public strict zones,
+  limited zones, kaitsealad and hoiualad), `compensation_zones_nearby` (a count), `species`
+  (one per species on the land: its largest share and latest observation, at most
+  `MAX_PROTECTION_SPECIES`), `species_truncated` and `species_nearby` (distinct species with
+  sites only nearby); never geometry, `liik_id` or a species site's `kr_kood`. EELIS down: `{"error": "service_unavailable", …}` and the tool still answers;
   a property over `MAX_PROPERTY_UNITS`: `{"skipped": "too_many_units"}`; no geometry: `null`.
   When something was found, the tool adds `Citation("Keskkonnaagentuur, EELIS")` to its
   `citations`.
@@ -132,7 +140,8 @@ curl http://localhost:8000/api/map/protection/21401:001:0123
 curl http://localhost:8000/api/map/property-protection/28401:001:0640   # any unit of it
 # 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if nothing within 500 m>}
 #     properties: kind, label, name, relation, distance_m, overlap_pct; code, manager, zone,
-#     protected_area, contract, habitat_type, zone_width_m only when they have a value
+#     protected_area, contract, habitat_type, zone_width_m, species_latin, taxon, observed,
+#     area_type, in_listed_area only when they have a value
 # 422 invalid cadastral number, 409 the property has more than MAX_PROPERTY_UNITS units,
 # 503 EELIS or the cadastre did not respond (the detail says which)
 ```
@@ -142,7 +151,8 @@ curl http://localhost:8000/api/map/property-protection/28401:001:0640   # any un
   land send the same requests, so EELIS is asked once.
 
 Settings (`.env`, defaults in `config.py`): `EELIS_WFS_URL`, `PROTECTION_RADIUS_M` (500),
-`PROTECTION_EDGE_M` (5), `MAX_PROTECTION_AREAS` (15), `MAX_PROTECTION_OBJECTS` (10).
+`PROTECTION_EDGE_M` (5), `MAX_PROTECTION_AREAS` (15), `MAX_PROTECTION_OBJECTS` (10),
+`MAX_PROTECTION_SPECIES` (10), `PROTECTION_LISTED_AREA_SHARE` (0.9).
 
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most

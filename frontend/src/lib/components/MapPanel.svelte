@@ -42,7 +42,14 @@
 		type PointHandle
 	} from '#lib/map/measure.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
-	import { compositionFooter, popupStoreys, standSummary } from '#lib/map/popup.js';
+	import {
+		compositionFooter,
+		popupStoreys,
+		protectionLines,
+		protectionRows,
+		standSummary,
+		type ProtectionRow
+	} from '#lib/map/popup.js';
 	import {
 		legendBorder,
 		PROTECTION_ATTRIBUTION,
@@ -50,7 +57,9 @@
 		protectionLegend,
 		protectionZIndex,
 		splitProtection,
-		type ProtectionKind
+		type ProtectionFeature,
+		type ProtectionKind,
+		type ProtectionProperties
 	} from '#lib/map/protection.js';
 	import {
 		darken,
@@ -73,7 +82,9 @@
 	/** The legend of the stands on the map: species groups by total area. */
 	const legend = $derived(map.stands ? legendRows(map.stands.features) : []);
 	/** The legend of the protection layer: one row per kind present. */
-	const protectionRows = $derived(map.protection ? protectionLegend(map.protection.features) : []);
+	const protectionLegendRows = $derived(
+		map.protection ? protectionLegend(map.protection.features) : []
+	);
 	/** What follows "Kaart" in the header, per scope. */
 	const title = $derived(mapTitle(map.kind, map.scope, map.parcel));
 	/** The search matches' numbered markers, also listed in the control box. */
@@ -107,22 +118,26 @@
 		status: 'loading' | 'ready' | 'error';
 		composition: StandComposition | null;
 		error: string | null;
+		/** The protection at the clicked point, while that layer is on: one line each. */
+		protection: string[];
 	}
 	let popup = $state.raw<Popup | null>(null);
+	/** The open protection popup (spec 08 §8.4): what is protected at the clicked point. */
+	let protectionPopup = $state.raw<ProtectionRow[] | null>(null);
 	/** Set once the map exists; the popup's overlay is attached to it. */
 	let olMap = $state.raw<OlMap | null>(null);
 	let popupOverlay: Overlay | null = null;
 	let popupRequest: AbortController | null = null;
 
 	/** Open the popup for a stand at `coordinate` and load its composition. */
-	function openPopup(props: Popup['props'], coordinate: number[]) {
+	function openPopup(props: Popup['props'], coordinate: number[], protection: string[] = []) {
 		closePopup();
 		const cadastralId = map.standUnit(props.cadastral_id);
 		if (!props.stand || !cadastralId) return;
 
 		const controller = new AbortController();
 		popupRequest = controller;
-		popup = { props, status: 'loading', composition: null, error: null };
+		popup = { props, status: 'loading', composition: null, error: null, protection };
 		popupOverlay?.setPosition(coordinate);
 
 		fetchComposition(cadastralId, props.stand, controller.signal).then(
@@ -142,10 +157,18 @@
 		);
 	}
 
+	/** Open the protection popup at `coordinate`. */
+	function openProtectionPopup(rows: ProtectionRow[], coordinate: number[]) {
+		closePopup();
+		protectionPopup = rows;
+		popupOverlay?.setPosition(coordinate);
+	}
+
 	function closePopup() {
 		popupRequest?.abort();
 		popupRequest = null;
 		popup = null;
+		protectionPopup = null;
 		popupOverlay?.setPosition(undefined);
 	}
 
@@ -627,6 +650,29 @@
 			);
 		}
 
+		/**
+		 * The protection features under `pixel`, from the loaded layer (no request); none while
+		 * the layer is off. Kinds without a visible fill still have a transparent one, so a click
+		 * anywhere inside a kaitseala finds it.
+		 */
+		function protectionAt(pixel: Pixel): ProtectionFeature[] {
+			if (!map.protectionVisible) return [];
+			const found: ProtectionFeature[] = [];
+			created.forEachFeatureAtPixel(
+				pixel,
+				(feature) => {
+					// The popup reads only the §5.5 properties; OpenLayers' `geometry` key is ignored.
+					const properties = feature.getProperties() as ProtectionProperties;
+					found.push({ type: 'Feature', geometry: null, properties });
+				},
+				{
+					hitTolerance: 4,
+					layerFilter: (layer) => layer === protectionAreasLayer || layer === protectionObjectsLayer
+				}
+			);
+			return found;
+		}
+
 		/** The search match marker under `pixel`, if any. */
 		function markerAt(pixel: Pixel): MatchMarker | null {
 			const feature = created.forEachFeatureAtPixel(pixel, (f) => f, {
@@ -703,8 +749,14 @@
 				return;
 			}
 			const feature = standAt(event.pixel);
+			const protection = protectionAt(event.pixel);
 			if (!feature) {
-				closePopup();
+				if (protection.length === 0) closePopup();
+				else {
+					const land = map.kind === 'property' ? 'property' : 'unit';
+					const all = map.protection?.features ?? [];
+					openProtectionPopup(protectionRows(protection, land, all), event.coordinate);
+				}
 				return;
 			}
 			const props = feature.getProperties();
@@ -719,7 +771,8 @@
 					// A property's stands carry their unit: the popup asks for that one's stand.
 					cadastral_id: props.cadastral_id
 				},
-				event.coordinate
+				event.coordinate,
+				protectionLines(protection)
 			);
 		});
 		created.on('pointermove', (event) => {
@@ -934,7 +987,7 @@
 		if (map.drag) map.cancelDrag();
 		else if (map.tool === 'measure' && map.measureStart) map.cancelMeasureStart();
 		else if (drawingArea) cancelArea();
-		else if (popup) closePopup();
+		else if (popup || protectionPopup) closePopup();
 		else onclose();
 	}
 
@@ -1272,12 +1325,12 @@
 					</ul>
 				{/if}
 
-				{#if map.protectionVisible && protectionRows.length > 0}
+				{#if map.protectionVisible && protectionLegendRows.length > 0}
 					<ul
 						class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
 						aria-label="Looduskaitse"
 					>
-						{#each protectionRows as row (row.kind)}
+						{#each protectionLegendRows as row (row.kind)}
 							{@const style = row.style}
 							<li class="flex items-center gap-2">
 								{#if style.marker}
@@ -1364,7 +1417,7 @@
 				{/each}
 			</div>
 
-			<!-- The stand popup: an OpenLayers overlay, positioned at the clicked point. -->
+			<!-- The stand or protection popup: an OpenLayers overlay, at the clicked point. -->
 			<div {@attach attachPopup}>
 				{#if popup}
 					{@const summary = standSummary(popup.props)}
@@ -1410,7 +1463,52 @@
 									<p class="mt-1 text-xs text-stone-500">{footer}</p>
 								{/if}
 							{/if}
+							{#if popup.protection.length > 0}
+								<section
+									class="mt-2 border-t border-stone-100 pt-2"
+									aria-labelledby="stand-protection"
+								>
+									<p id="stand-protection" class="font-medium text-stone-800">Looduskaitse</p>
+									<ul class="text-stone-600">
+										{#each popup.protection as line, index (index)}
+											<li>{line}</li>
+										{/each}
+									</ul>
+								</section>
+							{/if}
 						</div>
+
+						<span
+							class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"
+							aria-hidden="true"
+						></span>
+					</div>
+				{:else if protectionPopup}
+					<!-- The protection popup: everything protected at the clicked point. -->
+					<div
+						class="relative w-72 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
+						role="dialog"
+						aria-label="Looduskaitse"
+					>
+						<button
+							type="button"
+							{@attach (button) => on(button, 'click', closePopup)}
+							aria-label="Sulge"
+							class="absolute top-1.5 right-1.5 rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+						>
+							✕
+						</button>
+						<p class="pr-6 font-semibold text-stone-900">Looduskaitse</p>
+						<ul
+							class="mt-2 flex max-h-64 flex-col gap-1.5 overflow-y-auto border-t border-stone-100 pt-2"
+						>
+							{#each protectionPopup as row, index (index)}
+								<li>
+									<p class="font-semibold text-stone-800">{row.title}</p>
+									<p class="text-xs text-stone-600">{row.detail}</p>
+								</li>
+							{/each}
+						</ul>
 
 						<span
 							class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"

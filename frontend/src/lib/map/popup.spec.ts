@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { StandComposition, StandSpecies } from './api';
-import { compositionFooter, popupStoreys, speciesLine, standSummary } from './popup';
+import {
+	compositionFooter,
+	popupStoreys,
+	protectionLines,
+	protectionRows,
+	relationText,
+	speciesLine,
+	standSummary
+} from './popup';
+import type { ProtectionFeature, ProtectionProperties } from './protection';
 
 function species(overrides: Partial<StandSpecies>): StandSpecies {
 	return {
@@ -100,5 +109,186 @@ describe('compositionFooter', () => {
 	it('leaves out what is missing', () => {
 		expect(compositionFooter({ ...SJ286_14, mean_age: null })).toBe('Inventeeritud 01.01.2012');
 		expect(compositionFooter({ ...SJ286_14, mean_age: null, inventory_date: null })).toBe('');
+	});
+});
+
+// --- Protection popup (spec 08 §8.4) -----------------------------------------------------
+
+function found(
+	props: Partial<ProtectionProperties> & Pick<ProtectionProperties, 'kind' | 'label'>
+) {
+	const feature: ProtectionFeature = {
+		type: 'Feature',
+		geometry: null,
+		properties: {
+			name: null,
+			relation: 'overlaps',
+			distance_m: 0,
+			overlap_pct: 0,
+			...props
+		}
+	};
+	return feature;
+}
+
+const LKA = found({
+	kind: 'protected_area',
+	label: 'looduskaitseala',
+	name: 'Luitemaa looduskaitseala',
+	code: 'KLO1000282',
+	manager: 'Keskkonnaamet',
+	overlap_pct: 99.7
+});
+const SKV = found({
+	kind: 'strict_zone',
+	label: 'sihtkaitsevöönd',
+	name: 'Luitemaa LKA, Luidete skv.',
+	zone: 'hooldatav',
+	protected_area: 'Luitemaa looduskaitseala',
+	code: 'KLO1000283',
+	overlap_pct: 36.4
+});
+const PV = found({
+	kind: 'limited_zone',
+	label: 'piiranguvöönd',
+	name: 'Luitemaa LKA, Luitemaa pv.',
+	protected_area: 'Luitemaa looduskaitseala',
+	relation: 'nearby',
+	distance_m: 20
+});
+const VEP = found({
+	kind: 'key_habitat',
+	label: 'vääriselupaik',
+	name: 'VEP nr.152066',
+	habitat_type: 'Männikud ja männisegametsad',
+	contract: false,
+	code: 'VEP152066',
+	overlap_pct: 0.4
+});
+const LOODUSALA = found({
+	kind: 'natura_habitats',
+	label: 'Natura 2000 loodusala',
+	name: 'Luitemaa loodusala',
+	code: 'EE0040351',
+	overlap_pct: 99.7
+});
+const HOIUALA = found({
+	kind: 'conservation_area',
+	label: 'hoiuala',
+	name: 'Ahja jõe hoiuala',
+	code: 'KLO2000250',
+	relation: 'borders'
+});
+const KIVI = found({
+	kind: 'object',
+	label: 'rändrahn',
+	name: 'Põdra kivi',
+	code: 'KLO4000856',
+	relation: 'nearby',
+	distance_m: 300
+});
+const KIVI_TSOON = found({
+	kind: 'object_zone',
+	label: 'üksikobjekti kaitsetsoon',
+	name: 'Põdra kivi kaitsetsoon',
+	protected_area: 'Põdra kivi',
+	zone_width_m: 50,
+	relation: 'nearby',
+	distance_m: 250
+});
+
+describe('protectionRows', () => {
+	it('has a row per kind with its detail line', () => {
+		const rows = protectionRows([LKA, SKV, PV, VEP, LOODUSALA, HOIUALA], 'unit');
+		expect(rows).toEqual([
+			{
+				title: 'Vääriselupaik: VEP nr.152066',
+				detail:
+					'Männikud ja männisegametsad · lepingut pole · VEP152066 · katab 0,4 % katastriüksusest'
+			},
+			{
+				title: 'Sihtkaitsevöönd: Luitemaa LKA, Luidete skv.',
+				detail: 'Luitemaa looduskaitseala · hooldatav · KLO1000283 · katab 36,4 % katastriüksusest'
+			},
+			{
+				title: 'Piiranguvöönd: Luitemaa LKA, Luitemaa pv.',
+				detail: 'Luitemaa looduskaitseala · 20 m kaugusel'
+			},
+			{
+				title: 'Looduskaitseala: Luitemaa looduskaitseala',
+				detail: 'KLO1000282 · katab 99,7 % katastriüksusest'
+			},
+			{ title: 'Hoiuala: Ahja jõe hoiuala', detail: 'KLO2000250 · piirneb' },
+			{
+				title: 'Natura 2000 loodusala: Luitemaa loodusala',
+				detail: 'EE0040351 · katab 99,7 % katastriüksusest'
+			}
+		]);
+	});
+
+	it("gives an object its zone's width, and the zone its object and width", () => {
+		const rows = protectionRows([KIVI_TSOON, KIVI], 'property');
+		expect(rows).toEqual([
+			{ title: 'Rändrahn: Põdra kivi', detail: 'kaitsetsoon 50 m · KLO4000856 · 300 m kaugusel' },
+			{
+				title: 'Üksikobjekti kaitsetsoon: Põdra kivi kaitsetsoon',
+				detail: 'Põdra kivi · 50 m · 250 m kaugusel'
+			}
+		]);
+		// Only the object under the pointer: the width still comes from the loaded zone.
+		expect(protectionRows([KIVI], 'unit', [KIVI, KIVI_TSOON])[0].detail).toBe(
+			'kaitsetsoon 50 m · KLO4000856 · 300 m kaugusel'
+		);
+		expect(protectionRows([KIVI], 'unit')[0].detail).toBe('KLO4000856 · 300 m kaugusel');
+	});
+
+	it('orders the rows smallest first, keeping the order within a kind', () => {
+		const second = found({ kind: 'protected_area', label: 'kaitsealune park', name: 'Park' });
+		const rows = protectionRows([LOODUSALA, LKA, KIVI, second, SKV], 'unit');
+		expect(rows.map((row) => row.title.split(':')[0])).toEqual([
+			'Rändrahn',
+			'Sihtkaitsevöönd',
+			'Looduskaitseala',
+			'Kaitsealune park',
+			'Natura 2000 loodusala'
+		]);
+	});
+
+	it('shows the label alone for a feature without a name', () => {
+		const zone = found({ kind: 'limited_zone', label: 'piiranguvöönd', relation: 'borders' });
+		expect(protectionRows([zone], 'unit')).toEqual([{ title: 'Piiranguvöönd', detail: 'piirneb' }]);
+	});
+});
+
+describe('relationText', () => {
+	it('says how much of the unit or the property it covers, with a decimal comma', () => {
+		const park = found({ kind: 'protected_area', label: 'kaitsealune park', overlap_pct: 7.1 });
+		expect(relationText(park.properties, 'property')).toBe('katab 7,1 % kinnistust');
+		expect(relationText({ ...park.properties, overlap_pct: 62 }, 'unit')).toBe(
+			'katab 62 % katastriüksusest'
+		);
+	});
+
+	it('says a point (or less than 0,1 %) lies on the land', () => {
+		const tree = found({ kind: 'object', label: 'üksikpuu', overlap_pct: 0 });
+		expect(relationText(tree.properties, 'unit')).toBe('asub katastriüksusel');
+		expect(relationText(tree.properties, 'property')).toBe('asub kinnistul');
+	});
+
+	it('says it borders or how far it is', () => {
+		expect(relationText(HOIUALA.properties, 'property')).toBe('piirneb');
+		expect(relationText(PV.properties, 'unit')).toBe('20 m kaugusel');
+		expect(relationText(KIVI.properties, 'unit')).toBe('300 m kaugusel');
+	});
+});
+
+describe('protectionLines', () => {
+	it('lists the label and name per feature for the stand popup, smallest first', () => {
+		expect(protectionLines([LOODUSALA, LKA, SKV, VEP])).toEqual([
+			'Vääriselupaik: VEP nr.152066',
+			'Sihtkaitsevöönd: Luitemaa LKA, Luidete skv.',
+			'Looduskaitseala: Luitemaa looduskaitseala',
+			'Natura 2000 loodusala: Luitemaa loodusala'
+		]);
 	});
 });

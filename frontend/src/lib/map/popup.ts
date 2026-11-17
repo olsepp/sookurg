@@ -1,5 +1,6 @@
 import type { StandProperties } from '../chat/types';
 import type { StandComposition, StandSpecies } from './api';
+import { PROTECTION_KINDS, type ProtectionFeature, type ProtectionProperties } from './protection';
 import { formatHectares } from './species';
 
 /** What the stand popup shows: plain text, built here so it can be tested without a map. */
@@ -61,6 +62,97 @@ export function compositionFooter(composition: StandComposition): string {
 	}
 	const text = parts.join(' · ');
 	return capitalize(text);
+}
+
+/** One protected area, zone or object in the protection popup (spec 08 §8.4). */
+export interface ProtectionRow {
+	/** Bold: the label and the name, e.g. "Sihtkaitsevöönd: Luitemaa LKA, Luidete skv.". */
+	title: string;
+	/** E.g. "Luitemaa looduskaitseala · hooldatav · KLO1000282 · katab 36,4 % katastriüksusest". */
+	detail: string;
+}
+
+/** What the protection was measured against: the map's scope. */
+export type ProtectionLand = 'unit' | 'property';
+
+/** "Rändrahn: Tõllukivi"; the label alone without a name. Also the stand popup's lines. */
+export function protectionTitle(props: ProtectionProperties): string {
+	const label = capitalize(props.label);
+	return props.name ? `${label}: ${props.name}` : label;
+}
+
+/**
+ * How the feature lies against the land: "katab 7,1 % kinnistust", "asub katastriüksusel"
+ * (a point, or less than 0,1 %), "piirneb", "20 m kaugusel".
+ */
+export function relationText(props: ProtectionProperties, land: ProtectionLand): string {
+	switch (props.relation) {
+		case 'overlaps':
+			if (props.overlap_pct > 0) {
+				const of = land === 'unit' ? 'katastriüksusest' : 'kinnistust';
+				return `katab ${NUMBER.format(props.overlap_pct)} % ${of}`;
+			}
+			return land === 'unit' ? 'asub katastriüksusel' : 'asub kinnistul';
+		case 'borders':
+			return 'piirneb';
+		case 'nearby':
+			return `${NUMBER.format(props.distance_m)} m kaugusel`;
+	}
+}
+
+/**
+ * The protection popup's rows for the features under the pointer, in spec 08 §5.1's order
+ * (smallest first). `all` is the whole loaded layer: an object's zone width comes from its
+ * zone, a feature of its own.
+ */
+export function protectionRows(
+	features: readonly ProtectionFeature[],
+	land: ProtectionLand,
+	all: readonly ProtectionFeature[] = features
+): ProtectionRow[] {
+	return sortByKind(features).map(({ properties: props }) => {
+		const parts: string[] = [];
+		if (props.kind === 'object') {
+			const width = zoneWidth(props, all);
+			if (width !== null) parts.push(`kaitsetsoon ${NUMBER.format(width)} m`);
+		} else if (props.kind === 'object_zone') {
+			if (props.protected_area) parts.push(props.protected_area);
+			if (typeof props.zone_width_m === 'number') {
+				parts.push(`${NUMBER.format(props.zone_width_m)} m`);
+			}
+		} else if (props.kind === 'key_habitat') {
+			if (props.habitat_type) parts.push(props.habitat_type);
+			if (typeof props.contract === 'boolean') {
+				parts.push(props.contract ? 'kehtiv leping' : 'lepingut pole');
+			}
+		} else {
+			// Zones: their kaitseala, and a strict zone's type.
+			if (props.protected_area) parts.push(props.protected_area);
+			if (props.zone) parts.push(props.zone);
+		}
+		if (props.code) parts.push(props.code);
+		parts.push(relationText(props, land));
+		return { title: protectionTitle(props), detail: parts.join(' · ') };
+	});
+}
+
+/** The stand popup's "Looduskaitse" lines: label and name, smallest first. */
+export function protectionLines(features: readonly ProtectionFeature[]): string[] {
+	return sortByKind(features).map((feature) => protectionTitle(feature.properties));
+}
+
+function sortByKind(features: readonly ProtectionFeature[]): ProtectionFeature[] {
+	const rank = (f: ProtectionFeature) => PROTECTION_KINDS.indexOf(f.properties.kind);
+	return [...features].sort((a, b) => rank(a) - rank(b)); // stable: ties keep their order
+}
+
+/** An object's zone width, from the loaded zone whose `protected_area` is the object's name. */
+function zoneWidth(object: ProtectionProperties, all: readonly ProtectionFeature[]): number | null {
+	if (!object.name) return null;
+	const zone = all.find(
+		(f) => f.properties.kind === 'object_zone' && f.properties.protected_area === object.name
+	);
+	return zone?.properties.zone_width_m ?? null;
 }
 
 function capitalize(text: string): string {

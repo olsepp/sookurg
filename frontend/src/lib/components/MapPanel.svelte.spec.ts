@@ -457,6 +457,37 @@ describe('MapPanel', () => {
 			.toHaveTextContent('Hoiuala');
 	});
 
+	it('shows what is protected at a clicked point, only while the layer is on', async () => {
+		const found = protection(
+			['natura_habitats', 'Natura 2000 loodusala', 'overlaps'],
+			['strict_zone', 'sihtkaitsevöönd', 'overlaps']
+		);
+		const map = new MapState(noStands, noStands, { unit: async () => found });
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		await expect.element(protectionBox()).toBeChecked();
+
+		// The middle of the unit, where both areas lie.
+		const region = page.getByRole('region', { name: 'Kaart' });
+		const { width, height } = region.element().getBoundingClientRect();
+		await region.click({ position: { x: width / 2, y: height / 2 } });
+		const dialog = page.getByRole('dialog', { name: 'Looduskaitse' });
+		const rows = dialog.getByRole('listitem');
+		await expect.element(rows.nth(1)).toBeVisible();
+		expect(rows.elements().map((row) => row.querySelector('p')?.textContent)).toEqual([
+			'Sihtkaitsevöönd: sihtkaitsevöönd 2',
+			'Natura 2000 loodusala: Natura 2000 loodusala 1'
+		]);
+		await expect.element(rows.nth(0)).toHaveTextContent('katab 50 % katastriüksusest');
+
+		await userEvent.keyboard('{Escape}');
+		expect(dialog.elements()).toHaveLength(0);
+		await protectionBox().click(); // off: a click there opens nothing
+		await region.click({ position: { x: width / 2, y: height / 2 } });
+		await new Promise((resolve) => setTimeout(resolve, 400)); // a single click waits a bit
+		expect(dialog.elements()).toHaveLength(0);
+	});
+
 	it('says when nothing is near', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));

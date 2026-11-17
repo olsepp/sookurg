@@ -5,7 +5,8 @@ Read this before building or changing a tool. Sample responses are saved as test
 [backend/tests/fixtures/](../backend/tests/fixtures/).
 
 Nature protection (EELIS, a third WFS service, checked 2026-11-17) is in
-[§6](#6-nature-protection-eelis-keskkonnaagentuur).
+[§6](#6-nature-protection-eelis-keskkonnaagentuur); protected species and forest compensation
+zones in [§6.4](#64-species-sites-and-forest-compensation-zones-spec-09).
 
 Both services are GeoServer WFS 2.0.0 on `gsavalik.envir.ee`. Both return GeoJSON with
 `outputFormat=application/json` and are UTF-8. With `srsName=EPSG:4326`, coordinates come as
@@ -274,15 +275,16 @@ https://gsavalik.envir.ee/geoserver/eelis/ows?service=WFS&version=2.0.0
   `srsName=EPSG:4326`). Licence CC BY 4.0, attributed to Keskkonnaagentuur unless a layer says
   otherwise. The same service has a WMS; we use the WFS (the bot needs the attributes, the map
   popup the shapes).
-- **No layer carries a cadastral number**, so the query is spatial. The geometry field is `shape`
-  in all 10 layers we use, and `BBOX(shape,minLon,minLat,maxLon,maxLat,'EPSG:4326')` works in
-  CQL (lon/lat order with the CRS given). Each layer answers in 0.1–0.6 s.
+- **No protection layer carries a cadastral number** (only `toetus_mets`, §6.4, names its unit),
+  so the query is spatial. The geometry field is `shape` in all 14 layers we use, and
+  `BBOX(shape,minLon,minLat,maxLon,maxLat,'EPSG:4326')` works in CQL (lon/lat order with the CRS
+  given). Each layer answers in 0.1–0.6 s.
 - **A box returns whole features**, not cut to the box: a hoiuala along a river comes in full.
   Largest so far: Ihamaru-Tilleoru loodusala 392 KB, Ahja jõe hoiuala 295 KB, Luitemaa
   piiranguvöönd 165 KB, Hilba jõe hoiuala 152 KB (compact JSON, one feature each).
 - The box also catches features that don't come near the land, so the backend measures the
-  real overlap and distance with shapely (spec 08 §5.3). It is even a little generous: three
-  saved features lie up to 0.0003° (~20 m) outside the box asked for (probably the box grows
+  real overlap and distance with shapely (spec 08 §5.3). It is even a little generous: four
+  saved features lie up to 0.0004° (~45 m) outside the box asked for (probably the box grows
   when the service turns it into its own grid). The fake WFS keeps to the box exactly.
 
 ### 6.1 Layers and fields
@@ -374,3 +376,97 @@ No other value separates the cases clearly better (a sliver at 5.1 m, a possibly
 at 3.2 m), so **5 m stays** (spec 08 §13.2). The bot reports the share, so such a strip shows
 as a small percentage. A later step could judge by the intersection's mean width instead of its
 depth.
+
+### 6.4 Species sites and forest compensation zones (spec 09)
+
+Checked 2026-11-17. Four more layers of the same service, queried the same way (one `BBOX` per
+layer); the geometry field is `shape` in all four.
+
+| Layer | What | Rows | Geometry | Fields we use |
+| --- | --- | --- | --- | --- |
+| `toetus_mets` | "Looduskaitselised metsahüvitised": a part of one cadastral unit for which a nature-protection forest compensation is paid | 33,980 | Polygon | `tunnus`, `ala_nr`, `tyyp`, `voond_liik`, `ala_tyyp`, `pindala_ha`, `aasta`, `kr_kood` (`NMT0039337`, `SMT0002625`) |
+| `kr_loomad_iii` | sites of category III protected animals | 24,480 | Polygon, MultiPolygon, some Point | `nimi`, `tyyp`, `vaatluskpv`, `kr_kood` (`KLO9132057`); also `liik_id` |
+| `kr_taimed_iii` | … plants | 46,662 | as above | as above |
+| `kr_seened_samblikud_iii` | … fungi and lichens | 3,010 | as above | as above |
+
+All four also have `sys_id`, `versioon` and `id`; the species layers `aluskaart`. None of these
+goes to the model or the map.
+
+**`toetus_mets`**
+- `tunnus` is the cadastral unit the area belongs to, and **every polygon lies within its unit**
+  (ANELI: `pindala_ha` 3.95, measured 3.92 ha in local metres, 100.0 % inside the unit;
+  10501:001:0003: 0.84 / 0.83 ha, 100.0 %). One unit can have several (`ala_nr` 1, 2, …).
+- `tyyp`: "Natura metsatoetus" 30,688, "Siseriiklik metsatoetus" 3,292.
+- `voond_liik`: "Piiranguvöönd" 17,835, "Sihtkaitsevöönd" 12,774, "Siseriiklik piiranguvöönd"
+  3,371.
+- `ala_tyyp`: "Natura" 27,887, "PV väljaspool Natura" 3,371, "SKV väljaspool Natura" 2,606,
+  "Mõlemad skv variandid" 116.
+- `aasta`: only "2026" today: the layer holds the current year.
+- **Only where a compensation is paid:** a unit in a zone without one (no application, state
+  land) has no polygon. A polygon proves a zone; no polygon proves nothing. 21401:001:0123 (state
+  forest in Luitemaa LKA and its strict zones) has none.
+- **It doesn't say which protected area the zone belongs to.**
+
+**Compensation zones vs. the public area layers.** 12 random areas of each `ala_tyyp`, and how
+much of each lies in the public zones, kaitsealad and hoiualad:
+
+| `ala_tyyp` | In no public zone, kaitseala or hoiuala |
+| --- | --- |
+| SKV väljaspool Natura | 11 of 12 |
+| PV väljaspool Natura | 4 of 12 (the other 8: 100 % in a kaitseala's piiranguvöönd) |
+| Natura | 0 of 12 (always in a loodusala; sometimes the zone type is new: a "sihtkaitsevöönd" where the public layers have only a loodusala or a piiranguvöönd) |
+| Mõlemad skv variandid | 2 of 12 (many only partly covered) |
+
+So outside Natura a compensation zone is often the **only public trace of a zone**, most likely
+of a species protection site (püsielupaik: its zones are sihtkaitsevöönd and piiranguvöönd, and
+its location is restricted). The lookup marks such a zone with `in_listed_area: false` (spec 09
+§5.2): less than 90 % of it lies in the found strict zones, limited zones, kaitsealad and
+hoiualad (Natura sites don't count).
+
+**Species layers**
+- `nimi`: "Ficedula parva (väike-kärbsenäpp)", the Latin name, then the Estonian one in
+  brackets.
+- `tyyp`: a code and the taxon group: animals Linnud 17,705, Kahepaiksed 3,570, Putukad 1,965,
+  Kalad 403, Liblikalised 293, Roomajad 196, Imetajad 177, Limused 89, Mardikalised 82 ("424
+  Linnud", "421 Kalad", "423 Roomajad", "418 Putukad"); plants Katteseemnetaimed 37,113,
+  Lehtsamblad 5,227, Sõnajalgtaimed 3,323, Helviksamblad 999 ("113 Katteseemnetaimed", "123
+  Lehtsamblad", "111 Sõnajalgtaimed", "122 Helviksamblad"); fungi and lichens Samblikud 2,209,
+  Seened 801 ("300 Samblikud").
+- `vaatluskpv`: a date "2022.04.19", a year "2009", or null.
+- **Some sites are Points** (a valge-toonekurg nest near 641740, a vaskuss near
+  21401:001:0123); the rest Polygon or MultiPolygon.
+- **Several species share one site**: four birds (sookurg, väikekoovitaja, rüüt, teder) on the
+  same 1,000 ha polygon at 21401:001:0123, so the same shape comes once per species. **One
+  species can have several sites** near the same land (väike-kärbsenäpp at ANELI, Cottus gobio
+  and euroopa harjus along the river at 149838).
+- **Large shapes come whole:** the animal layer's box is 1.0 MB at 21401:001:0123 and 1.1 MB
+  at property 149838 (fish sites along the river), compact JSON.
+
+**Category I and II species and püsielupaigad are not public.** Looduskaitseseadus § 53 lets the
+location of category I and II species be restricted; the service has no layer for them (WFS or
+WMS), nor for püsielupaigad. Their absence from the data means nothing.
+
+**Samples** (fixtures `eelis/<layer>_<sample>.json`, the 600 m box as in §6.2, the four new
+layers for every sample; for ANELI all 14 layers, plus `kataster/ky_kehtiv_81501-004-0038.json`
+and `kataster/kinnistu_2333908.json`, one unit). New sample: **81501:004:0038 (ANELI, kinnistu
+2333908)**, private forest in Tudulinna küla, Alutaguse vald, 29.8 ha measured (30.1 ha
+registered). Its other layers: 2 VEPs and Muraka loodusala, all nearby (Muraka 150 m).
+
+Measured with shapely in local metres (spec 08 §5.3), within 500 m; "nearby" counts distinct
+species with no site on the land:
+
+| Land | Compensation zones on the land | Compensation zones nearby | Species on the land | Species nearby |
+| --- | --- | --- | --- | --- |
+| 21401:001:0123 | none | 36 (all `tyyp` Natura metsatoetus; 9 "SKV väljaspool Natura", `in_listed_area` false; the rest true) | teder, sookurg, väikekoovitaja, rüüt 11.1 % (one shared site, 2021-05-30); hoburästas 0.1 %, musträhn 0.1 %; Lindbergi turbasammal 0.0 % | 9 |
+| property 149838 | none | 3 ("Natura", all `in_listed_area` true) | kahelehine käokeel 1.4 %, vööthuul-sõrmkäpp 1.4 %, võldas 0.5 %, euroopa harjus 0.1 %, kahkjaspunane sõrmkäpp 0.0 % | 7 (one a lichen) |
+| property 641740 | none | none | none | 1 (valge-toonekurg, a Point, 310 m) |
+| 10501:001:0003 | sihtkaitsevöönd, "SKV väljaspool Natura", **8.0 %** (0.83 ha), `in_listed_area` false | 2 (one borders, one nearby; both on 10501:001:0010) | none | 1 (sulgjas õhik, 70 m) |
+| **81501:004:0038 (ANELI)** | sihtkaitsevöönd, "SKV väljaspool Natura", **13.1 %** (3.92 ha), `in_listed_area` false | 6 (2 "SKV väljaspool Natura", 1 "Mõlemad skv variandid", 3 "PV väljaspool Natura": all `in_listed_area` false) | väike-kärbsenäpp **21.6 %** (2022-04-19), harilik kopsusamblik **0.9 %** (2024-04-12) | 2 (öösorr, Wulfi turbasammal; a second väike-kärbsenäpp site is 430 m away) |
+
+- At 149838 one euroopa harjus site only borders (0.5 % of the property in a strip under 5 m
+  deep); another one overlaps (0.1 %), so the species is on the land.
+- **The 90 % share** (spec 09 §11.2): every compensation zone within 500 m of the five samples
+  lies 0 %, 99.4 % or 100 % inside the public areas, nothing in between, so 0.9 sorts them all
+  the same as any value from 0.1 to 0.99.
+- Fixture sizes (all layers, compact JSON for the new ones): 21401-001-0123 1.6 MB, 149838
+  2.2 MB, 641740 52 KB, 10501-001-0003 11 KB, 81501-004-0038 116 KB. New in spec 09: 2.5 MB.

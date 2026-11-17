@@ -1,4 +1,5 @@
-"""The fake WFS's EELIS branch: it emulates ``BBOX`` over the saved responses (spec 08 T1)."""
+"""The fake WFS's EELIS branch: it emulates ``BBOX`` over the saved responses (spec 08 T1,
+spec 09 T1)."""
 
 import httpx
 import pytest
@@ -16,6 +17,10 @@ LAYERS = (
     "kr_hoiuala",
     "kr_loodusala",
     "kr_linnuala",
+    "kr_loomad_iii",
+    "kr_taimed_iii",
+    "kr_seened_samblikud_iii",
+    "toetus_mets",
 )
 
 # The boxes the fixtures were saved for: each land's bounds grown by 600 m, rounded outward.
@@ -24,6 +29,7 @@ SAVED_BOXES = {
     "149838": (26.891322, 58.069935, 26.949347, 58.104820),
     "641740": (25.649110, 57.988186, 25.676117, 58.001183),
     "10501-001-0003": (25.216636, 58.172906, 25.244120, 58.188266),
+    "81501-004-0038": (27.074831, 59.042238, 27.108312, 59.060251),
 }
 
 
@@ -44,9 +50,14 @@ def ids(features: list[dict]) -> set[str]:
     return {f["id"] for f in features}
 
 
-# The real service also returned these, though they lie up to ~20 m outside the box asked
+# The real service also returned these, though they lie up to ~45 m outside the box asked
 # for (docs/data-notes.md §6); the fake keeps to the box. All are over 500 m from the land.
-OUTSIDE_THE_BOX = {"kr_vep.6129", "kr_yksikobjektid.908", "kr_yksikobjekti_kaitsetsoon.733"}
+OUTSIDE_THE_BOX = {
+    "kr_vep.6129",
+    "kr_yksikobjektid.908",
+    "kr_yksikobjekti_kaitsetsoon.733",
+    "toetus_mets.31190",
+}
 
 
 @pytest.mark.parametrize("sample", SAVED_BOXES)
@@ -67,6 +78,16 @@ def test_a_box_inside_the_land_finds_the_areas_there() -> None:
     names = {f["properties"]["nimi"] for f in response.json()["features"]}
     assert "Luitemaa looduskaitseala" in names
     assert response.json()["numberMatched"] == len(names)
+
+
+def test_a_box_on_aneli_finds_its_zone_and_species() -> None:
+    # A small box in the middle of 81501:004:0038 (spec 09 §4)
+    box = bbox((27.088, 59.049, 27.094, 59.053))
+
+    zones = get("toetus_mets", box).json()["features"]
+    birds = get("kr_loomad_iii", box).json()["features"]
+    assert "81501:004:0038" in {f["properties"]["tunnus"] for f in zones}
+    assert "Ficedula parva (väike-kärbsenäpp)" in {f["properties"]["nimi"] for f in birds}
 
 
 def test_features_are_not_repeated_across_samples() -> None:

@@ -138,7 +138,10 @@
   species site; `anyOverlaps` with only a species site overlapping. Styles await Oliver's check
   by eye (note it in the commit).
 
-### T6: Popup rows (§7.2) · *needs T5*
+### T6: Popup rows (§7.2) · *needs T5* · ✅ done (`785b0fb`)
+> Done. Titles start with a capital like the other rows ("Väike-kärbsenäpp", "Sihtkaitsevöönd ·
+> Natura metsatoetus 2026"); a species site's title is the species alone (its name is the
+> label). The stand popup's "Looduskaitse" lines use the same titles, no change needed there.
 - `map/popup.ts`: rows for `species_site` ("väike-kärbsenäpp"; "Ficedula parva · linnud ·
   III kategooria · vaadeldud 19.04.2022 · katab 21,6 % katastriüksusest") and
   `compensation_zone` ("sihtkaitsevöönd · Natura metsatoetus 2026"; "SKV väljaspool Natura ·

@@ -121,7 +121,13 @@
 
 ## Frontend
 
-### T5: Kinds, styles, legend and points (§7.2) · *needs T3*
+### T5: Kinds, styles, legend and points (§7.2) · *needs T3* · ✅ done (`2cf8b84`)
+> Done. `ProtectionStyle.marker` is now `'square' | 'circle'`; the legend shows a square only for
+> objects, so species sites get an outline swatch (most are polygons). Compensation zone
+> `#7c2d12` dashed 8/4, fill 15 %; species site violet `#6d28d9` dashed 3/3, no fill, Point
+> marker a 4.5 px circle. `splitProtection` sends `object` and every Point/MultiPoint to the
+> objects layer. The Svelte MCP wasn't available in this session (check, lint and tests pass).
+> **Styles await Oliver's check by eye.**
 - `map/protection.ts`: the two kinds in `PROTECTION_KINDS` (§5.1's order), the new optional
   `ProtectionProperties` fields, `PROTECTION_STYLES` and `LEGEND_LABELS` entries (§7.2);
   `splitProtection` sends every Point feature (also a `species_site`) to the objects layer.

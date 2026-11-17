@@ -182,7 +182,13 @@
   switch while loading drops the answer; no `fitTarget`, no `unseen`; search scope loads
   nothing; replaying a chat's events loads it.
 
-### T8: Map panel layer, checkbox and legend (§8.2) · *needs T7*
+### T8: Map panel layer, checkbox and legend (§8.2) · *needs T7* · ✅ done (`ce11dcc`)
+> Done. `PROTECTION_STYLES` (per kind), `protectionLegend`, `legendBorder`, `protectionZIndex`
+> and `splitProtection` in `map/protection.ts`. In `MapPanel.svelte`: `protectionAreasLayer`
+> (first above the basemap) and `protectionObjectsLayer` (below the highlight). Kinds with
+> fill 0 get a transparent fill so a click inside still hits them (T9 can use
+> `forEachFeatureAtPixel`). The checkbox is also disabled before the first load starts (idle,
+> no data). **Styles await Oliver's check by eye.**
 - `map/protection.ts`: kinds → legend rows and style parameters (pure, tested); the two layers
   in `MapPanel.svelte` at their places in the layer order; the checkbox with its statuses; the
   legend; the attribution.

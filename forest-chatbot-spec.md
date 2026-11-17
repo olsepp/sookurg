@@ -168,7 +168,7 @@ Tool rules:
 ## 13. Future extensions (keep the design open to these)
 
 1. Forest notifications, damage and stand peculiarities (same forest register WFS: `teatis`, `teatis_arhiiv`, `kahjustused`, `isearasused`).
-2. Restrictions and protection: `natura_2000_alad`, `pesitsusrahu_maatriks`, `yp_kaitsemets`, and the Land Board's restrictions service.
+2. Restrictions and protection: `natura_2000_alad`, `pesitsusrahu_maatriks`, `yp_kaitsemets`, and the Land Board's restrictions service. *(Partly done in spec 08: protected areas, zones, Natura 2000, key habitats and protected objects from EELIS, on the map and in answers.)*
 3. Search by address or place name, and by map click. *(Partly done in spec 07: by property name.)*
 4. National statistics, user accounts with history, server deployment.
 5. Other channels (e.g. a Telegram bot reusing the same agent loop), and exposing the tools as an MCP server.

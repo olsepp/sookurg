@@ -106,6 +106,44 @@ The property number (`kinnistu`) is the land register's kinnistu number (confirm
 `docs/data-notes.md` §1.2): the bot shows it and takes it as input. Cadastral numbers remain the
 main key: the map and the stand links work with them.
 
+### Nature protection (spec 08)
+
+`tools/protection.py` looks up what lies within `PROTECTION_RADIUS_M` (500 m) of a unit or a
+property in 10 layers of the EELIS WFS (Keskkonnaagentuur): kaitsealad and their zones,
+hoiualad, Natura 2000 sites, vääriselupaigad, protected single objects and their zones. One
+`BBOX` request per layer, all at once, through the shared WFS client and cache; the box is the
+land's bounds grown by the radius, written with a fixed float format, so nothing from the user
+reaches the filter. Each feature is measured against the land in local metres (shapely): it
+`overlaps` only if it reaches more than `PROTECTION_EDGE_M` (5 m) into the land, otherwise it
+`borders` (within 5 m) or is `nearby`. **A failed layer fails the whole lookup**, so the bot
+never reports "nothing protected" because a layer was missing. See `docs/data-notes.md` §6.
+
+- `get_cadastral_unit` and `get_property` add a `protection` summary to their result (after
+  `property_unit_count` / `units_truncated`): the areas (overlapping first, at most
+  `MAX_PROTECTION_AREAS`), key habitat counts, the objects (at most `MAX_PROTECTION_OBJECTS`);
+  never geometry. EELIS down: `{"error": "service_unavailable", …}` and the tool still answers;
+  a property over `MAX_PROPERTY_UNITS`: `{"skipped": "too_many_units"}`; no geometry: `null`.
+  When something was found, the tool adds `Citation("Keskkonnaagentuur, EELIS")` to its
+  `citations`.
+- The map gets the layer from two endpoints, never as a `map` event:
+
+```sh
+curl http://localhost:8000/api/map/protection/21401:001:0123
+curl http://localhost:8000/api/map/property-protection/28401:001:0640   # any unit of it
+# 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if nothing within 500 m>}
+#     properties: kind, label, name, relation, distance_m, overlap_pct; code, manager, zone,
+#     protected_area, contract, habitat_type, zone_width_m only when they have a value
+# 422 invalid cadastral number, 409 the property has more than MAX_PROPERTY_UNITS units,
+# 503 EELIS or the cadastre did not respond (the detail says which)
+```
+
+  `relation` and `overlap_pct` are measured against the scope's land, so the property endpoint
+  can differ from the unit endpoint for the same area. A tool run and the endpoint for the same
+  land send the same requests, so EELIS is asked once.
+
+Settings (`.env`, defaults in `config.py`): `EELIS_WFS_URL`, `PROTECTION_RADIUS_M` (500),
+`PROTECTION_EDGE_M` (5), `MAX_PROTECTION_AREAS` (15), `MAX_PROTECTION_OBJECTS` (10).
+
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
 once per minute); until then they show raw codes.
@@ -214,9 +252,10 @@ app/
     auth.py          # /api/auth: register, login, logout, me
     conversations.py # /api/conversations: list and search, get, rename, delete, last-turn
     errors.py        # DatabaseUnavailable -> 503 "Andmebaas pole kättesaadav."
-    map.py           # GET /api/map/stands/{cadastral_id}[/{stand}] and
+    map.py           # GET /api/map/stands/{cadastral_id}[/{stand}],
                      # /api/map/property-stands/{cadastral_id}: stand polygons and one
-                     # stand's composition for the map
+                     # stand's composition for the map; /api/map/protection/{cadastral_id}
+                     # and /api/map/property-protection/{cadastral_id}: the protection layer
     deps.py          # shared dependencies (Anthropic client, ToolDeps, repos, current user,
                      # the Origin check); tests override them
   agent/             # UI-independent: yields events, knows nothing about HTTP
@@ -240,6 +279,8 @@ app/
     find_properties.py    # find_properties
     get_property.py       # get_property
     property_stands.py    # list_property_stands
+    protection.py         # the EELIS protection lookup (not a tool): summary for the unit
+                          # and property tools, FeatureCollection for the map endpoints
   db/                # the only place with SQL
     engine.py        # async engine + session factory (created at startup, connects lazily)
     models.py        # users, sessions, conversations, messages
@@ -260,6 +301,7 @@ tests/               # no test calls the Anthropic API or the live services
   test_repo_contract.py  # one set of repo tests: the fakes always, Postgres with TEST_DATABASE_URL
   fixtures/kataster/ # saved cadastre responses
   fixtures/metsaregister/  # saved forest register responses (stands, composition, kl_*)
+  fixtures/eelis/    # saved EELIS responses, <layer>_<sample>.json; the fake WFS emulates BBOX
 ```
 
 ## The agent loop
@@ -275,8 +317,9 @@ after that, tool calls get an error result, and if the model still insists the t
 Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, `tool_calls`), one
 `tool_call` per tool run, one `wfs_request` per WFS lookup (with `cache_hit`), one `map` per map
 event (`layer`, `scope`, `feature_count`, `bytes`; no coordinates), one `map_stands` per request
-to the stands endpoint, one `map_property_stands` per request to the property stands endpoint
-and one `map_stand` per request to the composition endpoint. Also one
+to the stands endpoint, one `map_property_stands` per request to the property stands endpoint,
+one `map_stand` per request to the composition endpoint, and one `map_protection` /
+`map_property_protection` per request to the protection endpoints (with `feature_count`). Also one
 `chat_request` per chat (`saved`, `conversation_id`, `message_count`); `auth_register`,
 `auth_login` and `auth_logout` with `user_id` and the status (never the email or the password);
 one `db_unavailable` per request that couldn't reach Postgres; and `history_save_failed` /

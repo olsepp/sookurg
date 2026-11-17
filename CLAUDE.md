@@ -70,6 +70,11 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
   other; `units.py:property_ref`).
 - Found data sets `ToolOutput.citations` (a tuple) → one `source` event each (emitted right after
   that tool's `map` events, in `tool_use` order).
+- **Nature protection** (`tools/protection.py`, EELIS WFS) is not a tool: `get_cadastral_unit` and
+  `get_property` add its summary to their result. The map loads the layer from
+  `/api/map/protection/{id}` and `/api/map/property-protection/{id}`, **never as a map event**
+  (so nothing is stored; a reopened chat loads it again). A failed EELIS layer fails the whole
+  lookup: no partial results.
 - New tools must also be mentioned in `agent/prompts/system.md`.
 - Step-by-step guide: "How to add a tool" in `backend/README.md`.
 
@@ -109,13 +114,15 @@ app still starts and tools retry the load lazily (raw codes shown meanwhile). Ca
 **Frontend state** lives in runes classes, not components: `lib/chat/store.svelte.ts` (`ChatStore`:
 messages, streaming, sources, `conversationId`, `open()`) owns a `lib/map/state.svelte.ts`
 (`MapState`: `scope`, the unit outlines and their derived `units`, property boundary, stands,
-highlight, search matches, layer checkboxes) that it feeds `map` events via `apply()`; `lib/auth/store.svelte.ts` (`AuthStore`:
+highlight, search matches, layer checkboxes, and the protection layer, which it loads itself
+once per unit or property scope when the outlines arrive) that it feeds `map` events via `apply()`; `lib/auth/store.svelte.ts` (`AuthStore`:
 `user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
 sidebar list, search, optimistic rename/delete). The root `+layout.svelte` creates one of each and
 provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHistory`), so they
 survive navigation. SSR is off (`routes/+layout.ts`). Components only render. Large GeoJSON uses
 `$state.raw`. `lib/chat/api.ts` + `sse.ts` read the SSE stream via `fetch` (not `EventSource`) and
-skip unknown event types. Dependencies (`streamChat`, the history/auth APIs, `fetchStands`) are
+skip unknown event types. Dependencies (`streamChat`, the history/auth APIs, `fetchStands`, the
+protection fetchers: `MapState`'s third argument; tests that apply a `parcel` pass fakes) are
 injectable for tests. JSON calls go through `lib/http.ts` (`ApiError` carries the backend's
 Estonian `detail` and the status). Imports use the `#lib/*` alias.
 
@@ -133,7 +140,8 @@ include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Pl
 
 - No test calls the Anthropic API or live WFS services. `backend/tests/conftest.py` provides a fake
   Anthropic client and a fake WFS (`make_wfs`, an `httpx.MockTransport`) over saved responses in
-  `tests/fixtures/{kataster,metsaregister}/`. Add fixtures for new queries.
+  `tests/fixtures/{kataster,metsaregister,eelis}/` (EELIS: the fake emulates `BBOX`). Add
+  fixtures for new queries.
 - No backend test needs Postgres by default: `tests/fakes.py` has an in-memory `FakeDb` with fake
   repos (`down` makes every call fail, `conflict_next_append`, sync seeding helpers), injected into
   the `api` client fixture; `log_in(api, fake_db)` gives a session. `tests/test_repo_contract.py`

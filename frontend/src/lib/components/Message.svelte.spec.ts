@@ -128,6 +128,73 @@ describe('stand links', () => {
 	});
 });
 
+describe("stand links in a property's table", () => {
+	const PROPERTY = 'kinnistu:149838';
+	const U1 = '28401:001:0640';
+	const U2 = '35402:003:0542';
+
+	/** The property's stands on the map: stand "1" in both units, "2" only in U2. */
+	function propertyMap(): MapState {
+		const map = new MapState(async () => stands());
+		const feature = (cadastral_id: string, stand: string) => ({
+			type: 'Feature' as const,
+			geometry: { type: 'Polygon', coordinates: [] },
+			properties: { cadastral_id, stand }
+		});
+		const base = { type: 'map' as const, scope: PROPERTY, cadastral_id: null, highlight: null };
+		map.apply({
+			...base,
+			layer: 'stands',
+			geojson: {
+				type: 'FeatureCollection',
+				features: [feature(U1, '1'), feature(U2, '1'), feature(U2, '2')]
+			},
+			outline: null
+		});
+		return map;
+	}
+
+	const PROPERTY_TABLE = table(
+		['Katastriüksus', 'Eraldis', 'pindala (ha)'],
+		[
+			[U1, '1', '2,1'],
+			[U2, '1', '0,4'],
+			[U2, '2', '1'] // a "1" in the area column
+		]
+	);
+
+	function unitsOfLinks(container: HTMLElement): (string | undefined)[] {
+		return Array.from(container.querySelectorAll<HTMLElement>('button.stand-link')).map(
+			(button) => button.dataset.cadastralId
+		);
+	}
+
+	it("links each row's stand to its own unit", async () => {
+		const map = propertyMap();
+		const message = answer(PROPERTY_TABLE, { standsScope: PROPERTY });
+		const { container } = await render(Message, { props: { message, map } });
+		await tick();
+
+		expect(links(container)).toEqual(['1', '1', '2']);
+		expect(unitsOfLinks(container)).toEqual([U1, U2, U2]);
+		const unitCell = container.querySelector('tbody td');
+		expect(unitCell?.querySelector('button')).toBeNull(); // the cadastral number stays text
+
+		container.querySelectorAll<HTMLButtonElement>('button.stand-link')[1].click();
+		const highlighted = map.highlight?.geojson.features ?? [];
+		expect(highlighted.map((f) => f.properties?.cadastral_id)).toEqual([U2]);
+		expect(map.open).toBe(true);
+	});
+
+	it('has no links while the map shows something else', async () => {
+		const map = mapWithStands(A, '1', '2');
+		const message = answer(PROPERTY_TABLE, { standsScope: PROPERTY });
+		const { container } = await render(Message, { props: { message, map } });
+		await tick();
+		expect(links(container)).toEqual([]);
+	});
+});
+
 describe('long tables', () => {
 	const rows = Array.from({ length: 60 }, (_, i) => [`SJ1-${i + 1}`, '1,0']);
 	const LONG_TABLE = table(['Eraldis', 'pindala (ha)'], rows);

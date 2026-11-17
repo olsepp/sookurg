@@ -45,7 +45,7 @@
 	/** One listener for all stand links and table buttons, so re-renders need no re-binding. */
 	function onclick(event: MouseEvent) {
 		const action = tableAction(event.target);
-		if (action?.type === 'stand') map?.focusStand(action.name);
+		if (action?.type === 'stand') map?.focusStand(action.name, action.cadastralId);
 		else if (action?.type === 'toggle') {
 			if (expanded.has(action.index)) expanded.delete(action.index);
 			else expanded.add(action.index);

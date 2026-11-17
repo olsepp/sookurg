@@ -2,7 +2,7 @@
  * Enhance the tables of a rendered assistant answer, in the DOM (spec 05 §6, §7):
  * - every table scrolls sideways inside its own box;
  * - a long table shows its first `COLLAPSED_ROWS` body rows, with a button to show all;
- * - in stand tables, first-column cells that name a known stand become stand links.
+ * - in stand tables, the stand column's cells that name a known stand become stand links.
  *
  * Idempotent: it can run again on the same DOM with other options (a parcel change, a table
  * expanded), and also on fresh HTML after a re-render. Clicks are not handled here: the
@@ -34,12 +34,17 @@ export function enhanceTables(container: HTMLElement, options: EnhanceOptions): 
 }
 
 /** What a click inside the container asks for, if anything. */
-export type TableAction = { type: 'stand'; name: string } | { type: 'toggle'; index: number };
+export type TableAction =
+	/** `cadastralId`: the row's unit, in a property's stand table; otherwise undefined. */
+	{ type: 'stand'; name: string; cadastralId?: string } | { type: 'toggle'; index: number };
 
 export function tableAction(target: EventTarget | null): TableAction | null {
 	if (!(target instanceof Element)) return null;
 	const link = target.closest<HTMLElement>(`button.${LINK_CLASS}`);
-	if (link?.dataset.stand) return { type: 'stand', name: link.dataset.stand };
+	if (link?.dataset.stand) {
+		const { stand: name, cadastralId } = link.dataset;
+		return cadastralId ? { type: 'stand', name, cadastralId } : { type: 'stand', name };
+	}
 	const toggle = target.closest<HTMLElement>(`button.${TOGGLE_CLASS}`);
 	if (toggle?.dataset.table) return { type: 'toggle', index: Number(toggle.dataset.table) };
 	return null;
@@ -90,25 +95,33 @@ function collapse(
 }
 
 /**
- * Stand links: only in tables whose first header starts with "eraldis", only in the first
- * column (the same digits appear in other columns), only for exact stand names.
+ * Stand links, only for exact stand names, and only in a stand table: its first column
+ * header starts with "eraldis", or, in a property's stand table (spec 07 §9.2), the first is
+ * "Katastriüksus" and the second starts with "eraldis". Only that column links (the same
+ * digits appear in other columns). In a property's table each link carries its row's
+ * cadastral number, since the same stand name can be in two of the property's units.
  */
 function linkStands(table: HTMLTableElement, names: ReadonlySet<string> | null): void {
-	const header = table.tHead?.rows[0]?.cells[0]?.textContent ?? '';
-	const standTable = header.trim().toLowerCase().startsWith('eraldis');
+	const headers = Array.from(table.tHead?.rows[0]?.cells ?? [], (cell) =>
+		(cell.textContent ?? '').trim().toLowerCase()
+	);
+	const unitColumn = headers[0]?.startsWith('katastriüksus') ? 0 : -1;
+	const standColumn = headers[unitColumn + 1]?.startsWith('eraldis') ? unitColumn + 1 : -1;
 
 	for (const row of bodyRows(table)) {
-		const cell = row.cells[0];
+		const cell = standColumn >= 0 ? row.cells[standColumn] : row.cells[0];
 		if (!cell) continue;
 		const link = cell.querySelector<HTMLButtonElement>(`button.${LINK_CLASS}`);
 		const name = (link?.dataset.stand ?? cell.textContent ?? '').trim();
-		const wanted = standTable && names !== null && names.has(name);
+		const wanted = standColumn >= 0 && names !== null && names.has(name);
+		const unit = unitColumn >= 0 ? (row.cells[unitColumn]?.textContent ?? '').trim() : '';
 
 		if (wanted && !link) {
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.className = `${LINK_CLASS} cursor-pointer font-medium text-emerald-800 underline decoration-emerald-800/40 underline-offset-2 hover:decoration-emerald-800`;
 			button.dataset.stand = name;
+			if (unit) button.dataset.cadastralId = unit;
 			button.title = 'Näita kaardil';
 			button.textContent = name;
 			cell.replaceChildren(button);

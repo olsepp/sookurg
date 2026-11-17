@@ -140,7 +140,12 @@
   near); EELIS down → `protection.error` and the tool still succeeds with its cadastre data;
   the existing tests change only by the new field.
 
-### T5: Map endpoints (§7) · *needs T3*
+### T5: Map endpoints (§7) · *needs T3* · ✅ done (`64d2504`)
+> Done. Both return `{cadastral_id, geojson}`; the geojson is `protection.map_features` (§5.5
+> properties, no nulls), empty for nothing near, an unknown unit or a failed union. The
+> property endpoint measures against the property, so `relation`/`overlap_pct` differ from the
+> unit endpoint's (unit 20301:002:0961 alone only *borders* Taagepera mõisa park; property
+> 641740 *overlaps* it 7.1 %). T7: the property endpoint takes any unit; use the smallest.
 - `GET /api/map/protection/{cadastral_id}` and `GET /api/map/property-protection/{cadastral_id}`
   in `api/map.py`, logged like `map_stands`.
 - **Tests:** 200 with features for 21401:001:0123, empty for a unit with nothing near; 422; 503

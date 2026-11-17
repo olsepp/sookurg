@@ -15,6 +15,7 @@ import httpx
 import pytest
 from anthropic.types import TextBlock, ThinkingBlock, ToolUseBlock
 from fastapi.testclient import TestClient
+from shapely.geometry import shape
 
 from app import main as app_main
 from app.api.deps import get_anthropic_client, get_conversation_repo, get_user_repo
@@ -63,6 +64,11 @@ STANDS_FILTER = re.compile(
 )
 STANDS_IN_FILTER = re.compile(r"^katastri_nr IN \((?P<ids>[^)]*)\)$")
 ELEMENTS_FILTER = re.compile(r"^eraldis_id=(?P<id>\d+)$")
+NUMBER = r"-?\d+\.\d+"
+BBOX_FILTER = re.compile(
+    rf"^BBOX\(shape,(?P<minx>{NUMBER}),(?P<miny>{NUMBER}),(?P<maxx>{NUMBER}),(?P<maxy>{NUMBER}),"
+    r"'EPSG:4326'\)$"
+)
 QUOTED = re.compile(r"'([^']*)'")
 EMPTY = {"type": "FeatureCollection", "features": [], "numberMatched": 0}
 
@@ -177,10 +183,36 @@ def unit_stands(cadastral_id: str) -> list[dict]:
     ]
 
 
+@functools.cache
+def eelis_features(layer: str) -> list[tuple[tuple[float, float, float, float], dict]]:
+    """Every saved feature of an EELIS layer (``eelis/<layer>_<sample>.json``, all samples,
+    deduplicated by feature ID), with its bounding box: the fake service's table."""
+    features: dict[str, dict] = {}
+    for path in sorted((FIXTURES / "eelis").glob(f"{layer}_*.json")):
+        if path.stem.rsplit("_", 1)[0] != layer:  # kr_yksikobjekti_* vs kr_yksikobjektid_*
+            continue
+        for feature in json.loads(path.read_bytes())["features"]:
+            features.setdefault(feature["id"], feature)
+    return [(shape(f["geometry"]).bounds, f) for f in features.values()]
+
+
+def eelis_query(layer: str, match: re.Match) -> dict:
+    """Emulates ``BBOX``: every saved feature whose bounding box meets the requested box."""
+    minx, miny, maxx, maxy = (float(match[k]) for k in ("minx", "miny", "maxx", "maxy"))
+    return collection(
+        [
+            f
+            for (fminx, fminy, fmaxx, fmaxy), f in eelis_features(layer)
+            if fminx <= maxx and fmaxx >= minx and fminy <= maxy and fmaxy >= miny
+        ]
+    )
+
+
 def fixture_server(request: httpx.Request) -> httpx.Response:
-    """Answers cadastre and forest register requests from tests/fixtures/, like GeoServer:
-    unknown units and stands give an empty FeatureCollection. Only the filters our tools
-    send are understood; anything else is a 400. Emulates ``propertyName`` and ``count``."""
+    """Answers cadastre, forest register and EELIS requests from tests/fixtures/, like
+    GeoServer: unknown units and stands give an empty FeatureCollection. Only the filters our
+    tools send are understood; anything else is a 400. Emulates ``propertyName``, ``count``
+    and, for EELIS, ``BBOX``."""
     params = request.url.params
     layer = params.get("typeNames", "")
     cql = params.get("CQL_FILTER")
@@ -205,6 +237,8 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
         data = collection([f for id_ in QUOTED.findall(m["ids"]) for f in unit_stands(id_)])
     elif layer == "metsaregister:eraldis_element" and cql and (m := ELEMENTS_FILTER.match(cql)):
         data = fixture_or_empty(f"metsaregister/eraldis_element_{m['id']}.json")
+    elif layer.startswith("eelis:") and cql and (m := BBOX_FILTER.match(cql)):
+        data = eelis_query(layer.removeprefix("eelis:"), m)
     else:
         return httpx.Response(400, text=f"unexpected request: {request.url}")
     data = with_count(select_properties(data, params.get("propertyName")), params.get("count"))

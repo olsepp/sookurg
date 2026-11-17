@@ -4,6 +4,9 @@ What the two public map-data services (WFS) actually return, checked against the
 Read this before building or changing a tool. Sample responses are saved as test fixtures in
 [backend/tests/fixtures/](../backend/tests/fixtures/).
 
+Nature protection (EELIS, a third WFS service, checked 2026-11-17) is in
+[§6](#6-nature-protection-eelis-keskkonnaagentuur).
+
 Both services are GeoServer WFS 2.0.0 on `gsavalik.envir.ee`. Both return GeoJSON with
 `outputFormat=application/json` and are UTF-8. With `srsName=EPSG:4326`, coordinates come as
 `[longitude, latitude]` (e.g. `[24.494, 58.210]`), ready for a web map. No result cap is
@@ -255,3 +258,119 @@ that URL; WMTS capabilities at `https://tiles.maaamet.ee/tm/wmts?service=WMTS&re
 - **TMS y-axis** (counted from the bottom): the sample parcel's zoom-10 tile is
   `kaart@GMC/10/581/716.png`; the XYZ index 307 returns an empty 116-byte PNG. Zoom 18 works.
 - `Access-Control-Allow-Origin: *`, `Cache-Control: max-age=432000` (5 days).
+
+## 6. Nature protection: EELIS (Keskkonnaagentuur)
+
+Checked 2026-11-17 (spec 08). This is the WFS of the Estonian Nature Information System (EELIS):
+
+```
+https://gsavalik.envir.ee/geoserver/eelis/ows?service=WFS&version=2.0.0
+  &request=GetFeature&typeNames=eelis:kr_kaitseala
+  &outputFormat=application/json&srsName=EPSG:4326
+  &CQL_FILTER=BBOX(shape,24.4857,58.1520,24.5314,58.2124,'EPSG:4326')
+```
+
+- GeoServer WFS 2.0.0, 103 feature types, GeoJSON as above (`[lon, lat]` with
+  `srsName=EPSG:4326`). Licence CC BY 4.0, attributed to Keskkonnaagentuur unless a layer says
+  otherwise. The same service has a WMS; we use the WFS (the bot needs the attributes, the map
+  popup the shapes).
+- **No layer carries a cadastral number**, so the query is spatial. The geometry field is `shape`
+  in all 10 layers we use, and `BBOX(shape,minLon,minLat,maxLon,maxLat,'EPSG:4326')` works in
+  CQL (lon/lat order with the CRS given). Each layer answers in 0.1–0.6 s.
+- **A box returns whole features**, not cut to the box: a hoiuala along a river comes in full.
+  Largest so far: Ihamaru-Tilleoru loodusala 392 KB, Ahja jõe hoiuala 295 KB, Luitemaa
+  piiranguvöönd 165 KB, Hilba jõe hoiuala 152 KB (compact JSON, one feature each).
+- The box also catches features that don't come near the land, so the backend measures the
+  real overlap and distance with shapely (spec 08 §5.3). It is even a little generous: three
+  saved features lie up to 0.0003° (~20 m) outside the box asked for (probably the box grows
+  when the service turns it into its own grid). The fake WFS keeps to the box exactly.
+
+### 6.1 Layers and fields
+
+All layers also have `sys_id`, `versioon`, `id` and sometimes admin fields (`aluskaart`); not
+needed, except `id` to link zones (below). The GeoServer feature ID (`kr_kaitseala.578`) is
+unique within a layer.
+
+| Layer | What | Geometry | Fields we use |
+| --- | --- | --- | --- |
+| `kr_kaitseala` | kaitseala (nature reserve, landscape protection area, national park, protected park, older forms) | (Multi)Polygon | `id`, `nimi`, `tyyp`, `kr_kood` (`KLO1000282`), `valitseja` (Keskkonnaamet) |
+| `kr_looduslik_skv`, `kr_hooldatav_skv` | sihtkaitsevöönd, natural / managed | (Multi)Polygon | `nimi` ("Luitemaa LKA, Luidete skv."), `tyyp` (`KLKA;S`, `KLKA;H`), `kr_kood`, `valitseja`, `ala_id` |
+| `kr_piirang` | piiranguvöönd | (Multi)Polygon | as the zones above; `tyyp` `KLKA;P` |
+| `kr_hoiuala` | hoiuala | (Multi)Polygon | `nimi`, `kr_kood` (`KLO2000250`), `valitseja`; `tyyp` is always `H` |
+| `kr_loodusala`, `kr_linnuala` | Natura 2000 site: habitats / birds | (Multi)Polygon | `nimi`, `kr_kood` (`RAH0000615`), `rah_kood` (EU site code, `EE0040351`); no `valitseja`; `tyyp` `7` / `6` |
+| `kr_vep` | vääriselupaik (key habitat) | (Multi)Polygon | `nimi` ("VEP nr.152066"), `kr_kood`, `staatus`, `veptyyp` ("Männikud ja männisegametsad"); also `tyyp` "Vääriselupaik" and `vepkaasnev` (null so far) |
+| `kr_yksikobjektid` | kaitstav looduse üksikobjekt (protected tree, boulder, spring…) | **Point or Polygon** | `id`, `nimi` ("Karu käpajälgedega mänd"), `tyyp` ("üksikpuu (puu)", "rändrahn (rändrahn)", "allikas (pinnavorm)"; 1,065 rows), `kr_kood`, `valitseja` |
+| `kr_yksikobjekti_kaitsetsoon` | the protection zone around an object | Polygon | `nimi` ("Varangu Siniallikate piiranguvöönd"), `ala_id`, `voond_ulat` (zone width in m: 50, 10, **or null**) |
+
+- **`ala_id` links a zone to its kaitseala's `id`** (the Luitemaa skv and pv zones →
+  473975017, Luitemaa looduskaitseala). Zones exist for `KLKA`, `KMKA` (Uulu-Võiste MKA, Leina
+  skv., `KMKA;S`) and `KRP`. In `kr_yksikobjekti_kaitsetsoon`, `ala_id` is the object's `id`
+  (Põdra kivi's zone → 856).
+- **`kr_kaitseala.tyyp`** in 841 rows: `KP` 318 (kaitsealune park), `KLKA` 245
+  (looduskaitseala), `KMKA` 150 (maastikukaitseala), `VP` 61, `PS` 57, `KRP` 6 (rahvuspark),
+  `VK` 4. `VP` and `PS` are mostly old parks, groups of old trees and avenues ("Meeksi park",
+  "Jõepere põlispuud"); `VK` is mixed ("Kivisaare liigikaitseala", "Võhandu jõe ürgorg"). Their
+  exact meaning is unknown; we label them "kaitseala".
+- **Protected objects are not always points:** "Kullamäe männid" (a group of pines, `tyyp`
+  "puuderühm, salu (puu)", near 10501:001:0003) is a Polygon, and its zone has `voond_ulat`
+  null.
+- **`kr_vep.staatus`:** "On kehtiv leping" 463, "Ei ole kehtivat lepingut" 17,015 of 17,478.
+- A loodusala and a linnuala often cover the same area under the same `rah_kood` (Luitemaa,
+  EE0040351).
+
+### 6.2 Samples
+
+Fixtures: `eelis/<layer>_<sample>.json` (layer without `eelis:`), the full responses of all 10
+layers for the land's bounding box grown by 600 m (a margin over the 500 m radius), empty ones
+included. 1.4 MB in all: 21401-001-0123 483 KB, 149838 903 KB, 641740 50 KB, 10501-001-0003
+6 KB. The fake WFS emulates `BBOX` over them.
+
+| Sample | Land | In the box |
+| --- | --- | --- |
+| `21401-001-0123` | unit 21401:001:0123 (state forest, Surju), 628.7 ha | Luitemaa LKA and Uulu-Võiste MKA, 3 looduslikud + 5 hooldatavad skv, 2 pv, Luitemaa hoiuala, Luitemaa and Uulu-Võiste loodusala, Luitemaa linnuala, 46 VEPs |
+| `149838` | property 149838 (union of 28401:001:0640, 35402:002:0664, 35402:003:0542), 33.0 ha | Ihamaru LKA with a skv and a pv, Ahja jõe, Hilba jõe and Palojärve hoiuala, Ihamaru-Tilleoru and Palojärve loodusala, 19 VEPs, a boulder and its zone |
+| `641740` | property 641740 (union of 20301:002:0961, 0962, 0963), 3.6 ha | Taagepera mõisa park (`KP`), Pilpa LKA and its skv, 5 VEPs |
+| `10501-001-0003` | unit 10501:001:0003 (private), 10.4 ha | 1 VEP, Kullamäe männid (Polygon) and its zone |
+
+Measured with shapely in local metres (spec 08 §5.3), within 500 m:
+
+| Land | Overlaps | Borders (slivers) | Nearby |
+| --- | --- | --- | --- |
+| 21401:001:0123 | Luitemaa LKA 99.7 %; skv Vanamänniku 48.6 %, Luidete 36.4 %, Tolkuse 11.1 %, Kükametsa 3.6 %; Luitemaa loodusala and linnuala 99.7 %; 39 VEPs | Maasikaraba skv (34 m²) | Luitemaa pv and hoiuala (20 m), Uulu-Võiste MKA, its Leina skv and loodusala (140 m), Piirumi skv (430 m), 7 VEPs |
+| property 149838 | none | Ahja jõe hoiuala (784 m²), Hilba jõe hoiuala (206 m²), Ihamaru-Tilleoru loodusala (990 m²), Ihamaru LKA and skv (touch) | Palojärve hoiuala and loodusala (430 m), 3 VEPs |
+| property 641740 | Taagepera mõisa park 7.1 % (2,580 m²) | | Pilpa LKA and skv (100 m), 1 VEP |
+| 10501:001:0003 | | | 1 VEP (70 m) |
+
+The boulder near 149838 and Kullamäe männid near 10501:001:0003 are in the 600 m box but more
+than 500 m away.
+
+### 6.3 Overlap or border: the 5 m edge
+
+**Boundaries drawn along the same line overlap by slivers**: a protected area's outline and a
+cadastral unit's differ by a few metres, so the area "overlaps" the unit by a strip of up to
+~1,000 m² (property 149838). A minimum area can't tell that from a real overlap; how far the
+area reaches into the land mostly can. Spec 08 counts an area as overlapping only if it meets
+the land shrunk inward by 5 m (`PROTECTION_EDGE_M`).
+
+Checked on all cadastral units around the three samples with areas (1,032 unit × area pairs
+within 5 m of each other; how deep the area reaches into the unit, by bisection on
+`land.buffer(-d)`):
+
+- Below 2 m: 257 pairs (touching lines and thin slivers). 50 m or more: 397 (real overlaps).
+  In between the depths are **spread out, with no clear gap**: 2–5 m 145 pairs, 5–10 m 79,
+  10–50 m 154.
+- Slivers are 2–3.5 m wide on average (2 × area / perimeter of the intersection) but reach
+  up to ~8 m deep at points: 35402:002:0050 (Sandri) × Hilba jõe hoiuala is 5.1 m deep,
+  2,445 m² in 5 pieces, mean width 2.1 m → **sorted as overlaps**, though it looks like a sliver.
+- **Property 641740's overlap is such a strip too:** Taagepera mõisa park meets units 0961, 0962
+  and 0963 in strips 2.8–4.6 m wide on average, at most 3.2, 7.4 and 6.7 m deep. For the
+  property it is `overlaps` (7.1 %, via 0962 and 0963); unit 20301:002:0961 on its own has it as
+  `borders` (3.2 m deep, 6.6 % of a 0.2 ha unit). Whether the park really reaches into these
+  units can't be told from the data.
+- 35402:002:0664 (Ronni, in 149838) × Hilba jõe hoiuala: 3.1 m deep, mean width 1.8 m →
+  `borders`, as intended.
+
+No other value separates the cases clearly better (a sliver at 5.1 m, a possibly real overlap
+at 3.2 m), so **5 m stays** (spec 08 §13.2). The bot reports the share, so such a strip shows
+as a small percentage. A later step could judge by the intersection's mean width instead of its
+depth.

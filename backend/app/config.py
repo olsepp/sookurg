@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     protection_edge_m: float = 5  # reaching no further into the land than this: borders
     max_protection_areas: int = 15  # areas listed for the model
     max_protection_objects: int = 10  # protected objects listed for the model
+    max_protection_species: int = 10  # protected species listed for the model (spec 09)
+    # A compensation zone at least this much inside the public areas is in_listed_area
+    protection_listed_area_share: float = 0.9
 
     # Database (accounts and chat history). Nothing connects at startup, so the app still
     # starts without Postgres; endpoints that need it answer 503.

@@ -269,8 +269,10 @@ async def test_10501_001_0003_has_one_key_habitat_nearby(settings) -> None:
         "with_contract": 0,
     }
     assert result["objects"] == []
-    (habitat,) = features["features"]
+    habitat, *others = features["features"]
     assert habitat["properties"]["kind"] == "key_habitat"
+    # and a species site and three compensation zones (spec 09)
+    assert {f["properties"]["kind"] for f in others} == {"species_site", "compensation_zone"}
     assert habitat["properties"]["distance_m"] == pytest.approx(70, abs=10)
 
 
@@ -596,12 +598,17 @@ async def test_map_features_of_zones_name_their_protected_area(settings) -> None
         "contract",
         "habitat_type",
         "zone_width_m",
+        "species_latin",
+        "taxon",
+        "observed",
+        "area_type",
+        "in_listed_area",
         "relation",
         "distance_m",
         "overlap_pct",
     }
     assert all(set(p) <= allowed for p in props)
-    assert len(props) == 14 + 39 + 7
+    assert len(props) == 14 + 39 + 7 + 18 + 36  # + species sites and compensation zones
 
 
 async def test_nothing_near_gives_an_empty_collection(settings) -> None:

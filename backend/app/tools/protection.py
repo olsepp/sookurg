@@ -1,5 +1,6 @@
 """Nature protection near a piece of land: protected areas, their zones, Natura 2000 sites, key
-habitats and protected objects from EELIS (Keskkonnaagentuur), spec 08 §5.
+habitats and protected objects from EELIS (Keskkonnaagentuur), spec 08 §5; the sites of
+category III protected species and forest compensation zones, spec 09 §5.
 
 Not a tool of its own: ``get_cadastral_unit`` and ``get_property`` add ``summary`` to their
 results, and the map endpoints send ``map_features``. Layers and fields:
@@ -14,7 +15,8 @@ lookup (``WfsError``): a partial answer could make "nothing protected" out of a 
 import asyncio
 import logging
 import math
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
 
@@ -35,6 +37,8 @@ Kind = Literal[
     "object",
     "object_zone",
     "key_habitat",
+    "species_site",
+    "compensation_zone",
     "strict_zone",
     "limited_zone",
     "protected_area",
@@ -55,6 +59,7 @@ class Layer:
     name: str  # the EELIS feature type without the ``eelis:`` prefix
     kind: Kind
     zone: str | None = None  # strict zones: "looduslik" / "hooldatav"
+    group: str | None = None  # species sites: "loomad" / "taimed" / "seened ja samblikud"
 
     @property
     def type_name(self) -> str:
@@ -66,6 +71,10 @@ LAYERS: tuple[Layer, ...] = (
     Layer("kr_yksikobjektid", "object"),
     Layer("kr_yksikobjekti_kaitsetsoon", "object_zone"),
     Layer("kr_vep", "key_habitat"),
+    Layer("kr_loomad_iii", "species_site", group="loomad"),
+    Layer("kr_taimed_iii", "species_site", group="taimed"),
+    Layer("kr_seened_samblikud_iii", "species_site", group="seened ja samblikud"),
+    Layer("toetus_mets", "compensation_zone"),
     Layer("kr_looduslik_skv", "strict_zone", zone="looduslik"),
     Layer("kr_hooldatav_skv", "strict_zone", zone="hooldatav"),
     Layer("kr_piirang", "limited_zone"),
@@ -79,6 +88,8 @@ LABELS: dict[Kind, str] = {
     "object": "kaitstav looduse üksikobjekt",  # used only when the object has no type
     "object_zone": "üksikobjekti kaitsetsoon",
     "key_habitat": "vääriselupaik",
+    "species_site": "kaitsealuse liigi leiukoht",  # used only when the site has no name
+    "compensation_zone": "metsatoetuse vöönd",  # used only when the zone has no voond_liik
     "strict_zone": "sihtkaitsevöönd",
     "limited_zone": "piiranguvöönd",
     "protected_area": "kaitseala",  # used for VP, PS, VK and anything unknown
@@ -105,6 +116,11 @@ AREA_KINDS: frozenset[Kind] = frozenset(
 )
 ZONE_KINDS: frozenset[Kind] = frozenset({"strict_zone", "limited_zone"})
 NATURA_KINDS: frozenset[Kind] = frozenset({"natura_habitats", "natura_birds"})
+# The public area layers a compensation zone is compared with (spec 09 §5.2). Natura sites
+# don't count: they say nothing about a zone.
+LISTED_AREA_KINDS: frozenset[Kind] = frozenset(
+    {"strict_zone", "limited_zone", "protected_area", "conservation_area"}
+)
 RELATION_ORDER: dict[Relation, int] = {"overlaps": 0, "borders": 1, "nearby": 2}
 VALID_CONTRACT = "On kehtiv leping"
 
@@ -224,6 +240,49 @@ def land_shape(geometry: dict) -> BaseGeometry | None:
     return None if land is None or land.is_empty or land.area == 0 else land
 
 
+# --- Fields of the species and compensation layers (spec 09 §5.2) ------------------------------
+
+SPECIES_NAME = re.compile(r"^(?P<latin>.*\S)\s*\((?P<name>[^()]*\S[^()]*)\)$")
+TAXON_CODE = re.compile(r"^\d+\s*")
+OBSERVED_DAY = re.compile(r"^(\d{4})\.(\d{2})\.(\d{2})$")
+OBSERVED_YEAR = re.compile(r"^\d{4}$")
+
+
+def species_names(nimi: object) -> tuple[str | None, str | None]:
+    """``nimi`` "Ficedula parva (väike-kärbsenäpp)" -> ("väike-kärbsenäpp", "Ficedula parva"):
+    the Estonian name and the Latin one. Without brackets: the whole ``nimi`` and None."""
+    if not isinstance(nimi, str) or not nimi.strip():
+        return None, None
+    nimi = nimi.strip()
+    if m := SPECIES_NAME.match(nimi):
+        return m["name"].strip(), m["latin"]
+    return nimi, None
+
+
+def taxon(tyyp: object) -> str | None:
+    """``tyyp`` "424 Linnud" -> "linnud": the taxon group without its code, in lower case."""
+    if not isinstance(tyyp, str):
+        return None
+    return TAXON_CODE.sub("", tyyp.strip()).strip().lower() or None
+
+
+def observed(vaatluskpv: object) -> str | None:
+    """``vaatluskpv`` "2022.04.19" -> "2022-04-19", "2009" -> "2009"; anything else None."""
+    if not isinstance(vaatluskpv, str):
+        return None
+    value = vaatluskpv.strip()
+    if m := OBSERVED_DAY.match(value):
+        return "-".join(m.groups())
+    return value if OBSERVED_YEAR.match(value) else None
+
+
+def listed_share(zone: BaseGeometry, listed: BaseGeometry | None) -> float:
+    """How much of a compensation zone (local metres) lies in the union of the public areas."""
+    if listed is None or zone.area == 0:
+        return 0.0
+    return zone.intersection(listed).area / zone.area
+
+
 # --- The lookup -------------------------------------------------------------------------------
 
 
@@ -234,6 +293,9 @@ class Found:
     layer: Layer
     feature: dict
     measure: Measure
+    # Compensation zones: at least PROTECTION_LISTED_AREA_SHARE of the zone lies in the public
+    # areas found (spec 09 §5.2). None for every other kind.
+    in_listed_area: bool | None = None
 
     @property
     def kind(self) -> Kind:
@@ -253,11 +315,41 @@ class Found:
                 return kind.split(" (")[0].strip()
         if self.kind == "protected_area":
             return PROTECTED_AREA_TYPES.get(props.get("tyyp"), LABELS["protected_area"])
+        if self.kind == "species_site":
+            return self.species or LABELS["species_site"]
+        if self.kind == "compensation_zone":
+            zone = props.get("voond_liik")
+            if isinstance(zone, str) and zone.strip():
+                return zone.strip().lower()
         return LABELS[self.kind]
 
     @property
+    def name(self) -> str | None:
+        """A species site's Estonian name, a compensation zone's "<scheme> <year>" ("Natura
+        metsatoetus 2026"), else ``nimi``."""
+        props = self.props
+        if self.kind == "species_site":
+            return self.species
+        if self.kind == "compensation_zone":
+            parts = [str(props[key]) for key in ("tyyp", "aasta") if props.get(key)]
+            return " ".join(parts) or None
+        return props.get("nimi")
+
+    @property
     def code(self) -> str | None:
+        """``kr_kood`` (Natura: ``rah_kood``). None for species sites and compensation zones:
+        their codes name a record, not anything a reader could look up (spec 09 §6)."""
+        if self.kind in ("species_site", "compensation_zone"):
+            return None
         return self.props.get("rah_kood" if self.kind in NATURA_KINDS else "kr_kood")
+
+    @property
+    def species(self) -> str | None:
+        return species_names(self.props.get("nimi"))[0]
+
+    @property
+    def species_latin(self) -> str | None:
+        return species_names(self.props.get("nimi"))[1]
 
 
 @dataclass(frozen=True)
@@ -309,6 +401,7 @@ async def lookup(land_geometry: dict, deps: ToolDeps) -> Protection | None:
     lat0 = (land84.bounds[1] + land84.bounds[3]) / 2
     land = Land.of(to_local(land84, lat0), edge)
     found: list[Found] = []
+    shapes: list[BaseGeometry] = []  # each found feature in local metres
     names: dict[str, dict[object, str]] = {}
     for layer, result in zip(LAYERS, results, strict=True):
         names[layer.name] = {
@@ -321,6 +414,19 @@ async def lookup(land_geometry: dict, deps: ToolDeps) -> Protection | None:
                 continue
             if (m := measure(land, local, radius, edge)) is not None:
                 found.append(Found(layer, feature, m))
+                shapes.append(local)
+
+    # Compensation zones in a public area, or not (spec 09 §5.2). An area containing a zone is
+    # never farther from the land than the zone, so it is among the found.
+    listed = [g for f, g in zip(found, shapes, strict=True) if f.kind in LISTED_AREA_KINDS]
+    listed_union = shapely.union_all(listed) if listed else None
+    share = settings.protection_listed_area_share
+    found = [
+        replace(f, in_listed_area=listed_share(g, listed_union) >= share)
+        if f.kind == "compensation_zone"
+        else f
+        for f, g in zip(found, shapes, strict=True)
+    ]
     return Protection(
         found=tuple(found),
         land_m2=land.area_m2,
@@ -349,11 +455,18 @@ async def for_tool(land_geometry: dict | None, deps: ToolDeps) -> tuple[dict | N
 
 
 def summary(protection: Protection, settings: Settings) -> dict:
-    """The compact result for Claude: areas, key habitat counts and protected objects. Never
-    geometry, ``sys_id``, ``id``, ``versioon`` or ``aluskaart``."""
+    """The compact result for Claude: areas, key habitat counts, protected objects, forest
+    compensation zones and protected species. Never geometry, ``sys_id``, ``id``,
+    ``versioon``, ``aluskaart``, ``liik_id`` or a species site's ``kr_kood``."""
     areas = sorted((f for f in protection.found if f.kind in AREA_KINDS), key=area_order)
     objects = object_entries(protection)
     max_areas, max_objects = settings.max_protection_areas, settings.max_protection_objects
+    zones = [f for f in protection.found if f.kind == "compensation_zone"]
+    zones_on_land = sorted(
+        (f for f in zones if f.measure.relation == "overlaps"), key=lambda f: -f.measure.overlap_m2
+    )
+    species, species_nearby = species_entries(protection)
+    max_species = settings.max_protection_species
     return {
         "radius_m": settings.protection_radius_m,
         "areas": [area_entry(protection, f) for f in areas[:max_areas]],
@@ -361,6 +474,14 @@ def summary(protection: Protection, settings: Settings) -> dict:
         "key_habitats": key_habitats(protection),
         "objects": objects[:max_objects],
         "objects_truncated": len(objects) > max_objects,
+        # Only the ones on the land: the others lie on neighbours' units (spec 09 §6)
+        "compensation_zones": [
+            compensation_entry(protection, f) for f in zones_on_land[:max_areas]
+        ],
+        "compensation_zones_nearby": len(zones) - len(zones_on_land),
+        "species": species[:max_species],
+        "species_truncated": len(species) > max_species,
+        "species_nearby": species_nearby,
         "source": SOURCE,
         "fetched_at": utc_timestamp(protection.fetched_at),
     }
@@ -438,6 +559,53 @@ def object_entries(protection: Protection) -> list[dict]:
     ]
 
 
+def compensation_entry(protection: Protection, found: Found) -> dict:
+    props, m = found.props, found.measure
+    return {
+        "zone": found.label,
+        "scheme": props.get("tyyp"),
+        "area_type": props.get("ala_tyyp"),
+        "year": props.get("aasta"),
+        "overlap_pct": protection.overlap_pct(found),
+        "overlap_ha": round(m.overlap_m2 / 10_000, 2),
+        "in_listed_area": found.in_listed_area,
+    }
+
+
+def species_entries(protection: Protection) -> tuple[list[dict], int]:
+    """One entry per species with a site on the land: its largest share and its latest
+    observation, largest share first. And how many species have sites only nearby (or
+    bordering). A species is known by its Latin name, else its Estonian one; several species
+    can share one site, one species can have several sites (spec 09 §6)."""
+    sites = [f for f in protection.found if f.kind == "species_site"]
+    on_land: dict[str, dict] = {}
+    for site in sites:
+        if site.measure.relation != "overlaps":
+            continue
+        pct, seen = protection.overlap_pct(site), observed(site.props.get("vaatluskpv"))
+        entry = on_land.setdefault(
+            species_key(site),
+            {
+                "species": site.label,
+                "species_latin": site.species_latin,
+                "group": site.layer.group,
+                "taxon": taxon(site.props.get("tyyp")),
+                "overlap_pct": pct,
+                "observed": seen,
+            },
+        )
+        entry["overlap_pct"] = max(entry["overlap_pct"], pct)
+        if seen is not None and (entry["observed"] is None or seen > entry["observed"]):
+            entry["observed"] = seen  # "2022-04-19" and "2009" compare right as text
+    nearby = {species_key(f) for f in sites if f.measure.relation != "overlaps"} - set(on_land)
+    entries = sorted(on_land.values(), key=lambda e: (-e["overlap_pct"], e["species"]))
+    return entries, len(nearby)
+
+
+def species_key(site: Found) -> str:
+    return site.species_latin or site.label
+
+
 # --- For the map (spec 08 §5.5) -----------------------------------------------------------------
 
 
@@ -470,10 +638,18 @@ def map_properties(protection: Protection, found: Found) -> dict:
         "habitat_type": props.get("veptyyp") if found.kind == "key_habitat" else None,
         "zone_width_m": props.get("voond_ulat") if found.kind == "object_zone" else None,
     }
+    if found.kind == "species_site":  # spec 09 §7.1
+        optional |= {
+            "species_latin": found.species_latin,
+            "taxon": taxon(props.get("tyyp")),
+            "observed": observed(props.get("vaatluskpv")),
+        }
+    if found.kind == "compensation_zone":
+        optional |= {"area_type": props.get("ala_tyyp"), "in_listed_area": found.in_listed_area}
     return {
         "kind": found.kind,
         "label": found.label,
-        "name": props.get("nimi"),
+        "name": found.name,
         **{key: value for key, value in optional.items() if value is not None},
         "relation": m.relation,
         "distance_m": m.distance_m,

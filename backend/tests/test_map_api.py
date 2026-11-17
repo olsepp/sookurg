@@ -306,7 +306,7 @@ def test_protection_of_a_unit(api, deps, wfs_requests, app_logs) -> None:
     assert set(body) == {"cadastral_id", "geojson"}
     assert body["cadastral_id"] == STATE
     features = body["geojson"]["features"]
-    assert len(features) == 60
+    assert len(features) == 60 + 18 + 36  # + species sites and compensation zones (spec 09)
     names = {f["properties"]["name"]: f["properties"] for f in features}
     lka = names["Luitemaa looduskaitseala"]
     assert (lka["kind"], lka["label"], lka["relation"], lka["overlap_pct"]) == (
@@ -315,9 +315,9 @@ def test_protection_of_a_unit(api, deps, wfs_requests, app_logs) -> None:
         "overlaps",
         99.7,
     )
-    assert len(eelis_urls(wfs_requests)) == 10  # one per layer
+    assert len(eelis_urls(wfs_requests)) == 14  # one per layer
     (log,) = app_logs("map_protection")
-    assert (log["cadastral_id"], log["feature_count"], log["status"]) == (STATE, 60, 200)
+    assert (log["cadastral_id"], log["feature_count"], log["status"]) == (STATE, 114, 200)
     assert isinstance(log["duration_ms"], int)
 
 
@@ -358,11 +358,11 @@ def test_property_protection_of_a_unit_without_a_property(api, deps, app_logs) -
     unit = api.get("/api/map/protection/35402:003:0543")
     assert own.status_code == 200
     assert own.json() == unit.json()
-    assert len(own.json()["geojson"]["features"]) == 2
+    assert len(own.json()["geojson"]["features"]) == 6  # 2 areas, 4 species sites
     (log,) = app_logs("map_property_protection")
     assert (log["cadastral_id"], log["feature_count"], log["status"]) == (
         "35402:003:0543",
-        2,
+        6,
         200,
     )
 
@@ -418,7 +418,7 @@ async def test_a_tool_run_and_the_unit_endpoint_share_the_eelis_requests(
     app.dependency_overrides[get_tool_deps] = lambda: deps
     assert api.get(f"/api/map/protection/{STATE}").status_code == 200
     urls = eelis_urls(wfs_requests)
-    assert len(urls) == len(set(urls)) == 10
+    assert len(urls) == len(set(urls)) == 14
 
 
 async def test_a_tool_run_and_the_property_endpoint_share_the_eelis_requests(
@@ -429,4 +429,4 @@ async def test_a_tool_run_and_the_property_endpoint_share_the_eelis_requests(
     app.dependency_overrides[get_tool_deps] = lambda: deps
     assert api.get("/api/map/property-protection/20301:002:0961").status_code == 200
     urls = eelis_urls(wfs_requests)
-    assert len(urls) == len(set(urls)) == 10
+    assert len(urls) == len(set(urls)) == 14

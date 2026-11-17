@@ -430,3 +430,32 @@ async def test_a_tool_run_and_the_property_endpoint_share_the_eelis_requests(
     assert api.get("/api/map/property-protection/20301:002:0961").status_code == 200
     urls = eelis_urls(wfs_requests)
     assert len(urls) == len(set(urls)) == 14
+
+
+def test_protection_of_aneli_has_its_zone_and_species_sites(api, deps) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    response = api.get("/api/map/protection/81501:004:0038")
+
+    assert response.status_code == 200
+    features = response.json()["geojson"]["features"]
+    overlapping = [f["properties"] for f in features if f["properties"]["relation"] == "overlaps"]
+    assert sorted((p["kind"], p["label"]) for p in overlapping) == [
+        ("compensation_zone", "sihtkaitsevöönd"),
+        ("species_site", "harilik kopsusamblik"),
+        ("species_site", "väike-kärbsenäpp"),
+    ]
+    zone = next(p for p in overlapping if p["kind"] == "compensation_zone")
+    assert (zone["name"], zone["area_type"], zone["in_listed_area"]) == (
+        "Natura metsatoetus 2026",
+        "SKV väljaspool Natura",
+        False,
+    )
+    bird = next(p for p in overlapping if p["label"] == "väike-kärbsenäpp")
+    assert (bird["species_latin"], bird["taxon"], bird["observed"]) == (
+        "Ficedula parva",
+        "linnud",
+        "2022-04-19",
+    )
+    # Property scope gives the same: ANELI is a one-unit property
+    whole = api.get("/api/map/property-protection/81501:004:0038")
+    assert whole.json()["geojson"] == response.json()["geojson"]

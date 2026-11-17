@@ -396,3 +396,22 @@ async def test_eelis_down_leaves_the_cadastre_data(settings) -> None:
     assert output.model_result["protection"] == protection.unavailable()
     assert [c.source for c in output.citations] == [SOURCE]
     assert [u.layer for u in output.map] == ["parcel", "property"]
+
+
+async def test_aneli_by_property_number(settings) -> None:
+    output, _ = await run_input({"cadastral_id": "", "property_id": "2333908"}, settings)
+    result = output.model_result
+
+    assert result["property_id"] == "2333908"
+    assert result["unit_count"] == 1
+    land = load_fixture("kataster/kinnistu_2333908.json")["features"]
+    assert without_time(result["protection"]) == await expected_protection(land, settings)
+    protection_ = result["protection"]
+    (zone,) = protection_["compensation_zones"]
+    assert zone["in_listed_area"] is False
+    assert zone["overlap_pct"] == pytest.approx(13.1, abs=0.2)
+    assert [s["species"] for s in protection_["species"]] == [
+        "väike-kärbsenäpp",
+        "harilik kopsusamblik",
+    ]
+    assert output.citations[1:] == (EELIS,)

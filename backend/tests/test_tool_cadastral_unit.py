@@ -380,3 +380,28 @@ async def test_a_unit_without_geometry_has_no_protection(settings) -> None:
     assert output.model_result["protection"] is None
     assert not any(is_eelis(r) for r in requests)
     assert output.citations == (CADASTRE,)
+
+
+# --- Species sites and compensation zones (spec 09 §6) ------------------------------------------
+
+
+async def test_aneli_has_a_zone_not_on_the_public_layers_and_two_species(deps) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "81501:004:0038"}, deps)
+    result = output.model_result["protection"]
+
+    (zone,) = result["compensation_zones"]
+    assert (zone["zone"], zone["area_type"], zone["in_listed_area"]) == (
+        "sihtkaitsevöönd",
+        "SKV väljaspool Natura",
+        False,
+    )
+    assert zone["overlap_pct"] == pytest.approx(13.1, abs=0.2)
+    assert result["compensation_zones_nearby"] == 6
+    assert [(s["species"], s["group"]) for s in result["species"]] == [
+        ("väike-kärbsenäpp", "loomad"),
+        ("harilik kopsusamblik", "seened ja samblikud"),
+    ]
+    assert result["species_nearby"] == 2
+    # Nothing from the public area layers on the land, but the lookup found something
+    assert [a["relation"] for a in result["areas"]] == ["nearby"]
+    assert output.citations[1:] == (EELIS,)

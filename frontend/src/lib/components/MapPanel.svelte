@@ -59,7 +59,8 @@
 		splitProtection,
 		type ProtectionFeature,
 		type ProtectionKind,
-		type ProtectionProperties
+		type ProtectionProperties,
+		type ProtectionStyle
 	} from '#lib/map/protection.js';
 	import {
 		darken,
@@ -293,6 +294,15 @@
 		// above the unit outlines. A fill of 0 is still drawn, transparent, so a click inside a
 		// kaitseala hits it.
 		const protectionStyles: Partial<Record<ProtectionKind, Style>> = {};
+		function protectionMarker(spec: ProtectionStyle): RegularShape | Circle | undefined {
+			const fill = new Fill({ color: spec.color });
+			const stroke = new Stroke({ color: '#ffffff', width: 1.5 });
+			if (spec.marker === 'square') {
+				return new RegularShape({ points: 4, radius: 6, angle: Math.PI / 4, fill, stroke });
+			}
+			if (spec.marker === 'circle') return new Circle({ radius: 4.5, fill, stroke });
+			return undefined;
+		}
 		function protectionStyle(feature: FeatureLike): Style | undefined {
 			const kind = feature.get('kind') as ProtectionKind;
 			const spec = PROTECTION_STYLES[kind];
@@ -308,16 +318,9 @@
 					stroke,
 					fill,
 					zIndex: protectionZIndex(kind),
-					// Points: a small square; ignored for polygons of the kind.
-					image: spec.marker
-						? new RegularShape({
-								points: 4,
-								radius: 6,
-								angle: Math.PI / 4,
-								fill: new Fill({ color: spec.color }),
-								stroke: new Stroke({ color: '#ffffff', width: 1.5 })
-							})
-						: undefined
+					// Points: a small square (objects) or circle (species sites); ignored for
+					// polygons of the kind.
+					image: protectionMarker(spec)
 				});
 			}
 			return protectionStyles[kind];
@@ -1333,7 +1336,7 @@
 						{#each protectionLegendRows as row (row.kind)}
 							{@const style = row.style}
 							<li class="flex items-center gap-2">
-								{#if style.marker}
+								{#if style.marker === 'square'}
 									<span class="grid size-3 shrink-0 place-items-center" aria-hidden="true">
 										<span class="size-2" style:background-color={style.color}></span>
 									</span>

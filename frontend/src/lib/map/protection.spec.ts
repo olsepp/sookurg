@@ -27,6 +27,14 @@ function feature(kind: ProtectionKind, label: string, relation = 'nearby'): Prot
 	};
 }
 
+function point(): ProtectionFeature['geometry'] {
+	return { type: 'Point', coordinates: [27.09, 59.05] };
+}
+
+function polygon(): ProtectionFeature['geometry'] {
+	return { type: 'Polygon', coordinates: [] };
+}
+
 function collection(...features: ProtectionFeature[]): ProtectionCollection {
 	return { type: 'FeatureCollection', features };
 }
@@ -55,6 +63,25 @@ describe('protectionLegend', () => {
 		expect(rows[3].style).toBe(PROTECTION_STYLES.protected_area);
 	});
 
+	it('puts the species sites and compensation zones after the key habitats (spec 09)', () => {
+		const rows = protectionLegend([
+			feature('strict_zone', 'sihtkaitsevöönd'),
+			feature('compensation_zone', 'sihtkaitsevöönd'),
+			feature('species_site', 'väike-kärbsenäpp'),
+			feature('species_site', 'harilik kopsusamblik'),
+			feature('key_habitat', 'vääriselupaik'),
+			feature('object', 'rändrahn')
+		]);
+		expect(rows.map((row) => row.label)).toEqual([
+			'Kaitstav üksikobjekt',
+			'Vääriselupaik',
+			'Kaitsealuse liigi leiukoht (III)',
+			'Metsatoetuse vöönd',
+			'Sihtkaitsevöönd'
+		]);
+		expect(rows[2].style).toBe(PROTECTION_STYLES.species_site);
+	});
+
 	it('is empty for no features', () => {
 		expect(protectionLegend([])).toEqual([]);
 	});
@@ -69,13 +96,16 @@ describe('protection styles', () => {
 			expect(reserved, kind).not.toContain(style.color);
 			if (!style.marker) expect(style.fill, kind).toBeLessThanOrEqual(0.35);
 		}
-		expect(PROTECTION_STYLES.object.marker).toBe(true);
+		expect(PROTECTION_STYLES.object.marker).toBe('square');
+		expect(PROTECTION_STYLES.species_site.marker).toBe('circle');
 	});
 
 	it('draws the legend swatches like the outlines', () => {
 		expect(legendBorder(PROTECTION_STYLES.protected_area)).toBe('solid');
 		expect(legendBorder(PROTECTION_STYLES.conservation_area)).toBe('dashed');
 		expect(legendBorder(PROTECTION_STYLES.natura_habitats)).toBe('dotted');
+		expect(legendBorder(PROTECTION_STYLES.species_site)).toBe('dashed');
+		expect(legendBorder(PROTECTION_STYLES.compensation_zone)).toBe('dashed');
 	});
 
 	it('draws the larger kinds below the smaller ones', () => {
@@ -95,6 +125,16 @@ describe('splitProtection', () => {
 		expect(objects.features).toEqual([object]);
 	});
 
+	it('puts every point in the objects layer, a species site too (spec 09 §7.2)', () => {
+		const nest = { ...feature('species_site', 'valge-toonekurg'), geometry: point() };
+		const site = feature('species_site', 'väike-kärbsenäpp');
+		const zone = feature('compensation_zone', 'sihtkaitsevöönd');
+		const pines = { ...feature('object', 'puuderühm'), geometry: polygon() };
+		const { areas, objects } = splitProtection(collection(site, nest, zone, pines));
+		expect(areas.features).toEqual([site, zone]);
+		expect(objects.features).toEqual([nest, pines]);
+	});
+
 	it('gives two empty layers without protection', () => {
 		const { areas, objects } = splitProtection(null);
 		expect(areas.features).toEqual([]);
@@ -107,5 +147,12 @@ describe('anyOverlaps', () => {
 		expect(anyOverlaps(collection(feature('key_habitat', 'v', 'overlaps')))).toBe(true);
 		expect(anyOverlaps(collection(feature('key_habitat', 'v', 'borders')))).toBe(false);
 		expect(anyOverlaps(collection())).toBe(false);
+	});
+
+	it('is true with only a species site or a compensation zone on the land (ANELI)', () => {
+		const near = feature('natura_habitats', 'Natura 2000 loodusala', 'nearby');
+		expect(anyOverlaps(collection(near, feature('species_site', 'v', 'overlaps')))).toBe(true);
+		expect(anyOverlaps(collection(near, feature('compensation_zone', 's', 'overlaps')))).toBe(true);
+		expect(anyOverlaps(collection(near, feature('species_site', 'v', 'nearby')))).toBe(false);
 	});
 });

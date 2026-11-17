@@ -1,10 +1,15 @@
 import type { GeoFeature } from '../chat/types';
 
-/** What a protection feature is (spec 08 §5.1), in the table's order: smallest first. */
+/**
+ * What a protection feature is (spec 08 §5.1, spec 09 §5.1), in the table's order: smallest
+ * first.
+ */
 export const PROTECTION_KINDS = [
 	'object',
 	'object_zone',
 	'key_habitat',
+	'species_site',
+	'compensation_zone',
 	'strict_zone',
 	'limited_zone',
 	'protected_area',
@@ -22,13 +27,17 @@ export type ProtectionKind = (typeof PROTECTION_KINDS)[number];
 export type ProtectionRelation = 'overlaps' | 'borders' | 'nearby';
 
 /**
- * What a protection feature carries (spec 08 §5.5). The optional ones are left out, never
- * null, when the data has no value.
+ * What a protection feature carries (spec 08 §5.5, spec 09 §7.1). The optional ones are left
+ * out, never null, when the data has no value.
  */
 export interface ProtectionProperties {
 	kind: ProtectionKind;
-	/** The Estonian label, e.g. "looduskaitseala", "sihtkaitsevöönd", "rändrahn". */
+	/**
+	 * The Estonian label, e.g. "looduskaitseala", "sihtkaitsevöönd", "rändrahn"; a species
+	 * site's species ("väike-kärbsenäpp"), a compensation zone's zone type.
+	 */
 	label: string;
+	/** A species site: the species; a compensation zone: "Natura metsatoetus 2026". */
 	name: string | null;
 	relation: ProtectionRelation;
 	/** From the land, rounded to 10 m; 0 when they touch or overlap. */
@@ -49,6 +58,16 @@ export interface ProtectionProperties {
 	habitat_type?: string;
 	/** Object zones: the zone's width. */
 	zone_width_m?: number;
+	/** Species sites: the Latin name, e.g. "Ficedula parva". */
+	species_latin?: string;
+	/** Species sites: the taxon group, e.g. "linnud". */
+	taxon?: string;
+	/** Species sites: when observed, "2022-04-19" or a year alone, "2009". */
+	observed?: string;
+	/** Compensation zones: `ala_tyyp`, e.g. "SKV väljaspool Natura". */
+	area_type?: string;
+	/** Compensation zones: whether the public area layers show the zone (spec 09 §5.2). */
+	in_listed_area?: boolean;
 }
 
 export interface ProtectionFeature {
@@ -78,19 +97,26 @@ export interface ProtectionStyle {
 	dash?: readonly number[];
 	/** Fill opacity, 0..1, in the outline's colour; 0 for none. */
 	fill: number;
-	/** Drawn as a small square marker (points); polygons of the kind use the outline and fill. */
-	marker?: boolean;
+	/**
+	 * Points of the kind are drawn as a small marker: a square (protected objects) or a circle
+	 * (species sites); polygons of the kind use the outline and fill.
+	 */
+	marker?: 'square' | 'circle';
 }
 
 /**
- * The starting styles of spec 08 §8.2: outline-led with light fills, so the stands and the
- * basemap stay readable, and none of the colours of the search matches (blue), measuring
- * (fuchsia) or the highlight (red). Awaiting a check by eye.
+ * The starting styles of spec 08 §8.2 and spec 09 §7.2: outline-led with light fills, so the
+ * stands and the basemap stay readable, and none of the colours of the search matches (blue),
+ * measuring (fuchsia) or the highlight (red). Spec 09's two kinds await a check by eye.
  */
 export const PROTECTION_STYLES: Readonly<Record<ProtectionKind, ProtectionStyle>> = {
-	object: { color: '#78350f', width: 1.5, fill: 0.6, marker: true },
+	object: { color: '#78350f', width: 1.5, fill: 0.6, marker: 'square' },
 	object_zone: { color: '#78350f', width: 1, dash: [4, 3], fill: 0 },
 	key_habitat: { color: '#14532d', width: 1, fill: 0.35 },
+	// Several species share one site: drawn once per species, the same dashes.
+	species_site: { color: '#6d28d9', width: 1.5, dash: [3, 3], fill: 0, marker: 'circle' },
+	// As the sihtkaitsevöönd, dashed: a zone the public area layers may not have.
+	compensation_zone: { color: '#7c2d12', width: 1.5, dash: [8, 4], fill: 0.15 },
 	strict_zone: { color: '#7c2d12', width: 1.5, fill: 0.2 },
 	limited_zone: { color: '#d97706', width: 1.5, fill: 0.12 },
 	protected_area: { color: '#166534', width: 2, fill: 0 },
@@ -105,6 +131,8 @@ const LEGEND_LABELS: Readonly<Record<ProtectionKind, string>> = {
 	object: 'Kaitstav üksikobjekt',
 	object_zone: 'Üksikobjekti kaitsetsoon',
 	key_habitat: 'Vääriselupaik',
+	species_site: 'Kaitsealuse liigi leiukoht (III)',
+	compensation_zone: 'Metsatoetuse vöönd',
 	strict_zone: 'Sihtkaitsevöönd',
 	limited_zone: 'Piiranguvöönd',
 	protected_area: 'Kaitseala',
@@ -145,8 +173,9 @@ export function protectionZIndex(kind: ProtectionKind): number {
 }
 
 /**
- * The two map layers' features (spec 08 §8.2): the protected objects go above the unit
- * outlines, everything else (areas, zones, key habitats) below the stands.
+ * The two map layers' features (spec 08 §8.2, spec 09 §7.2): the protected objects and every
+ * point (a species site can be one) go above the unit outlines, everything else (areas, zones,
+ * key habitats, species sites) below the stands.
  */
 export function splitProtection(protection: ProtectionCollection | null): {
 	areas: ProtectionCollection;
@@ -160,7 +189,8 @@ export function splitProtection(protection: ProtectionCollection | null): {
 }
 
 function isObject(feature: ProtectionFeature): boolean {
-	return feature.properties?.kind === 'object';
+	const type = feature.geometry?.type;
+	return feature.properties?.kind === 'object' || type === 'Point' || type === 'MultiPoint';
 }
 
 /** The layer's attribution on the map. */

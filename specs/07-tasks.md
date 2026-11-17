@@ -23,8 +23,10 @@
 - **Map layers the user can show and hide:** "Kinnistu" (the property's outer boundary, the
   union of its units), "Katastriüksused" and "Eraldised". They reset to their defaults when the
   map switches to another unit or property.
-- **`kinnistu` is an internal key** until the manual check (T1) confirms it is the land
-  register's number: never shown to the user. *(Check pending as of 2026-11-16.)*
+- **`kinnistu` is the land register's number**, confirmed by the manual check (T1) on
+  2026-11-17. Until then it was an internal key; since then the bot shows it as the kinnistu
+  number, and `get_property` / `list_property_stands` also take it (`property_id`, with
+  `cadastral_id` ''), so users can find a property by its number.
 - **Fixtures are saved per unit and per property** (`ky_kehtiv_<id>.json`,
   `kinnistu_<number>.json`, `eraldis_<id>.json`); the fake WFS combines them for `IN` filters
   and emulates `propertyName` for the queries without geometry, rather than saving each

@@ -65,8 +65,9 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
   `stand` event `ky:U` while a property containing `U` is shown (`history/rules.py:stays_in_scope`,
   mirrored by the frontend's `staysInScope`; keep them in step). Stands never go on the map
   without their unit outlines.
-- The property number (`kinnistu`) is an internal lookup key: the model and the user only handle
-  cadastral numbers.
+- The property number (`kinnistu`) is the land register's kinnistu number: `get_property` and
+  `list_property_stands` take either `cadastral_id` or `property_id` (exactly one, '' for the
+  other; `units.py:property_ref`).
 - Found data sets `ToolOutput.citation` → `source` event (emitted right after that tool's `map` event,
   in `tool_use` order).
 - New tools must also be mentioned in `agent/prompts/system.md`.

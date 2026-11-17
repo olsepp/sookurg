@@ -41,7 +41,7 @@ Fixtures: `kataster/ky_kehtiv_21401-001-0123.json` (found), `kataster/ky_kehtiv_
 | `registr`, `muudet` | registered / last changed | `2019-04-16Z`, `2026-10-17Z` | date with a `Z` suffix |
 | `kolvik_muudet`, `geom_muudet` | land cover / boundary last changed | | |
 | `maks_hind` | taxable value (€) | `317439` | public, but **don't give it to the model**: out of scope (no value estimates) and easy to misread as a market value |
-| `kinnistu` | property number (probably) | `5765750` | groups the units of one property (§1.2); null for some units |
+| `kinnistu` | property number (land register) | `5765750` | groups the units of one property (§1.2); null for some units |
 | `hkood`, `ads_oid`, `adob_id`, `muutpohjus`, `oiguslik_alus` | admin IDs and legal basis | | not needed |
 
 **Not found:** a valid-format number that doesn't exist returns `200` with `"features": []` and
@@ -89,10 +89,10 @@ in 2 properties, one unit without `kinnistu`), `search_ronn_kanepi_prefix.json` 
   MultiPolygon of 3 parts; 22627150's 3 units make one Polygon.
 - State forest: about 18,500 state-owned units are named "… metskond N". A state property can
   have many units.
-- **What `kinnistu` is, is not yet confirmed.** Name and values suggest the land register's
-  property number. To check on Maa- ja Ruumiamet's public map application (which shows a unit's
-  kinnistu number): 20301:002:0962 → `kinnistu` `641740`, 21401:001:0123 → `5765750`. Until it
-  is confirmed, `kinnistu` is an internal grouping key only, never shown to the user.
+- **`kinnistu` is the land register's property number** (kinnistu number), confirmed by
+  Oliver on 2026-11-17 on Maa- ja Ruumiamet's public map application: 20301:002:0962 →
+  `641740`, 21401:001:0123 → `5765750`. The bot shows it, and `get_property` /
+  `list_property_stands` look a property up by it (`kinnistu='N'`).
 
 Fixtures (full features with geometry): `kataster/kinnistu_<number>.json` for 641740 (3 units,
 not touching), 149838 (3 units, two names, two villages), 22627150 (3 touching units), 116038

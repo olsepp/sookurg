@@ -12,13 +12,20 @@ from datetime import datetime
 from app.tools.base import (
     MapUpdate,
     ToolDeps,
+    ToolOutput,
     feature_collection,
     property_scope,
     unit_map,
     unit_scope,
 )
 from app.tools.geometry import union_outline
-from app.tools.validation import normalize_id, normalize_property_id
+from app.tools.validation import (
+    invalid_cadastral_id,
+    invalid_property_id,
+    invalid_property_lookup,
+    normalize_id,
+    normalize_property_id,
+)
 from app.wfs.client import WfsError, WfsResult
 
 log = logging.getLogger("app.tools.units")
@@ -192,6 +199,81 @@ async def load_property(
     units.setdefault(cadastral_id, unit)
     ordered = [units[k] for k in sorted(units)]
     return Property(property_id, ordered, min(found.fetched_at, result.fetched_at))
+
+
+async def load_property_by_number(
+    property_id: str, deps: ToolDeps, fields: tuple[str, ...] | None = None
+) -> Property:
+    """The property with this number (``kinnistu``), with all its units: all fields and
+    outlines, or only ``fields``. No units when no unit has that number. Raises WfsError."""
+    result = await fetch_property_units(property_id, deps, fields)
+    units = {
+        f["properties"]["tunnus"]: f for f in result.features if unit_id(f.get("properties") or {})
+    }
+    ordered = [units[k] for k in sorted(units)]
+    return Property(property_id if ordered else None, ordered, result.fetched_at)
+
+
+# The property number input of get_property and list_property_stands (with cadastral_id).
+PROPERTY_ID_INPUT = {
+    "type": "string",
+    "description": (
+        "The property number (kinnistu number, the land register's registriosa number), "
+        "1-10 digits, e.g. 641740, when the user gave it; '' when cadastral_id is given."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class PropertyRef:
+    """Which property a tool was asked for: by one of its units, or by its number."""
+
+    cadastral_id: str | None = None
+    property_id: str | None = None
+
+    async def load(self, deps: ToolDeps, fields: tuple[str, ...] | None = None) -> Property:
+        if self.cadastral_id is not None:
+            return await load_property(self.cadastral_id, deps, fields)
+        assert self.property_id is not None
+        return await load_property_by_number(self.property_id, deps, fields)
+
+    def not_found(self) -> dict:
+        """The model result's key and message when nothing was found."""
+        if self.cadastral_id is not None:
+            return {
+                "cadastral_id": self.cadastral_id,
+                "message": "No valid cadastral unit with this number in the cadastre.",
+            }
+        return {
+            "property_id": self.property_id,
+            "message": (
+                "No cadastral unit in the cadastre belongs to a property with this number. "
+                "Suggest checking the number, or giving a cadastral number or the property's "
+                "name."
+            ),
+        }
+
+
+def property_ref(tool_input: dict) -> PropertyRef | ToolOutput:
+    """The property a get_property or list_property_stands call asks for: exactly one of
+    ``cadastral_id`` and ``property_id`` is given, the other is '' (or missing). An error
+    result for anything else; only validated values ever reach a CQL filter."""
+    raw_unit = tool_input.get("cadastral_id", "")
+    raw_number = tool_input.get("property_id", "")
+    given_unit = raw_unit not in ("", None)
+    given_number = raw_number not in ("", None)
+    if given_unit == given_number:
+        return invalid_property_lookup()
+    if given_unit:
+        cadastral_id = normalize_id(raw_unit)
+        return (
+            PropertyRef(cadastral_id=cadastral_id)
+            if cadastral_id
+            else invalid_cadastral_id(raw_unit)
+        )
+    number = raw_number.strip() if isinstance(raw_number, str) else raw_number
+    property_id = normalize_property_id(number)
+    return PropertyRef(property_id=property_id) if property_id else invalid_property_id(raw_number)
 
 
 # --- Map ------------------------------------------------------------------------------------

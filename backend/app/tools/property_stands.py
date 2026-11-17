@@ -1,10 +1,10 @@
 """list_property_stands: the forest stands of every cadastral unit of a property.
 
-Spec 07 §7. The property's units come from the cadastre (any one unit finds them, as in
-get_property); their stands come from the forest register in one ``katastri_nr IN (…)``
-query. The result is list_forest_stands' result for several units: every stand names its
-unit, and ``by_unit`` counts the stands per unit. Stands are never drawn without their units:
-the map gets the units' outlines and the property boundary first.
+Spec 07 §7. The property's units come from the cadastre (any one unit or the property number
+finds them, as in get_property); their stands come from the forest register in one
+``katastri_nr IN (…)`` query. The result is list_forest_stands' result for several units:
+every stand names its unit, and ``by_unit`` counts the stands per unit. Stands are never
+drawn without their units: the map gets the units' outlines and the property boundary first.
 """
 
 import asyncio
@@ -20,9 +20,14 @@ from app.tools.forest_stands import (
     summary,
 )
 from app.tools.property_search import quoted
+from app.tools.units import (
+    PROPERTY_ID_INPUT,
+    Property,
+    PropertyRef,
+    property_map,
+    property_ref,
+)
 from app.tools.units import SOURCE as CADASTRE_SOURCE
-from app.tools.units import Property, load_property, property_map
-from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
 NAME = "list_property_stands"
@@ -33,9 +38,10 @@ DESCRIPTION = (
     "Lists the forest stands (eraldised) of every cadastral unit of a property (kinnistu) "
     "from the Estonian forest register, in one result: each stand with its cadastral unit, "
     "area, main species, site type, age, height and inventory date, plus totals by main "
-    "species and per unit (by_unit). Takes the cadastral number of any unit of the property. "
-    "Use it when the user asks about the forest or stands of a whole property. Null values "
-    "are not in the public data."
+    "species and per unit (by_unit). Takes the cadastral number of any unit of the property, "
+    "or the property number (kinnistu number); give one and '' for the other. Use it when "
+    "the user asks about the forest or stands of a whole property. Null values are not in "
+    "the public data."
 )
 
 INPUT_SCHEMA = {
@@ -45,11 +51,12 @@ INPUT_SCHEMA = {
             "type": "string",
             "description": (
                 "Cadastral number of any unit of the property, format NNNNN:NNN:NNNN, e.g. "
-                "20301:002:0962."
+                "20301:002:0962; '' when property_id is given."
             ),
-        }
+        },
+        "property_id": PROPERTY_ID_INPUT,
     },
-    "required": ["cadastral_id"],
+    "required": ["cadastral_id", "property_id"],
     "additionalProperties": False,
 }
 
@@ -70,19 +77,18 @@ def cadastre_unavailable() -> ToolOutput:
 
 
 async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
-    raw = tool_input.get("cadastral_id")
-    cadastral_id = normalize_id(raw)
-    if cadastral_id is None:
-        return invalid_cadastral_id(raw)
-    return await property_stands(cadastral_id, deps, draw_units=True)
+    ref = property_ref(tool_input)
+    if isinstance(ref, ToolOutput):
+        return ref
+    return await property_stands(ref, deps, draw_units=True)
 
 
-async def property_stands(cadastral_id: str, deps: ToolDeps, *, draw_units: bool) -> ToolOutput:
-    """The tool's work for a validated cadastral number. Without ``draw_units`` (the map
+async def property_stands(ref: PropertyRef, deps: ToolDeps, *, draw_units: bool) -> ToolOutput:
+    """The tool's work for a validated unit or property number. Without ``draw_units`` (the map
     panel's "Eraldised" checkbox, where the units are already drawn), the units are looked up
     without outlines and the map gets only the stands."""
     try:
-        prop = await load_property(cadastral_id, deps, None if draw_units else ("tunnus",))
+        prop = await ref.load(deps, None if draw_units else ("tunnus",))
     except WfsError:
         return cadastre_unavailable()
 
@@ -90,14 +96,14 @@ async def property_stands(cadastral_id: str, deps: ToolDeps, *, draw_units: bool
         return ToolOutput(
             model_result={
                 "found": False,
-                "cadastral_id": cadastral_id,
-                "message": "No valid cadastral unit with this number in the cadastre.",
+                **ref.not_found(),
                 "source": CADASTRE_SOURCE,
                 "fetched_at": utc_timestamp(prop.fetched_at),
             }
         )
     if prop.property_id is None:
         # A unit without a property: its stands, exactly as list_forest_stands gives them.
+        cadastral_id = prop.unit_ids[0]
         if draw_units:
             return await forest_stands.run({"cadastral_id": cadastral_id}, deps)
         return await forest_stands.unit_stands(cadastral_id, deps)

@@ -69,6 +69,29 @@ def normalize_place_name(value: object) -> str | None:
     return None
 
 
+def invalid_property_id(raw: object) -> ToolOutput:
+    return ToolOutput(
+        is_error=True,
+        model_result={
+            "error": "invalid_property_id",
+            "message": (
+                "The property number (kinnistu number) must be 1–10 digits, e.g. 641740. "
+                f"Got: '{shown(raw)}'."
+            ),
+        },
+    )
+
+
+def invalid_property_lookup() -> ToolOutput:
+    return ToolOutput(
+        is_error=True,
+        model_result={
+            "error": "invalid_input",
+            "message": "Give exactly one of cadastral_id and property_id, and '' for the other.",
+        },
+    )
+
+
 def invalid_name(raw: object) -> ToolOutput:
     return ToolOutput(
         is_error=True,

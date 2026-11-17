@@ -94,14 +94,17 @@ curl http://localhost:8000/api/map/stands/21401:001:0123/SJ286-14
   fallback when a place is given. Matches are grouped by property: one match is shown at once,
   2–`SEARCH_MAX_PROPERTIES` (8) become a numbered list with a `matches` map event, more ask for
   a place. At most `SEARCH_FETCH_LIMIT` (200) units are read per search (the WFS `count`).
-- `get_property(cadastral_id)`: the whole property of any of its units: totals, a unit list (at
-  most `MAX_UNITS_IN_RESULT`, 30) and the map (units plus the outer boundary, made with shapely).
+- `get_property(cadastral_id, property_id)`: the whole property, from any of its units or from
+  its property number (give one, '' for the other): totals, a unit list (at most
+  `MAX_UNITS_IN_RESULT`, 30) and the map (units plus the outer boundary, made with shapely).
   `get_cadastral_unit` also reports how many units the unit's property has.
-- `list_property_stands(cadastral_id)`: the stands of every unit of the property in one result,
-  each with its unit; refuses properties with more than `MAX_PROPERTY_UNITS` (20) units.
+- `list_property_stands(cadastral_id, property_id)`: the stands of every unit of the property in
+  one result, each with its unit; refuses properties with more than `MAX_PROPERTY_UNITS` (20)
+  units.
 
-The model and the user only ever handle cadastral numbers. The property number (`kinnistu`) is
-a backend lookup key and is never shown (see `docs/data-notes.md` §1.2).
+The property number (`kinnistu`) is the land register's kinnistu number (confirmed, see
+`docs/data-notes.md` §1.2): the bot shows it and takes it as input. Cadastral numbers remain the
+main key: the map and the stand links work with them.
 
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most

@@ -216,3 +216,33 @@ async def test_citation_gives_the_inventory_years(settings) -> None:
 
 def test_status_message() -> None:
     assert property_stands.status_message({}) == "Otsin kinnistu metsaeraldisi…"
+
+
+async def test_by_property_number(settings) -> None:
+    wfs, requests = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    output = await property_stands.run({"cadastral_id": "", "property_id": "149838"}, deps)
+    by_unit, _ = await run("35402:002:0664", settings)
+
+    assert filters(requests)[0] == "kinnistu='149838'"
+    result, expected = dict(output.model_result), dict(by_unit.model_result)
+    assert result.pop("fetched_at") and expected.pop("fetched_at")
+    assert result == expected
+    assert [u.layer for u in output.map] == ["parcel", "property", "stands"]
+
+
+async def test_an_unknown_property_number_finds_no_stands(settings) -> None:
+    wfs, requests = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    output = await property_stands.run({"cadastral_id": "", "property_id": "999999"}, deps)
+    assert output.model_result["found"] is False
+    assert output.model_result["property_id"] == "999999"
+    assert len(requests) == 1
+
+
+async def test_neither_number_is_rejected(settings) -> None:
+    wfs, requests = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    output = await property_stands.run({"cadastral_id": "", "property_id": ""}, deps)
+    assert output.model_result["error"] == "invalid_input"
+    assert requests == []

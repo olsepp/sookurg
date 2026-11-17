@@ -603,7 +603,8 @@ def test_system_prompt_covers_property_search() -> None:
     assert '"Katastriüksus", "Eraldis"' in prompt
     # Matches must carry a cadastral number into the next answer.
     assert "Each line must include one of the match's cadastral numbers" in prompt
-    # kinnistu is an internal key until confirmed (spec 07 §4.2).
-    assert "never show it" in prompt
+    # The kinnistu number is the land register's (confirmed): shown, and a lookup key.
+    assert "give the kinnistu number in a property answer" in prompt
+    assert 'with `property_id` and `cadastral_id` ""' in prompt
     assert "**kinnistu**" in prompt
     assert "Kinnistu" in prompt and "Katastriüksused" in prompt  # the map checkboxes

@@ -1,8 +1,9 @@
-"""get_property: a whole property (kinnistu), all its cadastral units, from any one of them.
+"""get_property: a whole property (kinnistu), all its cadastral units, from any one of them
+or from its number.
 
-Spec 07 §6.1. The model and the user only handle cadastral numbers; the property number is a
-lookup key inside the backend (docs/data-notes.md §1.2). Same allow-list as
-get_cadastral_unit: no taxable value, no admin IDs, no geometry in the model result.
+Spec 07 §6.1. The property number is the land register's (kinnistu number, confirmed in
+docs/data-notes.md §1.2). Same allow-list as get_cadastral_unit: no taxable value, no admin
+IDs, no geometry in the model result.
 """
 
 from app.tools.base import (
@@ -16,15 +17,16 @@ from app.tools.base import (
 )
 from app.tools.units import (
     LAND_COVER_FIELDS,
+    PROPERTY_ID_INPUT,
     SOURCE,
+    PropertyRef,
     distinct,
-    load_property,
     m2_to_ha,
     property_map,
+    property_ref,
     purposes,
     sum_m2_to_ha,
 )
-from app.tools.validation import invalid_cadastral_id, normalize_id
 from app.wfs.client import WfsError
 
 NAME = "get_property"
@@ -33,9 +35,10 @@ DESCRIPTION = (
     "Returns a whole property (kinnistu) from the Estonian cadastre: every cadastral unit "
     "(katastriüksus) it consists of, with total area, land-cover totals including forest "
     "land, ownership, and a list of the units. Takes the cadastral number of any one of its "
-    "units. Use it when the user wants the whole property, or chose one of find_properties' "
-    "matches (pass a cadastral number of that match). A unit without a property is returned "
-    "as a property of one unit."
+    "units, or the property number (kinnistu number); give one and '' for the other. Use it "
+    "when the user wants the whole property, gives a property number, or chose one of "
+    "find_properties' matches (pass a cadastral number of that match). A unit without a "
+    "property is returned as a property of one unit."
 )
 
 INPUT_SCHEMA = {
@@ -45,11 +48,12 @@ INPUT_SCHEMA = {
             "type": "string",
             "description": (
                 "Cadastral number of any unit of the property, format NNNNN:NNN:NNNN, e.g. "
-                "20301:002:0962."
+                "20301:002:0962; '' when property_id is given."
             ),
-        }
+        },
+        "property_id": PROPERTY_ID_INPUT,
     },
-    "required": ["cadastral_id"],
+    "required": ["cadastral_id", "property_id"],
     "additionalProperties": False,
 }
 
@@ -59,13 +63,15 @@ def status_message(tool_input: dict) -> str:
 
 
 async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
-    raw = tool_input.get("cadastral_id")
-    cadastral_id = normalize_id(raw)
-    if cadastral_id is None:
-        return invalid_cadastral_id(raw)
+    ref = property_ref(tool_input)
+    if isinstance(ref, ToolOutput):
+        return ref
+    return await get_property(ref, deps)
 
+
+async def get_property(ref: PropertyRef, deps: ToolDeps) -> ToolOutput:
     try:
-        prop = await load_property(cadastral_id, deps)
+        prop = await ref.load(deps)
     except WfsError:
         return ToolOutput(
             is_error=True,
@@ -81,8 +87,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
         return ToolOutput(
             model_result={
                 "found": False,
-                "cadastral_id": cadastral_id,
-                "message": "No valid cadastral unit with this number in the cadastre.",
+                **ref.not_found(),
                 "source": SOURCE,
                 "fetched_at": fetched_at,
             }

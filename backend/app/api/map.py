@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.api.deps import get_tool_deps
 from app.tools import forest_stands, property_stands, stand_composition
 from app.tools.base import ToolDeps, ToolOutput
+from app.tools.units import PropertyRef
 from app.tools.validation import normalize_id
 
 log = logging.getLogger("app.api.map")
@@ -83,7 +84,8 @@ async def property_stands_layer(
             raise HTTPException(status_code=422, detail=MSG_INVALID_ID)
         record["cadastral_id"] = valid_id
 
-        output = await property_stands.property_stands(valid_id, deps, draw_units=False)
+        ref = PropertyRef(cadastral_id=valid_id)
+        output = await property_stands.property_stands(ref, deps, draw_units=False)
         if output.is_error:
             record["status"] = 503
             cadastre = output.model_result.get("source") == property_stands.CADASTRE_SOURCE

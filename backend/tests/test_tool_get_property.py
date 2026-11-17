@@ -136,7 +136,7 @@ async def test_a_malformed_property_number_never_reaches_a_filter(settings) -> N
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("bad", ["20301:002:096", "20301:002:0962' OR '1'='1", None])
+@pytest.mark.parametrize("bad", ["20301:002:096", "20301:002:0962' OR '1'='1", 20301002])
 async def test_invalid_id_is_rejected_without_a_request(bad, settings) -> None:
     output, requests = await run(bad, settings)
     assert output.model_result["error"] == "invalid_cadastral_id"
@@ -206,3 +206,72 @@ def test_union_of_nothing_is_none() -> None:
 
 def test_status_message() -> None:
     assert get_property.status_message({"cadastral_id": "x"}) == "Otsin kinnistu katastriüksusi…"
+
+
+# --- By property number ---------------------------------------------------------------------
+
+
+async def run_input(tool_input: dict, settings):
+    wfs, requests = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
+    return await get_property.run(tool_input, deps), requests
+
+
+async def test_by_property_number_is_the_same_property(settings) -> None:
+    by_number, requests = await run_input({"cadastral_id": "", "property_id": "641740"}, settings)
+    by_unit, _ = await run("20301:002:0962", settings)
+
+    assert filters(requests) == ["kinnistu='641740'"]
+    result, expected = dict(by_number.model_result), dict(by_unit.model_result)
+    assert result.pop("fetched_at") and expected.pop("fetched_at")
+    assert result == expected
+    assert [u.layer for u in by_number.map] == ["parcel", "property"]
+    assert by_number.citation == by_unit.citation
+
+
+async def test_by_property_number_with_spaces_around(settings) -> None:
+    output, _ = await run_input({"cadastral_id": "", "property_id": " 641740 "}, settings)
+    assert output.model_result["property_id"] == "641740"
+
+
+async def test_an_unknown_property_number(settings) -> None:
+    output, requests = await run_input({"cadastral_id": "", "property_id": "999999"}, settings)
+    assert output.is_error is False
+    assert output.model_result["found"] is False
+    assert output.model_result["property_id"] == "999999"
+    assert "cadastral_id" not in output.model_result
+    assert output.map == () and output.citation is None
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"cadastral_id": "", "property_id": ""},
+        {"cadastral_id": "20301:002:0962", "property_id": "641740"},
+        {},
+    ],
+)
+async def test_exactly_one_of_the_two_is_given(tool_input: dict, settings) -> None:
+    output, requests = await run_input(tool_input, settings)
+    assert output.is_error is True
+    assert output.model_result["error"] == "invalid_input"
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    "number", ["641740' OR '1'='1", "64174O", "12345678901", "6417-40", "٦٤١٧٤٠", 641740]
+)
+async def test_an_invalid_property_number_is_rejected_without_a_request(
+    number: object, settings
+) -> None:
+    output, requests = await run_input({"cadastral_id": "", "property_id": number}, settings)
+    assert output.is_error is True
+    assert output.model_result["error"] == "invalid_property_id"
+    assert requests == []
+
+
+def test_schema_takes_either_number() -> None:
+    schema = get_property.INPUT_SCHEMA
+    assert schema["required"] == ["cadastral_id", "property_id"]
+    assert set(schema["properties"]) == {"cadastral_id", "property_id"}

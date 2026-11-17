@@ -3,6 +3,7 @@ import type { StandComposition, StandSpecies } from './api';
 import {
 	compositionFooter,
 	popupStoreys,
+	observedDate,
 	protectionLines,
 	protectionRows,
 	relationText,
@@ -197,6 +198,24 @@ const KIVI_TSOON = found({
 	distance_m: 250
 });
 
+const FLYCATCHER = found({
+	kind: 'species_site',
+	label: 'väike-kärbsenäpp',
+	name: 'väike-kärbsenäpp',
+	species_latin: 'Ficedula parva',
+	taxon: 'linnud',
+	observed: '2022-04-19',
+	overlap_pct: 21.6
+});
+const COMPENSATION = found({
+	kind: 'compensation_zone',
+	label: 'sihtkaitsevöönd',
+	name: 'Natura metsatoetus 2026',
+	area_type: 'SKV väljaspool Natura',
+	in_listed_area: false,
+	overlap_pct: 13.1
+});
+
 describe('protectionRows', () => {
 	it('has a row per kind with its detail line', () => {
 		const rows = protectionRows([LKA, SKV, PV, VEP, LOODUSALA, HOIUALA], 'unit');
@@ -254,6 +273,51 @@ describe('protectionRows', () => {
 		]);
 	});
 
+	it('describes a species site (spec 09 §7.2)', () => {
+		expect(protectionRows([FLYCATCHER], 'unit')).toEqual([
+			{
+				title: 'Väike-kärbsenäpp',
+				detail:
+					'Ficedula parva · linnud · III kategooria · vaadeldud 19.04.2022 · katab 21,6 % katastriüksusest'
+			}
+		]);
+		const year = found({ ...FLYCATCHER.properties, observed: '2009' });
+		expect(protectionRows([year], 'unit')[0].detail).toBe(
+			'Ficedula parva · linnud · III kategooria · vaadeldud 2009 · katab 21,6 % katastriüksusest'
+		);
+		const bare = { ...FLYCATCHER.properties, relation: 'nearby' as const, distance_m: 430 };
+		delete bare.observed;
+		delete bare.species_latin;
+		const nearby = found({ ...bare, overlap_pct: 0 });
+		expect(protectionRows([nearby], 'property')[0].detail).toBe(
+			'linnud · III kategooria · 430 m kaugusel'
+		);
+	});
+
+	it('describes a compensation zone, saying when the public layers lack it', () => {
+		expect(protectionRows([COMPENSATION], 'unit')).toEqual([
+			{
+				title: 'Sihtkaitsevöönd · Natura metsatoetus 2026',
+				detail:
+					'SKV väljaspool Natura · ei ole avalikel kaitsealade kihtidel · katab 13,1 % katastriüksusest'
+			}
+		]);
+		const listed = found({ ...COMPENSATION.properties, area_type: 'Natura', in_listed_area: true });
+		expect(protectionRows([listed], 'property')[0].detail).toBe('Natura · katab 13,1 % kinnistust');
+	});
+
+	it('puts species sites and compensation zones after key habitats, before zones', () => {
+		const rows = protectionRows([LOODUSALA, SKV, COMPENSATION, FLYCATCHER, VEP, KIVI], 'unit');
+		expect(rows.map((row) => row.title)).toEqual([
+			'Rändrahn: Põdra kivi',
+			'Vääriselupaik: VEP nr.152066',
+			'Väike-kärbsenäpp',
+			'Sihtkaitsevöönd · Natura metsatoetus 2026',
+			'Sihtkaitsevöönd: Luitemaa LKA, Luidete skv.',
+			'Natura 2000 loodusala: Luitemaa loodusala'
+		]);
+	});
+
 	it('shows the label alone for a feature without a name', () => {
 		const zone = found({ kind: 'limited_zone', label: 'piiranguvöönd', relation: 'borders' });
 		expect(protectionRows([zone], 'unit')).toEqual([{ title: 'Piiranguvöönd', detail: 'piirneb' }]);
@@ -290,5 +354,20 @@ describe('protectionLines', () => {
 			'Looduskaitseala: Luitemaa looduskaitseala',
 			'Natura 2000 loodusala: Luitemaa loodusala'
 		]);
+	});
+
+	it('lists species sites and compensation zones like the others', () => {
+		expect(protectionLines([LOODUSALA, COMPENSATION, FLYCATCHER])).toEqual([
+			'Väike-kärbsenäpp',
+			'Sihtkaitsevöönd · Natura metsatoetus 2026',
+			'Natura 2000 loodusala: Luitemaa loodusala'
+		]);
+	});
+});
+
+describe('observedDate', () => {
+	it('writes a date the Estonian way and keeps a year', () => {
+		expect(observedDate('2022-04-19')).toBe('19.04.2022');
+		expect(observedDate('2009')).toBe('2009');
 	});
 });

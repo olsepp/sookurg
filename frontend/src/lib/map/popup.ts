@@ -64,7 +64,10 @@ export function compositionFooter(composition: StandComposition): string {
 	return capitalize(text);
 }
 
-/** One protected area, zone or object in the protection popup (spec 08 §8.4). */
+/**
+ * One protected area, zone, object, species site or compensation zone in the protection popup
+ * (spec 08 §8.4, spec 09 §7.2).
+ */
 export interface ProtectionRow {
 	/** Bold: the label and the name, e.g. "Sihtkaitsevöönd: Luitemaa LKA, Luidete skv.". */
 	title: string;
@@ -75,10 +78,22 @@ export interface ProtectionRow {
 /** What the protection was measured against: the map's scope. */
 export type ProtectionLand = 'unit' | 'property';
 
-/** "Rändrahn: Tõllukivi"; the label alone without a name. Also the stand popup's lines. */
+/**
+ * "Rändrahn: Tõllukivi"; the label alone without a name. A species site: the species
+ * ("Väike-kärbsenäpp"); a compensation zone: "Sihtkaitsevöönd · Natura metsatoetus 2026".
+ * Also the stand popup's lines.
+ */
 export function protectionTitle(props: ProtectionProperties): string {
 	const label = capitalize(props.label);
+	if (props.kind === 'species_site') return label; // its name is the species, as the label
+	if (props.kind === 'compensation_zone') return props.name ? `${label} · ${props.name}` : label;
 	return props.name ? `${label}: ${props.name}` : label;
+}
+
+/** "2022-04-19" -> "19.04.2022"; a year alone stays a year. */
+export function observedDate(observed: string): string {
+	const [year, month, day] = observed.split('-');
+	return month && day ? `${day}.${month}.${year}` : observed;
 }
 
 /**
@@ -125,6 +140,15 @@ export function protectionRows(
 			if (typeof props.contract === 'boolean') {
 				parts.push(props.contract ? 'kehtiv leping' : 'lepingut pole');
 			}
+		} else if (props.kind === 'species_site') {
+			// spec 09 §7.2: "Ficedula parva · linnud · III kategooria · vaadeldud 19.04.2022"
+			if (props.species_latin) parts.push(props.species_latin);
+			if (props.taxon) parts.push(props.taxon);
+			parts.push('III kategooria');
+			if (props.observed) parts.push(`vaadeldud ${observedDate(props.observed)}`);
+		} else if (props.kind === 'compensation_zone') {
+			if (props.area_type) parts.push(props.area_type);
+			if (props.in_listed_area === false) parts.push('ei ole avalikel kaitsealade kihtidel');
 		} else {
 			// Zones: their kaitseala, and a strict zone's type.
 			if (props.protected_area) parts.push(props.protected_area);

@@ -199,7 +199,11 @@
   and property 149838, both basemaps, with and without stands). Not blocking: note in the
   commit that the styles await his check.
 
-### T9: Popups (§8.4) · *needs T8*
+### T9: Popups (§8.4) · *needs T8* · ✅ done (`154ebb6`)
+> Done. Titles are "<Label>: <name>" (the label alone without a name). An object's zone
+> width comes from its loaded zone (`protected_area` = the object's name); a zone's row shows
+> its object and width. `overlaps` with 0 % (a point) reads "asub katastriüksusel / kinnistul".
+> The cursor doesn't change over protection features (a kaitseala can cover the whole view).
 - `map/popup.ts`: the protection popup rows (label, name, detail line, relation text for a unit
   or a property); the click order in `MapPanel.svelte`; the "Looduskaitse" section in the stand
   popup.

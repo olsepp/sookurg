@@ -74,7 +74,12 @@
 - **Tests:** the fake answers an ANELI box with its new features; existing EELIS fake tests
   still pass.
 
-### T2: The lookup: new kinds, fields and summary (§5, §6, §7.1, §9) · *needs T1*
+### T2: The lookup: new kinds, fields and summary (§5, §6, §7.1, §9) · *needs T1* · ✅ done (`07f3e2f`)
+> Done. Tests in `tests/test_protection_species.py`. `code` is left out for both new kinds (in
+> the summary and on the map): a species site's `kr_kood` must not reach the model, and neither
+> code is anything a reader could look up. A species' `observed` comes only from its sites on
+> the land (euroopa harjus at 149838: its dated site only borders, so null). Existing tests
+> changed only in counts (+18 species sites and 36 zones at 21401:001:0123, 14 requests).
 - `tools/protection.py`:
   - `Kind`, `LAYERS` (§5.1's positions; `Layer.group` for the species layers), `LABELS`; the
     label of a `species_site` is its Estonian name, of a `compensation_zone` its `voond_liik`

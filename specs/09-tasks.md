@@ -41,7 +41,13 @@
 
 ## Backend
 
-### T1: Data notes and fixtures (§4, §10) · *needs nothing*
+### T1: Data notes and fixtures (§4, §10) · *needs nothing* · ✅ done (`f9210e6`)
+> Done. The live data matched §4: ANELI 13.1 % (3.92 ha measured, `pindala_ha` 3.95),
+> väike-kärbsenäpp 21.6 %, kopsusamblik 0.9 %; 10501:001:0003 8.0 %; 21401:001:0123 no zone on
+> the unit, four birds on 11.1 %. Differences: ANELI has **2** distinct nearby species (§6's
+> example says 3: the third nearby site is a second väike-kärbsenäpp site); one more feature
+> came from outside the box (`toetus_mets.31190`, ~45 m, data-notes §6). The 90 % share holds:
+> every zone near the samples is 0 %, 99.4 % or 100 % inside the public areas.
 - `docs/data-notes.md` §6: a new subsection for the four layers: fields, value counts, geometry
   types, `toetus_mets`'s `tunnus` and "only where paid", the comparison table of §4, the
   category I/II restriction (Looduskaitseseadus § 53: no public layer), the samples table.

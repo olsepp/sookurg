@@ -18,6 +18,10 @@
 - **Left sidebar** for the chat list (a drawer on narrow screens), with search, rename, delete
   and "delete all".
 - **The map is restored** from the stored `map` events, without asking the registries again.
+- **§15, settled in T19:** auto titles stay at 60 chars (a sidebar row shows about 30; the full
+  title is in the tooltip and the tab title). The sidebar starts open on `lg` for first-time
+  users. "Uus vestlus" is in the sidebar; the header shows its own only while the sidebar doesn't
+  (below `lg`, collapsed, or logged out).
 
 ---
 

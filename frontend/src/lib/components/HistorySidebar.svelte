@@ -6,6 +6,8 @@
 	import type { ConversationSummary } from '#lib/history/api.js';
 	import { groupByDate } from '#lib/history/groups.js';
 	import type { HistoryStore } from '#lib/history/store.svelte.js';
+	import Crane from './Crane.svelte';
+	import SidebarIcon from './SidebarIcon.svelte';
 
 	interface Props {
 		history: HistoryStore;
@@ -19,8 +21,10 @@
 		onlogout: () => void;
 		/** The chat shown now was deleted (on its own, or with all the others). */
 		oncurrentdeleted: () => void;
-		/** Shown in the drawer's title bar: closes the drawer. */
+		/** The button in the title bar: folds the column, or closes the drawer. */
 		onclose?: () => void;
+		/** Shown as a drawer over the chat (below `lg`), not as a column. */
+		drawer?: boolean;
 		/** "Now" for the date groups (tests). */
 		now?: number;
 	}
@@ -35,6 +39,7 @@
 		onlogout,
 		oncurrentdeleted,
 		onclose,
+		drawer = false,
 		now = Date.now()
 	}: Props = $props();
 
@@ -121,26 +126,39 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col bg-stone-100 text-stone-800">
-	<div class="flex h-15 shrink-0 items-center justify-between gap-2 bg-spruce-950 px-4 text-white">
-		<h2 id="history-sidebar-title" class="text-base font-semibold tracking-tight">Vestlused</h2>
+	<!-- Same surface as the sidebar; its hairline lines up with the chat header's. -->
+	<div class="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-stone-200 px-3">
+		<div class="flex min-w-0 items-center gap-2.5 px-1">
+			<span class="grid size-9 shrink-0 place-items-center rounded-lg bg-lichen-200">
+				<Crane part="head" cell={4} />
+			</span>
+			<span class="text-lg leading-tight font-semibold tracking-tight text-spruce-900">Sookurg</span
+			>
+		</div>
 		{#if onclose}
 			<button
+				id="history-sidebar-toggle"
 				type="button"
 				onclick={onclose}
-				aria-label="Sulge"
-				class="grid size-9 place-items-center rounded-lg text-lichen-100 hover:bg-spruce-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lichen-200"
+				aria-label={drawer ? 'Sulge' : 'Peida vestlused'}
+				title={drawer ? 'Sulge' : 'Peida vestlused'}
+				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
 			>
-				<svg
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="2"
-					stroke-linecap="round"
-					class="size-5"
-					aria-hidden="true"
-				>
-					<path d="M6 6l12 12M18 6 6 18" />
-				</svg>
+				{#if drawer}
+					<svg
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+						class="size-5"
+						aria-hidden="true"
+					>
+						<path d="M6 6l12 12M18 6 6 18" />
+					</svg>
+				{:else}
+					<SidebarIcon open />
+				{/if}
 			</button>
 		{/if}
 	</div>

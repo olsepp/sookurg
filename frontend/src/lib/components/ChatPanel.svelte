@@ -37,7 +37,7 @@
 </script>
 
 <!-- Chat on the left; the map panel, when open, on the right (full screen below `lg`). -->
-<div class="flex h-full min-h-0">
+<div class="@container flex h-full min-h-0">
 	<section class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-stone-50" aria-label="Vestlus">
 		{@render header?.()}
 

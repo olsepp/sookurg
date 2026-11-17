@@ -14,7 +14,11 @@
 	const chat = getChat();
 	const history = getHistory();
 
-	const title = $derived(history.items.find((item) => item.id === params.id)?.title);
+	// The list may be a search result without this chat: then the chat's own title.
+	const title = $derived(
+		history.items.find((item) => item.id === params.id)?.title ??
+			(chat.conversationId === params.id ? chat.title : null)
+	);
 
 	// Open the chat in the URL, once we know who is logged in. Only the ID and the auth status
 	// are tracked: "Uus vestlus" resets the chat before leaving this page, and logging out

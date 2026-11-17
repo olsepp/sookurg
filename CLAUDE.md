@@ -6,8 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sookurg: a chatbot that answers questions about Estonian forests **in Estonian**, using live public
 registry data (cadastre from Maa- ja Ruumiamet, forest register from Keskkonnaagentuur, both GeoServer
-WFS on `gsavalik.envir.ee`). Two apps: `backend/` (FastAPI + Anthropic SDK, Python 3.14, uv) and
-`frontend/` (SvelteKit 2 / Svelte 5 runes, Tailwind 4, OpenLayers map).
+WFS on `gsavalik.envir.ee`). Two apps: `backend/` (FastAPI + Anthropic SDK, Python 3.14, uv;
+Postgres via SQLAlchemy async + Alembic for accounts and saved chats) and `frontend/` (SvelteKit 3 /
+Svelte 5 runes, Tailwind 4, OpenLayers map). Only Postgres runs in Docker (`docker-compose.yml`).
 
 Work proceeds in numbered specs in `specs/` (`NN-name.md`, plus `NN-tasks.md` breaking a spec into
 tasks T1, T2…). Commit messages reference them, e.g. "(spec 05 T4, T5)". `forest-chatbot-spec.md` is
@@ -17,10 +18,15 @@ before building or changing a tool.
 ## Commands
 
 ```sh
+docker compose up -d db                   # Postgres on :5432 (repo root); dbs sookurg + sookurg_test
+
 # Backend (from backend/)
 uv sync
+uv run alembic upgrade head               # migrations are never run automatically
 uv run fastapi dev app/main.py            # http://localhost:8000, docs at /docs; needs .env with ANTHROPIC_API_KEY
-uv run pytest                             # all tests
+uv run pytest                             # all tests, no services needed (Postgres variants skipped)
+TEST_DATABASE_URL=postgresql+asyncpg://sookurg:sookurg@localhost:5432/sookurg_test uv run pytest  # + Postgres
+uv run alembic revision --autogenerate -m "…"  # new migration (ruff-formatted by a post-write hook)
 uv run pytest tests/test_tool_forest_stands.py::test_name   # one test
 uv run ruff check . && uv run ruff format --check .
 
@@ -35,7 +41,8 @@ npx vitest run --project server           # node tests only (*.spec.ts)
 npx vitest run --project client           # browser tests only (*.svelte.spec.ts, Playwright chromium)
 ```
 
-Full check before finishing a task: both blocks of the README "Checks" section.
+Full check before finishing a task: both blocks of the README "Checks" section (with and
+without `TEST_DATABASE_URL` when the DB layer changed).
 
 ## Architecture
 
@@ -57,6 +64,30 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
 - New tools must also be mentioned in `agent/prompts/system.md`.
 - Step-by-step guide: "How to add a tool" in `backend/README.md`.
 
+**Database** (`app/db/`, the only place with SQL): `repo.py` defines the `UserRepo` and
+`ConversationRepo` protocols with Postgres implementations; routers get them through
+`get_user_repo` / `get_conversation_repo` in `api/deps.py`, so tests swap in fakes. Every
+conversation lookup is scoped by `user_id` (another user's ID looks missing → 404). The engine is
+created in `lifespan` but connects lazily: the app starts with Postgres down, and a failed call
+raises `DatabaseUnavailable` → 503 "Andmebaas pole kättesaadav." (`api/errors.py`). Repos take an
+injectable `clock=`. List and search never select `messages.map_events` (large GeoJSON);
+`get_conversation(..., map_events=False)` skips it too.
+
+**Auth** (`app/auth.py`, `api/auth.py`): email + password (argon2id), an HttpOnly session cookie
+`sookurg_session` backed by the `sessions` table (SHA-256 of the token only). Dependencies
+`get_current_user_optional` / `get_current_user` (401 "Palun logi sisse."). `check_origin` rejects
+a foreign `Origin` (403) on every mutating endpoint, including register and login; it works
+because the Vite proxy keeps the browser's `Host` — never add `changeOrigin` to the proxy.
+
+**Saved chats** (`app/history/`): `POST /api/chat` takes either `{messages}` (anonymous, nothing
+stored, unchanged) or `{conversation_id: uuid | null, message}` (saved; both keys required, needs a
+session). `history/turn.py` wraps `run_turn` (which stays DB-free): it stores the user message plus
+an assistant placeholder up front, yields a `conversation` event (`{id, title}`) first, passes the
+agent events through while collecting them, and overwrites the placeholder on `done`, or with
+`stopped=true` (a shielded write) when the client aborts. `history/rules.py` has the pure
+`make_title`, `build_history` (mirrors the frontend's `toHistory`) and `final_map_events` (the map
+state a reopened chat replays). Conversations API: `api/conversations.py`.
+
 **Map endpoints** (`api/map.py`) run the same tools directly, without a model call, sharing the WFS
 client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat.
 
@@ -65,10 +96,23 @@ app still starts and tools retry the load lazily (raw codes shown meanwhile). Ca
 `deps.codes.ensure_loaded(...)` before use.
 
 **Frontend state** lives in runes classes, not components: `lib/chat/store.svelte.ts` (`ChatStore`:
-messages, streaming, sources) owns a `lib/map/state.svelte.ts` (`MapState`) that it feeds `map` events
-via `apply()`. Components only render. Large GeoJSON uses `$state.raw`. `lib/chat/api.ts` + `sse.ts`
-read the SSE stream via `fetch` (not `EventSource`) and skip unknown event types. Dependencies like
-`streamChat`/`fetchStands` are injectable for tests. Imports use the `#lib/*` alias.
+messages, streaming, sources, `conversationId`, `open()`) owns a `lib/map/state.svelte.ts`
+(`MapState`) that it feeds `map` events via `apply()`; `lib/auth/store.svelte.ts` (`AuthStore`:
+`user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
+sidebar list, search, optimistic rename/delete). The root `+layout.svelte` creates one of each and
+provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHistory`), so they
+survive navigation. SSR is off (`routes/+layout.ts`). Components only render. Large GeoJSON uses
+`$state.raw`. `lib/chat/api.ts` + `sse.ts` read the SSE stream via `fetch` (not `EventSource`) and
+skip unknown event types. Dependencies (`streamChat`, the history/auth APIs, `fetchStands`) are
+injectable for tests. JSON calls go through `lib/http.ts` (`ApiError` carries the backend's
+Estonian `detail` and the status). Imports use the `#lib/*` alias.
+
+A chat keeps the mode it started in: saved while logged in (`{conversation_id, message}`), else
+anonymous (the whole history). Routes: `/` and `/c/[id]` share the `(chat)` group layout (sidebar,
+`ChatPanel`), so the chat stays mounted when a new chat's first `conversation` event `goto`s it to
+`/c/<id>` (`replace: true, reset: false`); the pages only reset or `open()` the chat. Route IDs
+include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Plus `/login` and
+`/register`.
 
 **Cross-app constants** that must stay in sync: `MAX_HISTORY_MESSAGES`/`MAX_INPUT_CHARS` in
 `store.svelte.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`).
@@ -78,8 +122,16 @@ read the SSE stream via `fetch` (not `EventSource`) and skip unknown event types
 - No test calls the Anthropic API or live WFS services. `backend/tests/conftest.py` provides a fake
   Anthropic client and a fake WFS (`make_wfs`, an `httpx.MockTransport`) over saved responses in
   `tests/fixtures/{kataster,metsaregister}/`. Add fixtures for new queries.
+- No backend test needs Postgres by default: `tests/fakes.py` has an in-memory `FakeDb` with fake
+  repos (`down` makes every call fail, `conflict_next_append`, sync seeding helpers), injected into
+  the `api` client fixture; `log_in(api, fake_db)` gives a session. `tests/test_repo_contract.py`
+  runs the same cases against the fakes and, with `TEST_DATABASE_URL`, against Postgres (rolled-back
+  transactions; skipped with "TEST_DATABASE_URL not set" otherwise). Keep the fakes' behaviour in
+  step with the Postgres repos.
 - Frontend: `*.spec.ts` run in node; `*.svelte.spec.ts` run in a real browser via
   `vitest-browser-svelte`. Vitest requires every test to make an assertion (`requireAssertions`).
+  `lib/testing.ts` has a recording fake `fetch` (`fakeFetch`, `json`). Components that tests render
+  take stores as props (e.g. `HistorySidebar`) rather than reading the context.
 
 ## Conventions
 

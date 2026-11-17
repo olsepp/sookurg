@@ -32,6 +32,13 @@
 	const drawer = $derived(!wide.current);
 	const sidebarShown = $derived(drawer ? drawerOpen : !collapsed);
 
+	/** The header title: the list's (it follows renames), the chat's own, or "Uus vestlus". */
+	const title = $derived(
+		history.items.find((item) => item.id === chat.conversationId)?.title ??
+			chat.title ??
+			'Uus vestlus'
+	);
+
 	function readCollapsed(): boolean {
 		try {
 			return localStorage.getItem(COLLAPSED_KEY) === 'true';
@@ -40,7 +47,7 @@
 		}
 	}
 
-	function toggleSidebar() {
+	async function toggleSidebar() {
 		if (drawer) {
 			drawerOpen = !drawerOpen;
 			return;
@@ -51,6 +58,9 @@
 		} catch {
 			// Private mode or blocked storage: it just isn't remembered.
 		}
+		// The column's fold button and the header's toggle replace each other: keep the focus.
+		await tick();
+		(collapsed ? toggleButton : document.getElementById('history-sidebar-toggle'))?.focus();
 	}
 
 	/** Close the drawer; the focus goes back to the button that opened it. */
@@ -125,7 +135,7 @@
 			tabindex="-1"
 			role={drawer ? 'dialog' : undefined}
 			aria-modal={drawer ? 'true' : undefined}
-			aria-labelledby="history-sidebar-title"
+			aria-label="Vestlused"
 			class={[
 				'outline-none',
 				drawer
@@ -144,7 +154,8 @@
 					onselect={() => closeDrawer(false)}
 					onlogout={logout}
 					oncurrentdeleted={currentDeleted}
-					onclose={drawer ? () => closeDrawer() : undefined}
+					{drawer}
+					onclose={drawer ? () => closeDrawer() : toggleSidebar}
 				/>
 			</div>
 		</aside>
@@ -157,10 +168,13 @@
 				{#snippet header()}
 					<ChatHeader
 						bind:toggleButton
+						{title}
 						{sidebarShown}
+						showToggle={drawer || !sidebarShown}
 						ontogglesidebar={toggleSidebar}
 						onnewchat={newChat}
 						canStartNew={chat.messages.length > 0 || chat.conversationId !== null}
+						showNewChat={drawer || !sidebarShown || auth.user === null}
 						showLogin={auth.status === 'ready' && auth.user === null}
 					/>
 				{/snippet}

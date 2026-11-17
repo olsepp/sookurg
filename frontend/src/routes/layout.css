@@ -2,7 +2,8 @@
 @plugin '@tailwindcss/forms';
 @plugin '@tailwindcss/typography';
 
-/* Sookurg colours: a spruce-green frame and one pale lichen accent. */
+/* Sookurg colours: spruce green for text and primary buttons, one pale lichen accent. The
+   frame itself (headers, panels) is light stone with hairline borders. */
 @theme {
 	--color-spruce-800: #1f4a37;
 	--color-spruce-900: #17382a;

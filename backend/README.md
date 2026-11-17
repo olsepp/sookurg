@@ -5,8 +5,10 @@ FastAPI backend for the Estonian forest data chatbot. Managed with [uv](https://
 ```sh
 uv sync                          # install dependencies into .venv
 cp .env.example .env             # then set ANTHROPIC_API_KEY
+docker compose up -d db          # Postgres, from the repo root
+uv run alembic upgrade head      # create or update the tables (never run automatically)
 uv run fastapi dev app/main.py   # dev server with reload on http://localhost:8000
-uv run pytest                    # tests (no real API calls)
+uv run pytest                    # tests (no real API calls, no database needed)
 uv run ruff check . && uv run ruff format .   # lint + format
 ```
 
@@ -65,22 +67,118 @@ At startup the app loads the forest register code lists (species, site types, ow
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
 once per minute); until then they show raw codes.
 
+## Accounts and saved chats
+
+Users register and log in with an email and a password (argon2id hashes). The session is an
+HttpOnly cookie, `sookurg_session`, backed by the `sessions` table (only the SHA-256 of the token
+is stored; fixed lifetime `SESSION_TTL_DAYS`, `Secure` from `SESSION_COOKIE_SECURE`). Every error
+before streaming is JSON `{"detail": "<Estonian text>"}`. If Postgres is down, endpoints that need
+it answer `503 {"detail": "Andmebaas pole kättesaadav."}` and log one `db_unavailable` line; the
+app itself starts without the database, and the anonymous chat and the map endpoints keep working.
+
+Mutating endpoints (the auth POSTs, conversation PATCH/DELETE, the saved chat) reject a request
+whose `Origin` header is present and differs from the request's own origin: `403 "Päring tuli
+võõralt lehelt."`. This also covers register and login (against login CSRF). The frontend's dev
+proxy keeps the browser's `Host`, which is what makes this pass, so don't add `changeOrigin`
+there. curl sends no `Origin`, so the examples below work as they are.
+
+```sh
+# -c saves the cookie, -b sends it
+curl -c jar -X POST http://localhost:8000/api/auth/register \
+  -H "Content-Type: application/json" -d '{"email":"oliver@example.ee","password":"salasõna123"}'
+# 201 {"id", "email"}; 422 bad email or a password not 8–128 chars; 409 the email is taken
+curl -c jar -X POST http://localhost:8000/api/auth/login \
+  -H "Content-Type: application/json" -d '{"email":"oliver@example.ee","password":"salasõna123"}'
+# 200 {"id", "email"}; 401 "Vale e-post või parool." (the same for an unknown email)
+curl -b jar http://localhost:8000/api/auth/me
+# 200 {"id", "email"}; 401 "Palun logi sisse." when logged out
+curl -b jar -c jar -X POST http://localhost:8000/api/auth/logout
+# always 204; deletes the session and clears the cookie
+```
+
+The conversations API needs the session (401 otherwise). Another user's conversation, or a
+malformed ID, is answered like a missing one: `404 "Vestlust ei leitud."`.
+
+```sh
+curl -b jar "http://localhost:8000/api/conversations?q=boniteet"
+# 200 [{"id", "title", "created_at", "updated_at"}], newest first, at most
+# CONVERSATION_LIST_LIMIT; q (optional, max 200 chars) matches the title or any message
+curl -b jar http://localhost:8000/api/conversations/<id>
+# 200 {"id", "title", "created_at", "updated_at",
+#      "messages": [{"role", "content", "error", "stopped", "sources", "stands_parcel"}],
+#      "map_events": [...]}   # the final map state: at most one event per layer, in order
+curl -b jar -X PATCH http://localhost:8000/api/conversations/<id> \
+  -H "Content-Type: application/json" -d '{"title":"Minu mets"}'
+# 200 the summary; 422 "Pealkiri peab olema 1–100 märki pikk."
+curl -b jar -X DELETE http://localhost:8000/api/conversations/<id>   # 204
+curl -b jar -X DELETE http://localhost:8000/api/conversations        # 204, deletes all
+curl -b jar -X DELETE http://localhost:8000/api/conversations/<id>/last-turn
+# 204, for "Proovi uuesti": only when the last answer has an error and was not stopped,
+# otherwise 409 "Viimast vastust ei saa uuesti küsida."
+```
+
+### `POST /api/chat`: two shapes
+
+`ChatRequest` accepts exactly one of these (anything else is a 422):
+
+```jsonc
+// Anonymous: the browser sends the whole text-only history; nothing is stored.
+{ "messages": [ { "role": "user", "content": "Mis on eraldis?" } ] }
+
+// Saved (needs the session): only the new message; the server loads and stores the history.
+// Both keys are required: send "conversation_id": null to start a new conversation.
+{ "conversation_id": "3f0c…" | null, "message": "Aga kvartal?" }
+```
+
+In saved mode, 401, 404, 409 ("Selles vestluses on vastus juba pooleli.": another tab is
+answering in it), 422 and 503 come back as plain responses before any streaming. The stream then
+starts with a `conversation` event, `{"id": "3f0c…", "title": "…"}`, also for an existing
+conversation, followed by the usual events.
+
+```sh
+curl -N -b jar -X POST http://localhost:8000/api/chat \
+  -H "Content-Type: application/json" -d '{"conversation_id":null,"message":"Mis on boniteet?"}'
+```
+
+`app/history/turn.py` wraps `run_turn`, which knows nothing about any of this:
+
+1. It creates the conversation when the ID is `null`, titled from the message (at most 60
+   chars, cut at a word boundary).
+2. It builds the model history from the stored rows (`history/rules.py:build_history`, the same
+   rules as the frontend's anonymous history).
+3. Before calling the model, it stores the user message and an assistant placeholder
+   (`content=""`, `error="Vastus jäi pooleli."`).
+4. On `done`, it overwrites the placeholder with the text, sources, `stands_parcel`, `map` events
+   and the last error.
+5. When the client goes away ("Peata"), it saves what arrived so far with `stopped=true`. The
+   write runs as a shielded task, so the cancellation doesn't cut it off.
+
+If the server died mid-answer, the placeholder stays; `last-turn` accepts it, so the answer can
+be retried.
+
 ## Layout
 
 ```
 app/
-  main.py            # app, lifespan (logging, Anthropic client, WFS client, code lists), routers
+  main.py            # app, lifespan (logging, Anthropic client, WFS client, code lists,
+                     # DB engine), routers, the 503 handler
   config.py          # settings from .env (defaults here; .env overrides)
+  auth.py            # password hashing (argon2), session tokens, the session cookie
   codes.py           # forest register code lists (kl_*) + development classes; lazy reload
   logging.py         # JSON-lines logging
   api/
-    chat.py          # POST /api/chat: validation, SSE encoding
+    chat.py          # POST /api/chat: the two request shapes, SSE encoding
+    auth.py          # /api/auth: register, login, logout, me
+    conversations.py # /api/conversations: list and search, get, rename, delete, last-turn
+    errors.py        # DatabaseUnavailable -> 503 "Andmebaas pole kättesaadav."
     map.py           # GET /api/map/stands/{cadastral_id}[/{stand}]: stand polygons and one
                      # stand's composition for the map
-    deps.py          # shared dependencies (Anthropic client, ToolDeps); tests override them
+    deps.py          # shared dependencies (Anthropic client, ToolDeps, repos, current user,
+                     # the Origin check); tests override them
   agent/             # UI-independent: yields events, knows nothing about HTTP
     chat.py          # run_turn(): the tool-use loop around streamed Claude calls
-    events.py        # TextEvent, StatusEvent, MapEvent, SourceEvent, ErrorEvent, DoneEvent
+    events.py        # TextEvent, StatusEvent, MapEvent, SourceEvent, ErrorEvent, DoneEvent,
+                     # ConversationEvent (yielded by the history layer, not the agent)
     messages.py      # ChatRequest / ChatMessage + history validation
     prompts/system.md
   tools/
@@ -91,12 +189,24 @@ app/
     cadastral_unit.py     # get_cadastral_unit
     forest_stands.py      # list_forest_stands
     stand_composition.py  # get_stand_composition
+  db/                # the only place with SQL
+    engine.py        # async engine + session factory (created at startup, connects lazily)
+    models.py        # users, sessions, conversations, messages
+    repo.py          # UserRepo / ConversationRepo protocols + Postgres implementations
+  history/           # saved chats, on top of the agent
+    rules.py         # make_title, build_history, final_map_events (pure)
+    turn.py          # a saved turn: run_turn wrapped with loading and storing the history
   wfs/
     client.py        # WfsClient.get_features(): GeoJSON, optional filter and propertyName,
                      # timeout, one retry, logging
     cache.py         # in-memory TTL cache keyed by the full request URL
+alembic/             # migrations; env.py reads DATABASE_URL from the settings
 tests/               # no test calls the Anthropic API or the live services
-  conftest.py        # fake Anthropic client; fixture_server: a fake WFS over the fixtures
+  conftest.py        # fake Anthropic client; fixture_server: a fake WFS over the fixtures;
+                     # the `api` client with the fake repos injected; log_in(api, fake_db)
+  fakes.py           # in-memory FakeDb + repos with Postgres's behaviour; `down`,
+                     # `conflict_next_append`, sync seeding (add_user/add_session/add_conversation)
+  test_repo_contract.py  # one set of repo tests: the fakes always, Postgres with TEST_DATABASE_URL
   fixtures/kataster/ # saved cadastre responses
   fixtures/metsaregister/  # saved forest register responses (stands, composition, kl_*)
 ```
@@ -114,7 +224,11 @@ after that, tool calls get an error result, and if the model still insists the t
 Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, `tool_calls`), one
 `tool_call` per tool run, one `wfs_request` per WFS lookup (with `cache_hit`), one `map` per map
 event (`layer`, `feature_count`, `bytes`; no coordinates), one `map_stands` per request to the
-stands endpoint and one `map_stand` per request to the composition endpoint.
+stands endpoint and one `map_stand` per request to the composition endpoint. Also one
+`chat_request` per chat (`saved`, `conversation_id`, `message_count`); `auth_register`,
+`auth_login` and `auth_logout` with `user_id` and the status (never the email or the password);
+one `db_unavailable` per request that couldn't reach Postgres; and `history_save_failed` /
+`history_save_skipped` when a saved answer couldn't be stored.
 
 ## How to add a tool
 
@@ -136,3 +250,36 @@ stands endpoint and one `map_stand` per request to the composition endpoint.
 3. Mention it in `app/agent/prompts/system.md` (what it can answer, how to cite it).
 4. Test it with saved fixtures in `tests/fixtures/` and `tests.conftest.make_wfs` (an
    `httpx.MockTransport`).
+
+## The database layer
+
+Routers and `history/turn.py` depend on the `UserRepo` and `ConversationRepo` protocols in
+`app/db/repo.py`, through `get_user_repo` / `get_conversation_repo` in `api/deps.py`; tests swap
+in the fakes from `tests/fakes.py`. Every conversation lookup is scoped by `user_id`.
+
+- The repos take an injectable `clock=` (default `utc_now`), so tests are deterministic.
+  `create_session(token_hash, user_id, ttl)` gets the lifetime and computes `expires_at` itself.
+- `get_conversation(..., map_events=False)` skips the large GeoJSON when only the text history
+  is needed (a saved turn). List and search never select `map_events`.
+- A connection failure raises `DatabaseUnavailable`, which `api/errors.py` turns into the 503.
+- `append_turn` raises `TurnConflict` when two tabs store a turn at the same position.
+
+Repository tests go in `tests/test_repo_contract.py`. Every case runs against the fakes and,
+when `TEST_DATABASE_URL` is set, against Postgres too (each test in a rolled-back transaction;
+the schema comes from `alembic upgrade head` once per session):
+
+```sh
+TEST_DATABASE_URL=postgresql+asyncpg://sookurg:sookurg@localhost:5432/sookurg_test uv run pytest
+```
+
+## How to add a migration
+
+1. Change the models in `app/db/models.py`, and the repos and fakes to match.
+2. With Postgres running and migrated to the previous head:
+   `uv run alembic revision --autogenerate -m "add something"`. `alembic.ini` has no URL;
+   `alembic/env.py` reads `DATABASE_URL` from the settings. A post-write hook runs ruff on the
+   new file in `alembic/versions/`.
+3. Read the generated file and fix what autogenerate misses (renames, server defaults, check
+   constraints), then run `uv run alembic upgrade head`.
+4. Run the tests with `TEST_DATABASE_URL` set: the migration smoke test goes up, down and up
+   again.

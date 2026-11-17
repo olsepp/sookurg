@@ -1,7 +1,10 @@
 import type { FeatureCollection, MapEvent, MapLayer, MapScope } from '../chat/types';
 import {
+	fetchPropertyProtection as fetchPropertyProtectionFromBackend,
 	fetchPropertyStands as fetchPropertyStandsFromBackend,
+	fetchProtection as fetchProtectionFromBackend,
 	fetchStands as fetchStandsFromBackend,
+	type FetchProtection,
 	type FetchStands
 } from './api';
 import {
@@ -18,6 +21,7 @@ import {
 	type PointHandle,
 	type Sketch
 } from './measure';
+import { anyOverlaps, type ProtectionCollection } from './protection';
 
 /** A measuring point being dragged; `to` is null until the pointer has moved. */
 export interface PointDrag {
@@ -30,6 +34,20 @@ export type StandsStatus = 'idle' | 'loading' | 'empty' | 'error';
 
 /** The checkbox request for the current scope. */
 type StandsRequest = (signal: AbortSignal) => Promise<FeatureCollection>;
+
+/** `loading`: the scope's protection is being loaded. `empty`: nothing within 500 m. */
+export type ProtectionStatus = 'idle' | 'loading' | 'empty' | 'error';
+
+/** The protection request for the current scope. */
+type ProtectionRequest = (signal: AbortSignal) => Promise<ProtectionCollection>;
+
+/** Where the "Looduskaitse" layer comes from (spec 08 §7); the backend's endpoints by default. */
+export interface ProtectionFetchers {
+	/** A unit's protection. */
+	unit?: FetchProtection;
+	/** A property's, asked for by one of its units. */
+	property?: FetchProtection;
+}
 
 /**
  * What a click on the map does: the usual (`select`: popups, markers), measuring a line
@@ -102,6 +120,14 @@ export class MapState {
 	/** The "Eraldised" checkbox. */
 	standsVisible = $state(false);
 	standsStatus = $state<StandsStatus>('idle');
+	/**
+	 * The protected areas, zones and objects within 500 m of the scope's land (spec 08 §8.1).
+	 * Loaded once per unit or property scope, as soon as its unit outlines are on the map.
+	 */
+	protection = $state.raw<ProtectionCollection | null>(null);
+	/** The "Looduskaitse" checkbox; ticked by itself when something overlaps the land. */
+	protectionVisible = $state(false);
+	protectionStatus = $state<ProtectionStatus>('idle');
 	/** The "Katastriüksus(ed)" and "Kinnistu" checkboxes; back on when the scope switches. */
 	unitsVisible = $state(true);
 	propertyVisible = $state(true);
@@ -136,17 +162,29 @@ export class MapState {
 
 	readonly #fetchStands: FetchStands;
 	readonly #fetchPropertyStands: FetchStands;
+	readonly #fetchProtection: FetchProtection;
+	readonly #fetchPropertyProtection: FetchProtection;
 	/** The running checkbox request, if any. */
 	#request: AbortController | null = null;
+	/** The running protection request, if any. */
+	#protectionRequest: AbortController | null = null;
+	/** This scope's protection was asked for (it loads once per scope). */
+	#protectionAsked = false;
 	#nextMeasurementId = 1;
 	#nextAreaId = 1;
 
 	constructor(
 		fetchStands: FetchStands = fetchStandsFromBackend,
-		fetchPropertyStands: FetchStands = fetchPropertyStandsFromBackend
+		fetchPropertyStands: FetchStands = fetchPropertyStandsFromBackend,
+		{
+			unit = fetchProtectionFromBackend,
+			property = fetchPropertyProtectionFromBackend
+		}: ProtectionFetchers = {}
 	) {
 		this.#fetchStands = fetchStands;
 		this.#fetchPropertyStands = fetchPropertyStands;
+		this.#fetchProtection = unit;
+		this.#fetchPropertyProtection = property;
 	}
 
 	readonly kind: ScopeKind | null = $derived(scopeKind(this.scope));
@@ -241,6 +279,36 @@ export class MapState {
 
 		this.fitTarget = event.layer;
 		if (!this.open) this.unseen = true;
+
+		// Once the scope's unit outlines are here (a `parcel` event, or a stand link's
+		// `outline`): its protection. Replaying a saved chat comes through here too.
+		if (!this.#protectionAsked) {
+			const request = this.#protectionRequestFor();
+			if (request !== null) {
+				this.#protectionAsked = true;
+				void this.#loadProtection(request);
+			}
+		}
+	}
+
+	/**
+	 * The "Looduskaitse" checkbox was ticked or unticked. Ticking it after a failed load loads
+	 * again; it does nothing while loading or when nothing is near.
+	 */
+	setProtectionVisible(on: boolean): void {
+		if (!on) {
+			this.protectionVisible = false; // the data stays
+			return;
+		}
+		if (this.protectionStatus === 'loading' || this.protectionStatus === 'empty') return;
+		if (this.protection !== null) {
+			this.protectionVisible = true;
+			return;
+		}
+		const request = this.#protectionRequestFor();
+		if (request === null) return;
+		this.protectionVisible = true; // asked for: shown when it arrives
+		void this.#loadProtection(request);
 	}
 
 	/** The "Eraldised" checkbox was ticked or unticked. */
@@ -455,6 +523,12 @@ export class MapState {
 	/** Switch to another scope (or none): nothing of the old one stays. */
 	#startScope(scope: MapScope | null): void {
 		this.#cancelRequest();
+		this.#protectionRequest?.abort();
+		this.#protectionRequest = null;
+		this.#protectionAsked = false;
+		this.protection = null;
+		this.protectionVisible = false;
+		this.protectionStatus = 'idle';
 		this.scope = scope;
 		this.parcel = null;
 		this.property = null;
@@ -480,10 +554,58 @@ export class MapState {
 	#standsRequest(): StandsRequest | null {
 		const unit = this.#unitId();
 		if (unit !== null) return (signal) => this.#fetchStands(unit, signal);
+		const first = this.#propertyUnit();
+		if (first === null) return null;
+		return (signal) => this.#fetchPropertyStands(first, signal);
+	}
+
+	/** In property scope, the unit the property's layers are asked for by: the smallest. */
+	#propertyUnit(): string | null {
 		if (this.kind !== 'property' || this.units.size === 0) return null;
 		// Cadastral numbers have a fixed format, so the string order is the numeric one.
-		const first = [...this.units].sort()[0];
-		return (signal) => this.#fetchPropertyStands(first, signal);
+		return [...this.units].sort()[0];
+	}
+
+	/**
+	 * What the protection layer loads: a unit's, or a property's (by its smallest cadastral
+	 * number, as the stands); null in search scope or without unit outlines.
+	 */
+	#protectionRequestFor(): ProtectionRequest | null {
+		if (this.parcel === null) return null;
+		const unit = this.#unitId();
+		if (unit !== null) return (signal) => this.#fetchProtection(unit, signal);
+		const first = this.#propertyUnit();
+		if (first === null) return null;
+		return (signal) => this.#fetchPropertyProtection(first, signal);
+	}
+
+	/** Protection never moves the map, opens the panel or counts as unseen (spec 08 §8.1). */
+	async #loadProtection(request: ProtectionRequest): Promise<void> {
+		const controller = new AbortController();
+		this.#protectionRequest = controller;
+		this.protectionStatus = 'loading';
+
+		let protection: ProtectionCollection | null = null;
+		try {
+			protection = await request(controller.signal);
+		} catch {
+			// Handled below: `protection` stays null.
+		}
+		// The scope changed or the conversation was reset: this answer is no longer wanted.
+		if (this.#protectionRequest !== controller) return;
+		this.#protectionRequest = null;
+
+		if (protection === null) {
+			this.protectionStatus = 'error';
+			this.protectionVisible = false;
+		} else if (protection.features.length === 0) {
+			this.protectionStatus = 'empty';
+			this.protectionVisible = false;
+		} else {
+			this.protection = protection;
+			this.protectionStatus = 'idle';
+			if (anyOverlaps(protection)) this.protectionVisible = true;
+		}
 	}
 
 	#cancelRequest(): void {

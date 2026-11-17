@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FeatureCollection, MapEvent, MapLayer } from '../chat/types';
 import { toMapEvent } from '../chat/api';
 import { distanceMeters as distance } from './measure';
+import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
 
 const A = '21401:001:0123';
@@ -46,12 +47,49 @@ function fakeFetchStands() {
 	return { calls, fetchStands };
 }
 
+/** A fake protection fetcher whose requests the test answers by hand. */
+function fakeFetchProtection() {
+	const calls: {
+		id: string;
+		signal?: AbortSignal;
+		resolve: (protection: ProtectionCollection) => void;
+		reject: (error: Error) => void;
+	}[] = [];
+	const fetchProtection = (id: string, signal?: AbortSignal) =>
+		new Promise<ProtectionCollection>((resolve, reject) => {
+			calls.push({ id, signal, resolve, reject });
+		});
+	return { calls, fetchProtection };
+}
+
+/** Protection features with these relations. */
+function protection(...relations: ProtectionRelation[]): ProtectionCollection {
+	return {
+		type: 'FeatureCollection',
+		features: relations.map((relation) => ({
+			type: 'Feature',
+			geometry: { type: 'Polygon', coordinates: [] },
+			properties: {
+				kind: 'protected_area',
+				label: 'looduskaitseala',
+				name: 'Luitemaa looduskaitseala',
+				relation,
+				distance_m: relation === 'nearby' ? 20 : 0,
+				overlap_pct: relation === 'overlaps' ? 99.7 : 0
+			}
+		}))
+	};
+}
+
+/** Answers no protection request: for the tests that are about something else. */
+const quiet = { unit: fakeFetchProtection().fetchProtection };
+
 /** Let the awaiting `#loadStands` continue. */
 const settle = () => new Promise((resolve) => setTimeout(resolve));
 
 function withParcel(id = A) {
 	const fake = fakeFetchStands();
-	const map = new MapState(fake.fetchStands);
+	const map = new MapState(fake.fetchStands, undefined, quiet);
 	map.apply(event('parcel', id));
 	return { map, calls: fake.calls };
 }
@@ -468,7 +506,9 @@ function scoped(layer: MapLayer, scope: string, geojson: FeatureCollection): Map
 function withProperty() {
 	const fake = fakeFetchStands();
 	const property = fakeFetchStands();
-	const map = new MapState(fake.fetchStands, property.fetchStands);
+	const map = new MapState(fake.fetchStands, property.fetchStands, {
+		property: fakeFetchProtection().fetchProtection
+	});
 	map.apply(scoped('parcel', PROPERTY, units(U1, U2)));
 	map.apply(scoped('property', PROPERTY, collection('boundary')));
 	return { map, calls: fake.calls, propertyCalls: property.calls };
@@ -1006,5 +1046,207 @@ describe('MapState area tool', () => {
 		map.clear();
 		expect(map.areas).toEqual([]);
 		expect(map.tool).toBe('select');
+	});
+});
+
+// --- Nature protection (spec 08 §8.1) ----------------------------------------------------
+
+/** A map whose protection requests the test answers: `unit` and `property` calls apart. */
+function withProtection() {
+	const unit = fakeFetchProtection();
+	const property = fakeFetchProtection();
+	const map = new MapState(fakeFetchStands().fetchStands, fakeFetchStands().fetchStands, {
+		unit: unit.fetchProtection,
+		property: property.fetchProtection
+	});
+	return { map, unitCalls: unit.calls, propertyCalls: property.calls };
+}
+
+describe('MapState protection', () => {
+	it("loads a unit's protection once its outline is on the map, and only once", async () => {
+		const { map, unitCalls, propertyCalls } = withProtection();
+		map.apply(event('parcel'));
+		expect(unitCalls.map((c) => c.id)).toEqual([A]);
+		expect(map.protectionStatus).toBe('loading');
+
+		map.apply(event('stands'));
+		map.apply(event('stand'));
+		map.apply(event('parcel'));
+		expect(unitCalls).toHaveLength(1);
+
+		const found = protection('nearby');
+		unitCalls[0].resolve(found);
+		await settle();
+		expect(map.protection).toBe(found);
+		expect(map.protectionStatus).toBe('idle');
+		map.apply(event('parcel'));
+		expect(unitCalls).toHaveLength(1);
+		expect(propertyCalls).toHaveLength(0);
+	});
+
+	it('waits for the outline: a stand highlight without one loads nothing', () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('stand'));
+		expect(unitCalls).toHaveLength(0);
+		expect(map.protectionStatus).toBe('idle');
+	});
+
+	it("loads after a stand link that switched the map and brought its unit's outline", () => {
+		const { map, unitCalls, propertyCalls } = withProtection();
+		map.apply(scoped('parcel', PROPERTY, units(U1, U2)));
+		map.apply({ ...scoped('stand', `ky:${A}`, collection('SJ286-14')), outline: units(A) });
+
+		expect(map.scope).toBe(`ky:${A}`);
+		expect(propertyCalls[0].signal?.aborted).toBe(true);
+		expect(unitCalls.map((c) => c.id)).toEqual([A]);
+	});
+
+	it("loads a property's protection by its smallest cadastral number", () => {
+		const { map, unitCalls, propertyCalls } = withProtection();
+		map.apply(scoped('property', PROPERTY, collection('boundary')));
+		expect(propertyCalls).toHaveLength(0); // no unit outlines yet
+
+		map.apply(scoped('parcel', PROPERTY, units(U2, U1)));
+		map.apply(scoped('stand', `ky:${U2}`, unitStands([U2, '4']))); // stays on the property
+		expect(propertyCalls.map((c) => c.id)).toEqual([U1]);
+		expect(unitCalls).toHaveLength(0);
+	});
+
+	it('turns the layer on by itself when something overlaps the land', async () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel'));
+		map.consumeFit();
+		map.unseen = false;
+		expect(map.protectionVisible).toBe(false);
+
+		unitCalls[0].resolve(protection('nearby', 'overlaps'));
+		await settle();
+		expect(map.protectionVisible).toBe(true);
+		// Protection never moves the map, opens the panel or counts as unseen.
+		expect(map.fitTarget).toBeNull();
+		expect(map.open).toBe(false);
+		expect(map.unseen).toBe(false);
+	});
+
+	it('leaves it off with only bordering and nearby features; a tick shows them', async () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel'));
+		unitCalls[0].resolve(protection('borders', 'nearby'));
+		await settle();
+
+		expect(map.protection?.features).toHaveLength(2);
+		expect(map.protectionVisible).toBe(false);
+		map.setProtectionVisible(true);
+		expect(map.protectionVisible).toBe(true);
+		map.setProtectionVisible(false);
+		expect(map.protectionVisible).toBe(false);
+		expect(map.protection).not.toBeNull(); // the data stays
+		expect(unitCalls).toHaveLength(1);
+	});
+
+	it('says when nothing is near, and a tick changes nothing', async () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel'));
+		unitCalls[0].resolve(protection());
+		await settle();
+
+		expect(map.protectionStatus).toBe('empty');
+		expect(map.protection).toBeNull();
+		map.setProtectionVisible(true);
+		expect(map.protectionVisible).toBe(false);
+		expect(unitCalls).toHaveLength(1);
+	});
+
+	it('ignores a tick while loading', () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel'));
+		map.setProtectionVisible(true);
+		expect(map.protectionVisible).toBe(false);
+		expect(unitCalls).toHaveLength(1);
+	});
+
+	it('says when it failed, and the next tick loads again and shows the answer', async () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel'));
+		unitCalls[0].reject(new Error('503'));
+		await settle();
+		expect(map.protectionStatus).toBe('error');
+		expect(map.protectionVisible).toBe(false);
+
+		map.apply(event('stands')); // later events of the scope don't retry by themselves
+		expect(unitCalls).toHaveLength(1);
+
+		map.setProtectionVisible(true);
+		expect(unitCalls).toHaveLength(2);
+		expect(map.protectionStatus).toBe('loading');
+		unitCalls[1].resolve(protection('nearby'));
+		await settle();
+		expect(map.protectionStatus).toBe('idle');
+		expect(map.protectionVisible).toBe(true); // asked for, so shown though only nearby
+	});
+
+	it('drops the answer of a scope the map has left, and resets', async () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel', A));
+		map.apply(event('parcel', B));
+
+		expect(unitCalls[0].signal?.aborted).toBe(true);
+		expect(unitCalls.map((c) => c.id)).toEqual([A, B]);
+		unitCalls[0].resolve(protection('overlaps'));
+		await settle();
+		expect(map.protection).toBeNull();
+		expect(map.protectionVisible).toBe(false);
+		expect(map.protectionStatus).toBe('loading'); // B's own request
+
+		unitCalls[1].resolve(protection('overlaps'));
+		await settle();
+		expect(map.protectionVisible).toBe(true);
+		map.apply(event('parcel', A)); // back to A: a new scope, loaded again
+		expect(map.protection).toBeNull();
+		expect(map.protectionVisible).toBe(false);
+		expect(map.protectionStatus).toBe('loading');
+		expect(unitCalls).toHaveLength(3);
+	});
+
+	it('a new conversation cancels and resets it', async () => {
+		const { map, unitCalls } = withProtection();
+		map.apply(event('parcel'));
+		map.clear();
+		expect(unitCalls[0].signal?.aborted).toBe(true);
+		expect(map.protectionStatus).toBe('idle');
+
+		unitCalls[0].resolve(protection('overlaps'));
+		await settle();
+		expect(map.protection).toBeNull();
+		expect(map.protectionVisible).toBe(false);
+	});
+
+	it('loads nothing in search scope', () => {
+		const { map, unitCalls, propertyCalls } = withProtection();
+		map.apply(scoped('matches', SEARCH, units(U1, A)));
+		map.setProtectionVisible(true);
+		expect(unitCalls).toHaveLength(0);
+		expect(propertyCalls).toHaveLength(0);
+		expect(map.protectionVisible).toBe(false);
+	});
+
+	it("loads it again when a saved chat's events are replayed", async () => {
+		const { map, propertyCalls } = withProtection();
+		const saved = [
+			scoped('parcel', PROPERTY, units(U1, U2)),
+			scoped('property', PROPERTY, collection('boundary')),
+			scoped('stands', PROPERTY, unitStands([U1, '1']))
+		];
+		for (const e of saved) map.apply(e);
+		propertyCalls[0].resolve(protection('overlaps'));
+		await settle();
+		expect(map.protectionVisible).toBe(true);
+
+		map.clear(); // the user opens it again
+		for (const e of saved) map.apply(e);
+		expect(propertyCalls.map((c) => c.id)).toEqual([U1, U1]);
+		propertyCalls[1].resolve(protection('overlaps'));
+		await settle();
+		expect(map.protectionVisible).toBe(true);
 	});
 });

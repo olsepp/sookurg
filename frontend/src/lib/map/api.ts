@@ -1,5 +1,6 @@
 import { isFeatureCollection } from '../chat/api';
 import type { FeatureCollection } from '../chat/types';
+import type { ProtectionCollection } from './protection';
 
 export type FetchStands = (cadastralId: string, signal?: AbortSignal) => Promise<FeatureCollection>;
 
@@ -78,7 +79,7 @@ export function fetchStands(
 	signal?: AbortSignal,
 	fetchFn: typeof fetch = fetch
 ): Promise<FeatureCollection> {
-	return fetchStandsLayer(`/api/map/stands/${encodeURIComponent(cadastralId)}`, signal, fetchFn);
+	return fetchLayer(`/api/map/stands/${encodeURIComponent(cadastralId)}`, signal, fetchFn);
 }
 
 /**
@@ -91,10 +92,43 @@ export function fetchPropertyStands(
 	fetchFn: typeof fetch = fetch
 ): Promise<FeatureCollection> {
 	const url = `/api/map/property-stands/${encodeURIComponent(cadastralId)}`;
-	return fetchStandsLayer(url, signal, fetchFn);
+	return fetchLayer(url, signal, fetchFn);
 }
 
-async function fetchStandsLayer(
+export type FetchProtection = (
+	cadastralId: string,
+	signal?: AbortSignal
+) => Promise<ProtectionCollection>;
+
+/**
+ * The protected areas, zones and objects within 500 m of a unit, for the "Looduskaitse" layer
+ * (spec 08 §7). Nothing near gives an empty FeatureCollection. Throws when the request fails
+ * or the answer isn't a FeatureCollection; aborting `signal` rejects with an AbortError.
+ */
+export async function fetchProtection(
+	cadastralId: string,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<ProtectionCollection> {
+	const url = `/api/map/protection/${encodeURIComponent(cadastralId)}`;
+	return (await fetchLayer(url, signal, fetchFn)) as ProtectionCollection;
+}
+
+/**
+ * The same for the whole property `cadastralId` belongs to, measured against the property's
+ * land (so `relation` and `overlap_pct` can differ from the unit's). Same answers and errors.
+ */
+export async function fetchPropertyProtection(
+	cadastralId: string,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<ProtectionCollection> {
+	const url = `/api/map/property-protection/${encodeURIComponent(cadastralId)}`;
+	return (await fetchLayer(url, signal, fetchFn)) as ProtectionCollection;
+}
+
+/** A map endpoint's `{cadastral_id, geojson}` answer: its FeatureCollection. */
+async function fetchLayer(
 	url: string,
 	signal: AbortSignal | undefined,
 	fetchFn: typeof fetch
@@ -103,9 +137,9 @@ async function fetchStandsLayer(
 		headers: { Accept: 'application/json' },
 		signal
 	});
-	if (!response.ok) throw new Error(`stands request failed (${response.status})`);
+	if (!response.ok) throw new Error(`map layer request failed (${response.status})`);
 	const body: unknown = await response.json();
 	const geojson = (body as { geojson?: unknown } | null)?.geojson;
-	if (!isFeatureCollection(geojson)) throw new Error('stands response has no FeatureCollection');
+	if (!isFeatureCollection(geojson)) throw new Error('map layer response has no FeatureCollection');
 	return geojson;
 }

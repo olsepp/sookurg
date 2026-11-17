@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { fetchComposition, fetchPropertyStands, fetchStands, StandRequestError } from './api';
+import {
+	fetchComposition,
+	fetchPropertyProtection,
+	fetchPropertyStands,
+	fetchProtection,
+	fetchStands,
+	StandRequestError
+} from './api';
 
 const stands = {
 	type: 'FeatureCollection',
@@ -45,6 +52,52 @@ describe('fetchPropertyStands', () => {
 	it('throws on an error response', async () => {
 		const { fetchFn } = fakeFetch({ detail: 'Kinnistul on liiga palju katastriüksusi.' }, 409);
 		await expect(fetchPropertyStands('28401:001:0640', undefined, fetchFn)).rejects.toThrow('409');
+	});
+});
+
+describe('fetchProtection and fetchPropertyProtection', () => {
+	const protection = {
+		type: 'FeatureCollection',
+		features: [
+			{
+				type: 'Feature',
+				geometry: null,
+				properties: {
+					kind: 'protected_area',
+					label: 'kaitsealune park',
+					name: 'Taagepera mõisa park',
+					relation: 'overlaps',
+					distance_m: 0,
+					overlap_pct: 7.1
+				}
+			}
+		]
+	};
+	const answer = { cadastral_id: '20301:002:0961', geojson: protection };
+
+	it("gets a unit's protection from the backend", async () => {
+		const { fetchFn, urls } = fakeFetch(answer);
+		expect(await fetchProtection('20301:002:0961', undefined, fetchFn)).toEqual(protection);
+		expect(urls).toEqual(['/api/map/protection/20301%3A002%3A0961']);
+	});
+
+	it("gets the protection of a unit's whole property from the backend", async () => {
+		const { fetchFn, urls } = fakeFetch(answer);
+		expect(await fetchPropertyProtection('20301:002:0961', undefined, fetchFn)).toEqual(protection);
+		expect(urls).toEqual(['/api/map/property-protection/20301%3A002%3A0961']);
+	});
+
+	it('throws on an error response or an answer without a FeatureCollection', async () => {
+		const down = fakeFetch({ detail: 'Looduskaitse andmete teenus ei vastanud.' }, 503);
+		await expect(fetchProtection('20301:002:0961', undefined, down.fetchFn)).rejects.toThrow('503');
+		const tooMany = fakeFetch({ detail: 'Kinnistul on liiga palju katastriüksusi.' }, 409);
+		await expect(
+			fetchPropertyProtection('20301:002:0961', undefined, tooMany.fetchFn)
+		).rejects.toThrow('409');
+		const odd = fakeFetch({ cadastral_id: '20301:002:0961' });
+		await expect(fetchProtection('20301:002:0961', undefined, odd.fetchFn)).rejects.toThrow(
+			'FeatureCollection'
+		);
 	});
 });
 

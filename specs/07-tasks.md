@@ -180,3 +180,7 @@
   - 21401:001:0123 → as before; 20301:002:0962 → mentions the 3-unit property and offers it;
   - the property's stands → table with "Katastriüksus", links highlight the right unit's stand;
   - reopen the saved chat → the property map and its stands come back.
+
+**Outcome (2026-11-17):** docs updated; the full check list passes (backend 449 passed and
+15 skipped without `TEST_DATABASE_URL`, 464 passed with it; frontend 178 passed). Oliver checked
+the map panel by eye. The manual run with the real model above: *pending.*

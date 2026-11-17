@@ -57,8 +57,16 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
 `registry.py:TOOLS`. Key invariants:
 - Tools use `eager_input_streaming`, so the API does not validate inputs — validate yourself
   (`validation.py`) and only put validated values into CQL filters (CQL injection risk).
-- **Geometry never goes to the model.** It goes in `ToolOutput.map` (`MapUpdate`) and reaches the
-  browser as a `map` event. `model_result` is compact JSON with `source` and `fetched_at`.
+- **Geometry never goes to the model.** It goes in `ToolOutput.map` (a tuple of `MapUpdate`s) and
+  reaches the browser as `map` events. `model_result` is compact JSON with `source` and `fetched_at`.
+- **The map holds one scope, not one cadastral number:** every map event has `scope`
+  `ky:<cadastral_id>` (one unit), `kinnistu:<property>` (a whole property) or
+  `otsing:<name>|<place>` (search matches). Another scope switches the map; the one exception is a
+  `stand` event `ky:U` while a property containing `U` is shown (`history/rules.py:stays_in_scope`,
+  mirrored by the frontend's `staysInScope`; keep them in step). Stands never go on the map
+  without their unit outlines.
+- The property number (`kinnistu`) is an internal lookup key: the model and the user only handle
+  cadastral numbers.
 - Found data sets `ToolOutput.citation` → `source` event (emitted right after that tool's `map` event,
   in `tool_use` order).
 - New tools must also be mentioned in `agent/prompts/system.md`.
@@ -86,7 +94,9 @@ an assistant placeholder up front, yields a `conversation` event (`{id, title}`)
 agent events through while collecting them, and overwrites the placeholder on `done`, or with
 `stopped=true` (a shielded write) when the client aborts. `history/rules.py` has the pure
 `make_title`, `build_history` (mirrors the frontend's `toHistory`) and `final_map_events` (the map
-state a reopened chat replays). Conversations API: `api/conversations.py`.
+state a reopened chat replays, following the scope rule). `messages.stands_scope` keeps the scope
+of an answer's `stands` event, so its stand names link to the map only while the map shows that
+scope. Conversations API: `api/conversations.py`.
 
 **Map endpoints** (`api/map.py`) run the same tools directly, without a model call, sharing the WFS
 client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat.
@@ -97,7 +107,8 @@ app still starts and tools retry the load lazily (raw codes shown meanwhile). Ca
 
 **Frontend state** lives in runes classes, not components: `lib/chat/store.svelte.ts` (`ChatStore`:
 messages, streaming, sources, `conversationId`, `open()`) owns a `lib/map/state.svelte.ts`
-(`MapState`) that it feeds `map` events via `apply()`; `lib/auth/store.svelte.ts` (`AuthStore`:
+(`MapState`: `scope`, the unit outlines and their derived `units`, property boundary, stands,
+highlight, search matches, layer checkboxes) that it feeds `map` events via `apply()`; `lib/auth/store.svelte.ts` (`AuthStore`:
 `user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
 sidebar list, search, optimistic rename/delete). The root `+layout.svelte` creates one of each and
 provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHistory`), so they

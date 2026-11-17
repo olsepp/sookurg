@@ -34,14 +34,29 @@ event (`{"message": "..."}`), and always a final `done` event. Try a parcel look
 A `map` event carries geometry for the map panel; it goes to the browser only, never to the model:
 
 ```json
-{"layer": "parcel", "cadastral_id": "21401:001:0123", "geojson": {"type": "FeatureCollection", "features": [...]}, "highlight": null}
+{"layer": "parcel", "scope": "ky:21401:001:0123", "cadastral_id": "21401:001:0123", "geojson": {"type": "FeatureCollection", "features": [...]}, "highlight": null, "outline": null}
 ```
 
-`layer` is `parcel` (the boundary; features have `properties.cadastral_id`), `stands` (all stand
-polygons) or `stand` (one stand to highlight, its name in `highlight`). Stand features have
-`properties.stand` (the name), `main_species_code` (`"MA"`), `main_species` (`"mänd"`) and
-`area_ha`. Coordinates are EPSG:4326, `[lon, lat]`. The 255-stand sample parcel is about 350 KB
-as one event.
+`scope` says what the map shows, one at a time: `ky:<cadastral_id>` (one unit),
+`kinnistu:<property>` (a whole property) or `otsing:<name>|<place>` (search matches).
+`cadastral_id` is set in a `ky:` scope and null otherwise. An event of another scope switches
+the map, except a `stand` event `ky:U` while the map shows a property that has unit `U`: it only
+sets the highlight (`history/rules.py:stays_in_scope`, mirrored in the frontend's `MapState`).
+
+`layer` is one of:
+- `parcel`: unit outlines (features have `properties.cadastral_id`, and `name` for a property's
+  units);
+- `property`: a property's outer boundary, the union of its units (`name`, `unit_count`);
+- `stands`: all stand polygons; a property's stands also carry `cadastral_id`;
+- `stand`: one stand to highlight, its name in `highlight`, and its unit's outline in `outline`
+  (drawn when the highlight switches the map; a stand is never shown without its unit);
+- `matches`: search matches, every unit of every match, with `n` (the number in the bot's list),
+  `name`, `municipality` and `cadastral_id`.
+
+Stand features have `properties.stand` (the name), `main_species_code` (`"MA"`), `main_species`
+(`"mänd"`) and `area_ha`. Coordinates are EPSG:4326, `[lon, lat]`. The 255-stand sample parcel is
+about 350 KB as one event. Tools that list stands always send the unit outlines first; if those
+can't be fetched, nothing goes on the map.
 
 The map's "Eraldised" checkbox gets the stand polygons without a model call:
 
@@ -52,7 +67,16 @@ curl http://localhost:8000/api/map/stands/21401:001:0123
 ```
 
 It runs the `list_forest_stands` tool with the same WFS client and cache as the chat, so the
-forest register is asked once whichever comes first.
+forest register is asked once whichever comes first. For a property, the checkbox asks for the
+stands of all its units, by any one unit's number (the panel uses the smallest):
+
+```sh
+curl http://localhost:8000/api/map/property-stands/28401:001:0640
+# 200 the same shape; each stand feature has its cadastral_id. A unit without a property
+#     gives its own stands.
+# 422 invalid cadastral number, 409 the property has more than MAX_PROPERTY_UNITS units,
+# 503 the cadastre or the forest register did not respond (the detail says which)
+```
 
 The map popup gets one stand's composition the same way, also without a model call:
 
@@ -62,6 +86,22 @@ curl http://localhost:8000/api/map/stands/21401:001:0123/SJ286-14
 # 422 invalid cadastral number or stand name, 404 no such stand, 409 several stands with
 # this name, 503 the forest register did not respond
 ```
+
+### Finding land by name, and whole properties (spec 07)
+
+- `find_properties(name, place?)`: properties (kinnistud) by the name of their units, narrowed by
+  a municipality, settlement or county. Exact name with case variants; a name prefix only as a
+  fallback when a place is given. Matches are grouped by property: one match is shown at once,
+  2–`SEARCH_MAX_PROPERTIES` (8) become a numbered list with a `matches` map event, more ask for
+  a place. At most `SEARCH_FETCH_LIMIT` (200) units are read per search (the WFS `count`).
+- `get_property(cadastral_id)`: the whole property of any of its units: totals, a unit list (at
+  most `MAX_UNITS_IN_RESULT`, 30) and the map (units plus the outer boundary, made with shapely).
+  `get_cadastral_unit` also reports how many units the unit's property has.
+- `list_property_stands(cadastral_id)`: the stands of every unit of the property in one result,
+  each with its unit; refuses properties with more than `MAX_PROPERTY_UNITS` (20) units.
+
+The model and the user only ever handle cadastral numbers. The property number (`kinnistu`) is
+a backend lookup key and is never shown (see `docs/data-notes.md` §1.2).
 
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
@@ -105,7 +145,7 @@ curl -b jar "http://localhost:8000/api/conversations?q=boniteet"
 # CONVERSATION_LIST_LIMIT; q (optional, max 200 chars) matches the title or any message
 curl -b jar http://localhost:8000/api/conversations/<id>
 # 200 {"id", "title", "created_at", "updated_at",
-#      "messages": [{"role", "content", "error", "stopped", "sources", "stands_parcel"}],
+#      "messages": [{"role", "content", "error", "stopped", "sources", "stands_scope"}],
 #      "map_events": [...]}   # the final map state: at most one event per layer, in order
 curl -b jar -X PATCH http://localhost:8000/api/conversations/<id> \
   -H "Content-Type: application/json" -d '{"title":"Minu mets"}'
@@ -148,8 +188,8 @@ curl -N -b jar -X POST http://localhost:8000/api/chat \
    rules as the frontend's anonymous history).
 3. Before calling the model, it stores the user message and an assistant placeholder
    (`content=""`, `error="Vastus jäi pooleli."`).
-4. On `done`, it overwrites the placeholder with the text, sources, `stands_parcel`, `map` events
-   and the last error.
+4. On `done`, it overwrites the placeholder with the text, sources, `stands_scope` (the scope of
+   the answer's `stands` event, for stand links), `map` events and the last error.
 5. When the client goes away ("Peata"), it saves what arrived so far with `stopped=true`. The
    write runs as a shielded task, so the cancellation doesn't cut it off.
 
@@ -171,7 +211,8 @@ app/
     auth.py          # /api/auth: register, login, logout, me
     conversations.py # /api/conversations: list and search, get, rename, delete, last-turn
     errors.py        # DatabaseUnavailable -> 503 "Andmebaas pole kättesaadav."
-    map.py           # GET /api/map/stands/{cadastral_id}[/{stand}]: stand polygons and one
+    map.py           # GET /api/map/stands/{cadastral_id}[/{stand}] and
+                     # /api/map/property-stands/{cadastral_id}: stand polygons and one
                      # stand's composition for the map
     deps.py          # shared dependencies (Anthropic client, ToolDeps, repos, current user,
                      # the Origin check); tests override them
@@ -185,10 +226,17 @@ app/
     base.py          # Tool, ToolOutput (model_result / is_error / map / citation), MapUpdate,
                      # Citation, ToolDeps
     registry.py      # TOOLS list -> definitions for Claude, lookup by name
-    validation.py    # shared cadastral number check (only validated values go into CQL)
+    validation.py    # shared input checks: cadastral numbers, property numbers, names and
+                     # places (only validated values go into CQL)
+    units.py         # cadastre lookups shared by the unit and property tools, Property
+    geometry.py      # a property's outer boundary (shapely union)
+    property_search.py    # name and place variants, the search's CQL filters
     cadastral_unit.py     # get_cadastral_unit
     forest_stands.py      # list_forest_stands
     stand_composition.py  # get_stand_composition
+    find_properties.py    # find_properties
+    get_property.py       # get_property
+    property_stands.py    # list_property_stands
   db/                # the only place with SQL
     engine.py        # async engine + session factory (created at startup, connects lazily)
     models.py        # users, sessions, conversations, messages
@@ -223,8 +271,9 @@ after that, tool calls get an error result, and if the model still insists the t
 
 Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, `tool_calls`), one
 `tool_call` per tool run, one `wfs_request` per WFS lookup (with `cache_hit`), one `map` per map
-event (`layer`, `feature_count`, `bytes`; no coordinates), one `map_stands` per request to the
-stands endpoint and one `map_stand` per request to the composition endpoint. Also one
+event (`layer`, `scope`, `feature_count`, `bytes`; no coordinates), one `map_stands` per request
+to the stands endpoint, one `map_property_stands` per request to the property stands endpoint
+and one `map_stand` per request to the composition endpoint. Also one
 `chat_request` per chat (`saved`, `conversation_id`, `message_count`); `auth_register`,
 `auth_login` and `auth_logout` with `user_id` and the status (never the email or the password);
 one `db_unavailable` per request that couldn't reach Postgres; and `history_save_failed` /
@@ -240,8 +289,10 @@ one `db_unavailable` per request that couldn't reach Postgres; and `history_save
    - `async run(input, deps) -> ToolOutput`. **Validate the input yourself first** (eager input
      streaming skips the API's validation), and only put validated values into CQL filters.
      Return compact JSON in `model_result` with `source` and `fetched_at`, or `error` + `message`
-     with `is_error=True`. Put any geometry in `map` (a `MapUpdate`: layer, cadastral number,
-     FeatureCollection), never in `model_result`; it reaches the browser as a `map` event.
+     with `is_error=True`. Put any geometry in `map` (a tuple of `MapUpdate`s: layer, scope,
+     FeatureCollection, and the cadastral number in a `ky:` scope; `unit_map()` builds one),
+     never in `model_result`; each reaches the browser as a `map` event. Never send stands
+     without their unit outlines.
      For found data, set `citation` (a `Citation`: source name and an Estonian date note); it
      reaches the browser as a `source` event.
    - Use `deps.wfs` (shared client with cache and retry), `deps.settings` and `deps.codes`

@@ -24,7 +24,7 @@ This is a personal learning project. Keep it simple, readable and easy to extend
 ### Out of scope (later phases, but design so they are easy to add)
 - Forest notifications (metsateatised), damage records, protected areas and restrictions (Natura 2000 and others).
 - National statistics (SMI, Statistics Estonia).
-- Search by address, place name or map click.
+- Search by address, place name or map click. *(Partly done in spec 07: search by property name, narrowed by a municipality, settlement or county.)*
 - User accounts and persisted chat history.
 - Telegram or other messenger channels.
 - Management advice, timber value estimates.
@@ -169,6 +169,6 @@ Tool rules:
 
 1. Forest notifications, damage and stand peculiarities (same forest register WFS: `teatis`, `teatis_arhiiv`, `kahjustused`, `isearasused`).
 2. Restrictions and protection: `natura_2000_alad`, `pesitsusrahu_maatriks`, `yp_kaitsemets`, and the Land Board's restrictions service.
-3. Search by address or place name, and by map click.
+3. Search by address or place name, and by map click. *(Partly done in spec 07: by property name.)*
 4. National statistics, user accounts with history, server deployment.
 5. Other channels (e.g. a Telegram bot reusing the same agent loop), and exposing the tools as an MCP server.

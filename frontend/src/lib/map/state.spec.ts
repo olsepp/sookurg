@@ -928,6 +928,65 @@ describe('MapState area tool', () => {
 		expect(map.areaPoints).toEqual([]);
 	});
 
+	it("keeps the first point's outline positions, and forgets them with that point", () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		const on = [{ key: 'unit:A#0.0', edge: 1, fraction: 0.5 }];
+		map.addAreaPoint(SW, on);
+		map.addAreaPoint(SE, [{ key: 'unit:A#0.0', edge: 2, fraction: 0 }]);
+		expect(map.areaStartOn).toEqual(on); // only the first point's
+		map.undoAreaPoint();
+		expect(map.areaStartOn).toEqual(on);
+		map.undoAreaPoint();
+		expect(map.areaStartOn).toEqual([]);
+
+		map.addAreaPoint(SW, on);
+		map.cancelArea();
+		expect(map.areaStartOn).toEqual([]);
+
+		map.addAreaPoint(SW, on);
+		map.addAreaPoint(SE);
+		map.addAreaPoint(NE);
+		map.closeArea();
+		expect(map.areaStartOn).toEqual([]);
+
+		map.addAreaPoint(SW, on);
+		map.setTool('measure');
+		expect(map.areaStartOn).toEqual([]);
+
+		map.setTool('area');
+		map.addAreaPoint(SW, on);
+		map.apply(event('stands'));
+		expect(map.areaStartOn).toEqual(on); // the same scope
+		map.apply(event('parcel', B));
+		expect(map.areaStartOn).toEqual([]);
+	});
+
+	it("takes the first point's new positions when it is dragged", () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		map.addAreaPoint(SW, [{ key: 'unit:A#0.0', edge: 0, fraction: 0 }]);
+		map.addAreaPoint(SE);
+		const on = [{ key: 'property#0.0', edge: 3, fraction: 0.25 }];
+		map.startDrag({ kind: 'drawing', index: 0 });
+		map.dragTo(NW, on);
+		map.endDrag();
+		expect(map.areaPoints).toEqual([NW, SE]);
+		expect(map.areaStartOn).toEqual(on);
+
+		// Another point moved: the first one's positions stay.
+		map.startDrag({ kind: 'drawing', index: 1 });
+		map.dragTo(NE, []);
+		map.endDrag();
+		expect(map.areaStartOn).toEqual(on);
+
+		// Dropped off every outline.
+		map.startDrag({ kind: 'drawing', index: 0 });
+		map.dragTo(SW);
+		map.endDrag();
+		expect(map.areaStartOn).toEqual([]);
+	});
+
 	it('keeps finished areas in other tools, but not the area being drawn', () => {
 		const { map } = withParcel();
 		map.setTool('area');

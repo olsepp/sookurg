@@ -589,7 +589,7 @@
 		/**
 		 * What follows the pointer: the line from the first point (line tool), or the area's
 		 * next side with a preview of the area (area tool), red if the side would cross another.
-		 * In the line tool, and while a line's end is dragged, a ring where the point snaps to.
+		 * A ring where the point snaps to, also while a point is dragged.
 		 */
 		function drawDraft() {
 			draftSource.clear();
@@ -616,26 +616,31 @@
 						})
 					);
 				}
-			} else if (at && map.tool === 'area' && map.areaPoints.length > 0) {
+			} else if (at && map.tool === 'area' && (map.areaPoints.length > 0 || map.canStartArea)) {
 				const points = map.areaPoints;
+				// Closing on the first point comes first; it has a ring of its own.
 				const closing = closesArea(at);
-				const end = closing ? points[0] : lonLat(at);
-				const last = points[points.length - 1];
-				crossing = crossesOutline(points, end);
+				if (!closing) snapped = snapAt(at, altHeld);
 				const corners = points.map((p) => fromLonLat(p));
-				const preview = closing ? corners : [...corners, at];
-				if (preview.length >= 3) {
-					const ring = [...preview, preview[0]];
-					draftSource.addFeature(new Feature({ geometry: new Polygon([ring]), kind: 'preview' }));
+				const next = closing ? corners[0] : (snapped?.point ?? at);
+				if (points.length > 0) {
+					const end = closing ? points[0] : lonLat(next);
+					const last = points[points.length - 1];
+					crossing = crossesOutline(points, end);
+					const preview = closing ? corners : [...corners, next];
+					if (preview.length >= 3) {
+						const ring = [...preview, preview[0]];
+						draftSource.addFeature(new Feature({ geometry: new Polygon([ring]), kind: 'preview' }));
+					}
+					draftSource.addFeature(
+						new Feature({
+							geometry: new LineString([fromLonLat(last), next]),
+							draft: true,
+							blocked: crossing,
+							meters: distanceMeters(last, end)
+						})
+					);
 				}
-				draftSource.addFeature(
-					new Feature({
-						geometry: new LineString([fromLonLat(last), closing ? corners[0] : at]),
-						draft: true,
-						blocked: crossing,
-						meters: distanceMeters(last, end)
-					})
-				);
 				if (closing) {
 					draftSource.addFeature(new Feature({ geometry: new Point(corners[0]), kind: 'snap' }));
 				}
@@ -647,8 +652,11 @@
 			blocked = crossing;
 		}
 
-		/** A click in the area tool: close the area, or add the next point. */
-		function clickArea(coordinate: number[]) {
+		/**
+		 * A click in the area tool: close the area, or add the next point, snapped (spec 10
+		 * §6.1). `alt`: Alt was held, no snapping.
+		 */
+		function clickArea(coordinate: number[], alt: boolean) {
 			const points = map.areaPoints;
 			if (closesArea(coordinate)) {
 				if (!map.closeArea()) blocked = true;
@@ -658,8 +666,10 @@
 			if (points.some((p, i) => (i === 0 || i === points.length - 1) && near(coordinate, p))) {
 				return;
 			}
+			const snapped = snapAt(coordinate, alt);
+			const point = lonLat(snapped?.point ?? coordinate);
 			// Refused with points down: the side would cross. Said also without a hover (touch).
-			if (!map.addAreaPoint(lonLat(coordinate))) blocked = points.length > 0;
+			if (!map.addAreaPoint(point, snapped?.on ?? [])) blocked = points.length > 0;
 		}
 
 		const created = new OlMap({
@@ -821,11 +831,8 @@
 				handleDragEvent: (event) => {
 					hover = event.pixel;
 					if (map.tool !== 'select') pointer = event.coordinate;
-					// A line's ends snap; an area's corners not yet (spec 10 T4).
-					const kind = map.drag?.handle.kind;
-					const snaps = kind === 'line' || kind === 'start';
-					dragSnap = snaps ? snapAt(event.coordinate, altKey(event)) : null;
-					map.dragTo(lonLat(dragSnap?.point ?? event.coordinate));
+					dragSnap = snapAt(event.coordinate, altKey(event));
+					map.dragTo(lonLat(dragSnap?.point ?? event.coordinate), dragSnap?.on ?? []);
 				},
 				handleUpEvent: () => {
 					dragSnap = null;
@@ -843,7 +850,7 @@
 				return;
 			}
 			if (map.tool === 'area') {
-				clickArea(event.coordinate);
+				clickArea(event.coordinate, altKey(event));
 				return;
 			}
 			// A measuring point is on top: it is there to be grabbed, not to choose a stand.
@@ -1284,10 +1291,6 @@
 									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
 								{/if}
 							</p>
-							<label class="flex items-center gap-2" title="Alt-klahvi all hoides punkt ei haaku.">
-								<input type="checkbox" bind:checked={map.snapping} class={CHECKBOX_CLASS} />
-								Haaku piiridele
-							</label>
 						{:else if map.tool === 'area'}
 							<p
 								class={['max-w-52', blocked ? 'text-red-700' : 'text-stone-600']}
@@ -1325,6 +1328,12 @@
 									</button>
 								</div>
 							{/if}
+						{/if}
+						{#if map.tool !== 'select'}
+							<label class="flex items-center gap-2" title="Alt-klahvi all hoides punkt ei haaku.">
+								<input type="checkbox" bind:checked={map.snapping} class={CHECKBOX_CLASS} />
+								Haaku piiridele
+							</label>
 						{/if}
 						{#if totalMeasured > 1}
 							<button

@@ -15,6 +15,7 @@ import {
 	MAX_MEASUREMENTS,
 	movePoint,
 	type AreaMeasurement,
+	type BorderPosition,
 	type LonLat,
 	type Measurement,
 	type MeasureUnit,
@@ -27,6 +28,8 @@ import { anyOverlaps, type ProtectionCollection } from './protection';
 export interface PointDrag {
 	handle: PointHandle;
 	to: LonLat | null;
+	/** The outlines `to` snapped onto (spec 10 §5.1); empty when it didn't snap. */
+	on: readonly BorderPosition[];
 }
 
 /** `loading`: the checkbox request is running. `empty`: the scope has no stands. */
@@ -155,6 +158,11 @@ export class MapState {
 	areas = $state.raw<readonly AreaMeasurement[]>([]);
 	/** The corners of the area being drawn, in order; empty when none is. */
 	areaPoints = $state.raw<readonly LonLat[]>([]);
+	/**
+	 * Every outline the first corner of the area being drawn lies on, with its position
+	 * (spec 10 §6.2); empty when it didn't snap onto one, or no area is being drawn.
+	 */
+	areaStartOn = $state.raw<readonly BorderPosition[]>([]);
 	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
 	drag = $state.raw<PointDrag | null>(null);
 
@@ -371,7 +379,7 @@ export class MapState {
 	setTool(tool: MapTool): void {
 		this.tool = tool;
 		if (tool !== 'measure') this.measureStart = null;
-		if (tool !== 'area') this.areaPoints = [];
+		if (tool !== 'area') this.#resetArea();
 	}
 
 	/**
@@ -411,13 +419,15 @@ export class MapState {
 	}
 
 	/**
-	 * A click in the area tool that doesn't close the area: the next corner. Ignored (returns
+	 * A click in the area tool that doesn't close the area: the next corner. `on`: the
+	 * outlines it snapped onto (spec 10 §5.1), kept for the first corner. Ignored (returns
 	 * false) when no area can be started, or when the new side would cross an earlier one.
 	 */
-	addAreaPoint(point: LonLat): boolean {
+	addAreaPoint(point: LonLat, on: readonly BorderPosition[] = []): boolean {
 		const points = this.areaPoints;
 		if (points.length === 0 && !this.canStartArea) return false;
 		if (crossesOutline(points, point)) return false;
+		if (points.length === 0) this.areaStartOn = on;
 		this.areaPoints = [...points, point];
 		return true;
 	}
@@ -431,18 +441,18 @@ export class MapState {
 		const points = this.areaPoints;
 		if (points.length < 3 || crossesOutline(points, points[0])) return false;
 		this.areas = [...this.areas, makeArea(this.#nextAreaId++, points)];
-		this.areaPoints = [];
+		this.#resetArea();
 		return true;
 	}
 
 	/** A measuring point was grabbed. */
 	startDrag(handle: PointHandle): void {
-		this.drag = { handle, to: null };
+		this.drag = { handle, to: null, on: [] };
 	}
 
-	/** The grabbed point follows the pointer. */
-	dragTo(point: LonLat): void {
-		if (this.drag) this.drag = { ...this.drag, to: point };
+	/** The grabbed point follows the pointer; `on`: the outlines it snapped onto. */
+	dragTo(point: LonLat, on: readonly BorderPosition[] = []): void {
+		if (this.drag) this.drag = { ...this.drag, to: point, on };
 	}
 
 	/**
@@ -451,8 +461,9 @@ export class MapState {
 	 */
 	endDrag(): boolean {
 		const moved = this.#dragged;
+		const drag = this.drag;
 		this.drag = null;
-		if (moved === null) return true; // not moved, or the point is gone
+		if (moved === null || drag === null) return true; // not moved, or the point is gone
 		if (!moved.valid) return false;
 		({
 			measurements: this.measurements,
@@ -460,6 +471,8 @@ export class MapState {
 			areas: this.areas,
 			areaPoints: this.areaPoints
 		} = moved.sketch);
+		// The first corner of the area being drawn: where it lies now.
+		if (drag.handle.kind === 'drawing' && drag.handle.index === 0) this.areaStartOn = drag.on;
 		return true;
 	}
 
@@ -471,11 +484,12 @@ export class MapState {
 	/** Backspace or "Võta tagasi" while an area is being drawn: drop its last corner. */
 	undoAreaPoint(): void {
 		this.areaPoints = this.areaPoints.slice(0, -1);
+		if (this.areaPoints.length === 0) this.areaStartOn = [];
 	}
 
 	/** Escape or "Katkesta" while an area is being drawn: drop it. */
 	cancelArea(): void {
-		this.areaPoints = [];
+		this.#resetArea();
 	}
 
 	/** An area's ✕. */
@@ -488,8 +502,14 @@ export class MapState {
 		this.measurements = [];
 		this.measureStart = null;
 		this.areas = [];
-		this.areaPoints = [];
+		this.#resetArea();
 		this.drag = null;
+	}
+
+	/** No area is being drawn. */
+	#resetArea(): void {
+		this.areaPoints = [];
+		this.areaStartOn = [];
 	}
 
 	/** The measurements as they are, without a drag. */

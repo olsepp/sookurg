@@ -5,7 +5,7 @@
  * (Web Mercator, like the screen).
  */
 import Polygon from 'ol/geom/Polygon';
-import { fromLonLat } from 'ol/proj';
+import { fromLonLat, toLonLat } from 'ol/proj';
 import { getArea, getDistance } from 'ol/sphere';
 
 /** `[lon, lat]`. */
@@ -39,12 +39,44 @@ export interface Measurement {
 export interface AreaMeasurement {
 	/** Unique while the map state lives, for list keys; not shown. */
 	id: number;
-	/** The corners in drawing order, at least 3; the first is not repeated at the end. */
+	/**
+	 * The corners in drawing order, at least 3; the first is not repeated at the end. A border
+	 * area: the drawn points, then the outline's corners on the way back to the first.
+	 */
 	points: LonLat[];
-	/** Each side's length on the ground: corner i to i + 1, the last back to the first. */
+	/**
+	 * Each side's length on the ground: corner i to i + 1, the last back to the first. A border
+	 * area: only the drawn sides (the labelled ones, spec 10 §6.4).
+	 */
 	sides: number[];
 	/** The area on the ground. */
 	squareMeters: number;
+	/** Set on an area closed along an outline (spec 10 §6.5). */
+	border?: AreaBorder;
+}
+
+/**
+ * Which way a border area goes round its outline, from the last drawn point back to the
+ * first: in the ring's corner order (`forward`) or against it (`backward`).
+ */
+export type BorderDirection = 'forward' | 'backward';
+
+/**
+ * How a border area is closed: a copy of the outline's ring, so it doesn't depend on the
+ * layers (unticking "Eraldised" keeps it as it is), and where its drawn line meets the ring.
+ */
+export interface AreaBorder {
+	/** The outline's name, e.g. "eraldis 14", for the list row's tooltip. */
+	name: string;
+	/** The outline's ring on the view, closed. */
+	ring: readonly ViewCoordinate[];
+	direction: BorderDirection;
+	/** Where the first drawn point lies on the ring. */
+	start: BorderPosition;
+	/** Where the last drawn point lies on the ring. */
+	end: BorderPosition;
+	/** How many of the area's points were drawn (the first ones, at least 2). */
+	drawn: number;
 }
 
 /**
@@ -115,6 +147,123 @@ export function makeArea(id: number, points: readonly LonLat[]): AreaMeasurement
 	};
 }
 
+/**
+ * A border area with the drawn points `drawn`, closed along `border.ring` the way
+ * `border.direction` says: its corners, drawn side lengths and area measured.
+ */
+export function makeBorderArea(
+	id: number,
+	drawn: readonly LonLat[],
+	border: Omit<AreaBorder, 'drawn'>
+): AreaMeasurement {
+	const points = borderShape(drawn, border.ring, border.start, border.end, border.direction);
+	return {
+		id,
+		points,
+		sides: drawn.slice(1).map((point, i) => distanceMeters(drawn[i], point)),
+		squareMeters: areaSquareMeters(points),
+		border: { ...border, drawn: drawn.length }
+	};
+}
+
+/** One of the two shapes a drawn line and an outline make (spec 10 §6.3). */
+export interface BorderSide {
+	/** The drawn points, then the outline's corners on the way back to the first. */
+	points: LonLat[];
+	/** The area on the ground. */
+	squareMeters: number;
+	/** Its sides don't cross, and the drawn line crosses neither the outline nor itself. */
+	valid: boolean;
+	direction: BorderDirection;
+}
+
+/**
+ * The two sides that the drawn line `points` (first and last on the closed view `ring`, at
+ * `start` and `end`) makes with the ring: one going round the ring each way from the last
+ * point back to the first, the ring's corners on the way copied in. The larger first. Both
+ * are invalid when the line crosses the ring between its ends, or itself.
+ */
+export function closeAlong(
+	points: readonly LonLat[],
+	ring: readonly ViewCoordinate[],
+	start: BorderPosition,
+	end: BorderPosition
+): [BorderSide, BorderSide] {
+	const lineValid =
+		points.length >= 2 && !selfCrosses(points, false) && !lineCrossesRing(points, ring, start, end);
+	const sides = (['forward', 'backward'] as const).map((direction): BorderSide => {
+		const shape = borderShape(points, ring, start, end, direction);
+		return {
+			points: shape,
+			squareMeters: areaSquareMeters(shape),
+			valid: lineValid && shape.length >= 3 && !selfCrosses(shape, true),
+			direction
+		};
+	});
+	sides.sort((a, b) => b.squareMeters - a.squareMeters);
+	return [sides[0], sides[1]];
+}
+
+/** The drawn `points`, then the ring's corners from `end` round to `start` going `direction`. */
+function borderShape(
+	points: readonly LonLat[],
+	ring: readonly ViewCoordinate[],
+	start: BorderPosition,
+	end: BorderPosition,
+	direction: BorderDirection
+): LonLat[] {
+	const n = ring.length - 1;
+	const from = end.edge + end.fraction;
+	// How far round the ring (in edges) the side goes; the two ways add up to the whole ring.
+	const forward = modulo(start.edge + start.fraction - from, n);
+	const span = direction === 'forward' ? forward : n - forward;
+	const corners: { at: number; k: number }[] = [];
+	for (let k = 0; k < n; k++) {
+		const at = direction === 'forward' ? modulo(k - from, n) : modulo(from - k, n);
+		// Strictly between the ends: a corner the end or the start lies on is that point.
+		if (at > 0 && at < span) corners.push({ at, k });
+	}
+	corners.sort((a, b) => a.at - b.at);
+	return [...points, ...corners.map(({ k }) => toLonLatPair(ring[k]))];
+}
+
+/**
+ * Whether the drawn line `points` meets the closed view `ring` anywhere but at its two ends
+ * (the first point at `start`, the last at `end`).
+ */
+function lineCrossesRing(
+	points: readonly LonLat[],
+	ring: readonly ViewCoordinate[],
+	start: BorderPosition,
+	end: BorderPosition
+): boolean {
+	const n = ring.length - 1;
+	const view = points.map((p) => fromLonLat(p));
+	// The edges an end lies on: its own, and the one before when it is on a corner.
+	const edgesAt = (position: BorderPosition) =>
+		position.fraction === 0 ? [position.edge, modulo(position.edge - 1, n)] : [position.edge];
+	const atStart = edgesAt(start);
+	const atEnd = edgesAt(end);
+	const last = view.length - 2;
+	for (let i = 0; i <= last; i++) {
+		for (let j = 0; j < n; j++) {
+			if (i === 0 && atStart.includes(j)) continue;
+			if (i === last && atEnd.includes(j)) continue;
+			if (segmentsMeet(view[i], view[i + 1], [...ring[j]], [...ring[j + 1]])) return true;
+		}
+	}
+	return false;
+}
+
+function modulo(a: number, n: number): number {
+	return ((a % n) + n) % n;
+}
+
+function toLonLatPair(coordinate: ViewCoordinate): LonLat {
+	const [lon, lat] = toLonLat([...coordinate]);
+	return [lon, lat];
+}
+
 /** Everything measured on the map: what a dragged point changes. */
 export interface Sketch {
 	measurements: readonly Measurement[];
@@ -131,8 +280,10 @@ export type PointHandle =
 	| { kind: 'line'; id: number; end: 'from' | 'to' }
 	/** The first point of the line being drawn. */
 	| { kind: 'start' }
-	/** A corner of a finished area. */
+	/** A corner of a finished ordinary area. */
 	| { kind: 'area'; id: number; index: number }
+	/** A drawn point of a border area (the outline's corners have no handle). */
+	| { kind: 'border'; id: number; index: number }
 	/** A point of the area being drawn. */
 	| { kind: 'drawing'; index: number };
 
@@ -141,6 +292,10 @@ export type PointHandle =
  * `valid` is false when the move makes an area's sides cross (the area being drawn: its
  * sides so far); the moved sketch is still returned, to show it. Null if there is no such
  * point.
+ *
+ * A border area's end slides along its ring copy to the point nearest `to`, however far;
+ * its other drawn points move freely. Its shape is closed along the ring again, the same way
+ * round; `valid` is also false when its drawn line would cross the ring (spec 10 §6.2).
  */
 export function movePoint(
 	sketch: Sketch,
@@ -161,11 +316,36 @@ export function movePoint(
 		}
 		case 'area': {
 			const area = sketch.areas.find((a) => a.id === handle.id);
-			if (!area || handle.index >= area.points.length) return null;
+			if (!area || area.border || handle.index >= area.points.length) return null;
 			const points = replaced(area.points, handle.index, to);
 			const moved = makeArea(area.id, points);
 			const areas = sketch.areas.map((a) => (a === area ? moved : a));
 			return { sketch: { ...sketch, areas }, valid: !selfCrosses(points, true) };
+		}
+		case 'border': {
+			const area = sketch.areas.find((a) => a.id === handle.id);
+			const border = area?.border;
+			if (!area || !border || handle.index >= border.drawn) return null;
+			let drawn = area.points.slice(0, border.drawn);
+			let { start, end } = border;
+			const last = border.drawn - 1;
+			if (handle.index === 0 || handle.index === last) {
+				const near = nearestOn(border.ring, fromLonLat(to));
+				const position = { key: start.key, edge: near.edge, fraction: near.fraction };
+				drawn = replaced(drawn, handle.index, toLonLatPair(near.point));
+				if (handle.index === 0) start = position;
+				else end = position;
+			} else {
+				drawn = replaced(drawn, handle.index, to);
+			}
+			const moved = makeBorderArea(area.id, drawn, { ...border, start, end });
+			const areas = sketch.areas.map((a) => (a === area ? moved : a));
+			const valid =
+				!selfCrosses(drawn, false) &&
+				!lineCrossesRing(drawn, border.ring, start, end) &&
+				moved.points.length >= 3 &&
+				!selfCrosses(moved.points, true);
+			return { sketch: { ...sketch, areas }, valid };
 		}
 		case 'drawing': {
 			if (handle.index >= sketch.areaPoints.length) return null;

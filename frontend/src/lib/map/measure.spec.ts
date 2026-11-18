@@ -1,16 +1,20 @@
+import { fromLonLat } from 'ol/proj';
 import { describe, expect, it } from 'vitest';
 import {
 	areaSquareMeters,
+	closeAlong,
 	crossesOutline,
 	distanceMeters,
 	formatArea,
 	formatDistance,
 	makeArea,
+	makeBorderArea,
 	movePoint,
 	outlinesOf,
 	selfCrosses,
 	sideLengths,
 	snap,
+	type BorderPosition,
 	type LonLat,
 	type Outline,
 	type Sketch
@@ -366,5 +370,208 @@ describe('snap', () => {
 		const snapped = snap([50, 38], withHole, 5);
 		expect(snapped?.point).toEqual([50, 40]);
 		expect(snapped?.on).toEqual([{ key: 'unit:81501:004:0038#0.1', edge: 0, fraction: 0.5 }]);
+	});
+});
+
+// Border areas (spec 10 §6.4, §6.5), on the square SW, SE, NE, NW as a view ring: edge 0 is
+// the south side, 1 the east, 2 the north, 3 the west.
+const RING = [SW, SE, NE, NW, SW].map((p) => fromLonLat(p));
+const STAND: Outline = {
+	key: 'stand:81501:004:0038/1#0.0',
+	name: 'eraldis 1',
+	ring: RING,
+	area: 1
+};
+const WHOLE = areaSquareMeters([SW, SE, NE, NW]);
+/** On the south side, its middle. */
+const S: LonLat = [26.005, 58];
+/** On the north side, its middle. */
+const N: LonLat = [26.005, 58.01];
+/** Inside, west of the middle. */
+const M: LonLat = [26.003, 58.005];
+
+/** Where `point`, lying on `outline`, lies on it. */
+function on(point: LonLat, outline: Outline = STAND): BorderPosition {
+	return snap(fromLonLat(point), [outline], 1)!.on[0];
+}
+
+/** `points` rounded, to compare corners that went to the view and back. */
+function rounded(points: readonly LonLat[]): number[][] {
+	return points.map((point) => point.map((x) => Math.round(x * 1e9) / 1e9));
+}
+
+describe('closeAlong', () => {
+	it('cuts the ring in two halves with a straight line, one each way round', () => {
+		const [first, second] = closeAlong([S, N], RING, on(S), on(N));
+		expect(first.valid).toBe(true);
+		expect(second.valid).toBe(true);
+		expect(first.squareMeters / (WHOLE / 2)).toBeCloseTo(1, 6);
+		expect((first.squareMeters + second.squareMeters) / WHOLE).toBeCloseTo(1, 9);
+		const shapes = [first, second].map((side) => [side.direction, rounded(side.points)]);
+		expect(shapes).toContainEqual(['forward', rounded([S, N, NW, SW])]);
+		expect(shapes).toContainEqual(['backward', rounded([S, N, NE, SE])]);
+	});
+
+	it('cuts with a bend, the larger side first', () => {
+		const [first, second] = closeAlong([S, M, N], RING, on(S), on(N));
+		expect(rounded(first.points)).toEqual(rounded([S, M, N, NE, SE]));
+		expect(rounded(second.points)).toEqual(rounded([S, M, N, NW, SW]));
+		expect(first.squareMeters).toBeGreaterThan(second.squareMeters);
+		expect((first.squareMeters + second.squareMeters) / WHOLE).toBeCloseTo(1, 9);
+		expect(first.valid && second.valid).toBe(true);
+	});
+
+	it('closes a line with both ends on the same edge', () => {
+		const S2: LonLat = [26.008, 58];
+		const bump: LonLat = [26.006, 58.003];
+		const [rest, inside] = closeAlong([S, bump, S2], RING, on(S), on(S2));
+		// The bump goes back along the edge, past no corner; the rest round all four.
+		expect(rounded(inside.points)).toEqual(rounded([S, bump, S2]));
+		expect(rounded(rest.points)).toEqual(rounded([S, bump, S2, SE, NE, NW, SW]));
+		expect((rest.squareMeters + inside.squareMeters) / WHOLE).toBeCloseTo(1, 9);
+		expect(rest.valid && inside.valid).toBe(true);
+	});
+
+	it('closes a line whose ends are on corners', () => {
+		expect(on(SW)).toMatchObject({ edge: 0, fraction: 0 });
+		const [first, second] = closeAlong([SW, NE], RING, on(SW), on(NE));
+		const shapes = [first, second].map((side) => rounded(side.points));
+		expect(shapes).toContainEqual(rounded([SW, NE, NW]));
+		expect(shapes).toContainEqual(rounded([SW, NE, SE]));
+		expect(first.squareMeters / (WHOLE / 2)).toBeCloseTo(1, 6);
+		expect(first.valid && second.valid).toBe(true);
+	});
+
+	it("closes along a hole's ring", () => {
+		const hole = [
+			[26.004, 58.004],
+			[26.006, 58.004],
+			[26.006, 58.006],
+			[26.004, 58.006],
+			[26.004, 58.004]
+		].map((p) => fromLonLat(p));
+		const outline = outlinesOf(
+			{ kind: 'stand', cadastralId: '81501:004:0038', stand: '1' },
+			{ type: 'Polygon', coordinates: [RING, hole] }
+		)[1];
+		expect(outline.key).toBe('stand:81501:004:0038/1#0.1');
+		// From the hole's south side, round its south-east corner, to its east side.
+		const from: LonLat = [26.005, 58.004];
+		const to: LonLat = [26.006, 58.005];
+		const line: LonLat[] = [from, [26.005, 58.002], [26.008, 58.002], to];
+		const [first, second] = closeAlong(line, outline.ring, on(from, outline), on(to, outline));
+		expect(first.valid && second.valid).toBe(true);
+		const holeArea = areaSquareMeters([
+			[26.004, 58.004],
+			[26.006, 58.004],
+			[26.006, 58.006],
+			[26.004, 58.006]
+		]);
+		expect((first.squareMeters - second.squareMeters) / holeArea).toBeCloseTo(1, 6);
+	});
+
+	it('closes a line drawn outside the ring: one side holds the whole ring', () => {
+		const E: LonLat = [26.01, 58.005];
+		const line: LonLat[] = [S, [26.005, 57.99], [26.015, 57.99], [26.015, 58.005], E];
+		const [outer, inner] = closeAlong(line, RING, on(S), on(E));
+		expect(outer.valid && inner.valid).toBe(true);
+		expect(rounded(inner.points)).toEqual(rounded([...line, SE]));
+		expect((outer.squareMeters - inner.squareMeters) / WHOLE).toBeCloseTo(1, 6);
+	});
+
+	it('makes both sides invalid when the line crosses the ring between its ends', () => {
+		// Out through the east side and back in through it.
+		const [first, second] = closeAlong([S, [26.015, 58.005], N], RING, on(S), on(N));
+		expect(first.valid).toBe(false);
+		expect(second.valid).toBe(false);
+	});
+
+	it('makes both sides invalid when the line crosses itself', () => {
+		const line: LonLat[] = [S, [26.005, 58.008], [26.008, 58.004], [26.002, 58.004], N];
+		const sides = closeAlong(line, RING, on(S), on(N));
+		expect(sides.map((side) => side.valid)).toEqual([false, false]);
+	});
+});
+
+describe('makeBorderArea', () => {
+	it('closes the drawn points along the ring and labels only the drawn sides', () => {
+		const border = {
+			name: 'eraldis 1',
+			ring: RING,
+			direction: 'forward',
+			start: on(S),
+			end: on(N)
+		};
+		const area = makeBorderArea(4, [S, M, N], { ...border, direction: 'forward' });
+		expect(rounded(area.points)).toEqual(rounded([S, M, N, NW, SW]));
+		expect(area.sides).toEqual([distanceMeters(S, M), distanceMeters(M, N)]);
+		expect(area.squareMeters).toBe(areaSquareMeters(area.points));
+		expect(area.border).toMatchObject({ name: 'eraldis 1', direction: 'forward', drawn: 3 });
+		expect(area.border?.ring).toBe(RING);
+	});
+});
+
+describe('movePoint on border areas', () => {
+	const border = { name: 'eraldis 1', ring: RING, start: on(S), end: on(N) };
+	const area = makeBorderArea(4, [S, M, N], { ...border, direction: 'forward' });
+	const sketch: Sketch = { measurements: [], measureStart: null, areas: [area], areaPoints: [] };
+
+	it('slides an end along the ring, however far from it it is dragged', () => {
+		// Far east of the ring: the end goes onto the east side, at the same latitude.
+		const moved = movePoint(sketch, { kind: 'border', id: 4, index: 2 }, [26.03, 58.007]);
+		expect(moved?.valid).toBe(true);
+		const [after] = moved!.sketch.areas;
+		expect(after.points[2][0]).toBeCloseTo(26.01, 9);
+		expect(after.points[2][1]).toBeCloseTo(58.007, 9);
+		expect(after.border?.end).toMatchObject({ key: STAND.key, edge: 1 });
+		// Round the north-east corner now too.
+		expect(rounded(after.points)).toEqual(rounded([S, M, after.points[2], NE, NW, SW]));
+		expect(after.squareMeters).toBeGreaterThan(area.squareMeters);
+
+		const first = movePoint(sketch, { kind: 'border', id: 4, index: 0 }, [26.002, 57.9]);
+		expect(rounded([first!.sketch.areas[0].points[0]])).toEqual(rounded([[26.002, 58]]));
+		expect(first!.sketch.areas[0].border?.start).toMatchObject({ edge: 0 });
+	});
+
+	it('moves a drawn corner freely and closes the area again', () => {
+		const corner: LonLat = [26.001, 58.006];
+		const moved = movePoint(sketch, { kind: 'border', id: 4, index: 1 }, corner);
+		expect(moved?.valid).toBe(true);
+		expect(moved!.sketch.areas[0].points[1]).toEqual(corner);
+		expect(moved!.sketch.areas[0].squareMeters).toBeLessThan(area.squareMeters);
+		expect(moved!.sketch.areas[0].sides[0]).toBe(distanceMeters(S, corner));
+	});
+
+	it('marks a move that makes the line cross the ring invalid, but shows it', () => {
+		const outside: LonLat = [26.02, 58.005];
+		const moved = movePoint(sketch, { kind: 'border', id: 4, index: 1 }, outside);
+		expect(moved?.valid).toBe(false);
+		expect(moved!.sketch.areas[0].points[1]).toEqual(outside);
+	});
+
+	it('takes the ring the other way round when the ends slide past each other', () => {
+		const S2: LonLat = [26.008, 58];
+		const bump: LonLat = [26.006, 58.003];
+		const small = makeBorderArea(5, [S, bump, S2], {
+			...border,
+			end: on(S2),
+			direction: 'backward'
+		});
+		expect(small.points).toHaveLength(3);
+		const bumped: Sketch = { ...sketch, areas: [small] };
+		// The last point slides along the south side to west of the first.
+		const moved = movePoint(bumped, { kind: 'border', id: 5, index: 2 }, [26.003, 57.995]);
+		expect(moved?.valid).toBe(true);
+		const [after] = moved!.sketch.areas;
+		expect(rounded(after.points)).toEqual(rounded([S, bump, [26.003, 58], SW, NW, NE, SE]));
+		expect(after.squareMeters).toBeGreaterThan(WHOLE / 2);
+	});
+
+	it("has no handle for the outline's corners, and is null for a point that is not there", () => {
+		expect(movePoint(sketch, { kind: 'area', id: 4, index: 3 }, M)).toBeNull();
+		expect(movePoint(sketch, { kind: 'border', id: 4, index: 3 }, M)).toBeNull();
+		expect(movePoint(sketch, { kind: 'border', id: 9, index: 0 }, M)).toBeNull();
+		const ordinary: Sketch = { ...sketch, areas: [makeArea(6, [SW, SE, NE])] };
+		expect(movePoint(ordinary, { kind: 'border', id: 6, index: 0 }, M)).toBeNull();
 	});
 });

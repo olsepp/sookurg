@@ -1,6 +1,8 @@
 /**
- * The measuring tools' pure parts: distances, areas, whether an area's sides cross, and how
- * lengths and areas are shown. Coordinates are EPSG:4326 (`[lon, lat]`).
+ * The measuring tools' pure parts: distances, areas, whether an area's sides cross, how
+ * lengths and areas are shown, and snapping points to the outlines on the map. Coordinates
+ * are EPSG:4326 (`[lon, lat]`), except the outlines and snapping, which work on the view
+ * (Web Mercator, like the screen).
  */
 import Polygon from 'ol/geom/Polygon';
 import { fromLonLat } from 'ol/proj';
@@ -175,6 +177,176 @@ export function movePoint(
 
 function replaced(points: readonly LonLat[], index: number, point: LonLat): LonLat[] {
 	return points.map((p, i) => (i === index ? point : p));
+}
+
+/** A coordinate on the view: Web Mercator `[x, y]`, like the screen (not metres on the ground). */
+export type ViewCoordinate = readonly number[];
+
+/** What a visible polygon on the map is (spec 10 §4.1): its outlines' key and name. */
+export type OutlineOwner =
+	| { kind: 'unit'; cadastralId: string }
+	| { kind: 'property' }
+	| { kind: 'stand'; cadastralId: string; stand: string };
+
+/**
+ * One ring of a visible polygon, a snap target: an outer ring or a hole, of a unit, the
+ * kinnistu boundary or a stand. Each part of a multipolygon has its own rings.
+ */
+export interface Outline {
+	/** `unit:<cadastral_id>`, `property` or `stand:<cadastral_id>/<stand>`, then `#<polygon>.<ring>`. */
+	key: string;
+	/** For the UI: "katastriüksus 81501:004:0038", "kinnistu", "eraldis 14". */
+	name: string;
+	/** The corners on the view, closed: the last repeats the first. */
+	ring: readonly ViewCoordinate[];
+	/** The area the ring encloses on the view, for comparing outlines (not a ground area). */
+	area: number;
+}
+
+/** Where a point lies on an outline: on edge `edge` (corner `edge` to `edge + 1`), `fraction` along it. */
+export interface BorderPosition {
+	key: string;
+	edge: number;
+	/** 0 at the edge's first corner, up to (not including) 1; a corner is its next edge at 0. */
+	fraction: number;
+}
+
+/** A point moved onto an outline. */
+export interface Snapped {
+	/** Where the point goes, on the view. */
+	point: number[];
+	/** It went onto a corner (else onto an edge). */
+	corner: boolean;
+	/** Every outline the point lies on (within `ON_OUTLINE`), once each. */
+	on: BorderPosition[];
+}
+
+/** How close (view units, about 5 cm on the ground in Estonia) a point is to lie on an outline. */
+export const ON_OUTLINE = 0.1;
+
+/**
+ * The outlines of one polygon feature: every ring of a Polygon or MultiPolygon (holes too),
+ * with view coordinates. Other geometries have none.
+ */
+export function outlinesOf(
+	owner: OutlineOwner,
+	geometry: { type: string; coordinates: unknown } | null
+): Outline[] {
+	let polygons: number[][][][];
+	if (geometry?.type === 'Polygon') polygons = [geometry.coordinates as number[][][]];
+	else if (geometry?.type === 'MultiPolygon') polygons = geometry.coordinates as number[][][][];
+	else return [];
+
+	const { key, name } = describeOwner(owner);
+	return polygons.flatMap((rings, p) =>
+		rings.flatMap((coordinates, r) => {
+			const ring = closed(coordinates);
+			if (ring.length < 4) return []; // not a ring: fewer than 3 corners
+			return [{ key: `${key}#${p}.${r}`, name, ring, area: Math.abs(signedArea(ring)) }];
+		})
+	);
+}
+
+function describeOwner(owner: OutlineOwner): { key: string; name: string } {
+	switch (owner.kind) {
+		case 'unit':
+			return { key: `unit:${owner.cadastralId}`, name: `katastriüksus ${owner.cadastralId}` };
+		case 'property':
+			return { key: 'property', name: 'kinnistu' };
+		case 'stand':
+			return {
+				key: `stand:${owner.cadastralId}/${owner.stand}`,
+				name: `eraldis ${owner.stand}`
+			};
+	}
+}
+
+/** `ring` with its first corner repeated at the end, if it isn't already. */
+function closed(ring: readonly number[][]): number[][] {
+	if (ring.length === 0) return [];
+	const first = ring[0];
+	const last = ring[ring.length - 1];
+	return first[0] === last[0] && first[1] === last[1] ? [...ring] : [...ring, first];
+}
+
+/** The shoelace area of a closed ring: positive counter-clockwise. */
+function signedArea(ring: readonly ViewCoordinate[]): number {
+	let sum = 0;
+	for (let i = 0; i < ring.length - 1; i++) {
+		sum += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+	}
+	return sum / 2;
+}
+
+/**
+ * Where `pointer` (view) snaps to (spec 10 §5.1): the nearest corner of `outlines` within
+ * `tolerance` (view units), else the nearest point on an edge within it; null if neither is.
+ * `on` lists every outline the snapped point lies on; outlines with the same key (the
+ * highlighted stand is also in the stands layer) count once.
+ */
+export function snap(
+	pointer: ViewCoordinate,
+	outlines: readonly Outline[],
+	tolerance: number
+): Snapped | null {
+	let point: number[] | null = null;
+	let corner = false;
+	let best = tolerance;
+	for (const { ring } of outlines) {
+		for (let i = 0; i < ring.length - 1; i++) {
+			const d = Math.hypot(ring[i][0] - pointer[0], ring[i][1] - pointer[1]);
+			if (d <= best) {
+				best = d;
+				point = [ring[i][0], ring[i][1]];
+				corner = true;
+			}
+		}
+	}
+	if (point === null) {
+		for (const outline of outlines) {
+			const near = nearestOn(outline.ring, pointer);
+			if (near.distance <= best) {
+				best = near.distance;
+				point = near.point;
+			}
+		}
+	}
+	if (point === null) return null;
+
+	const on: BorderPosition[] = [];
+	for (const { key, ring } of outlines) {
+		if (on.some((position) => position.key === key)) continue;
+		const near = nearestOn(ring, point);
+		if (near.distance <= ON_OUTLINE) on.push({ key, edge: near.edge, fraction: near.fraction });
+	}
+	return { point, corner, on };
+}
+
+/** The point of the closed `ring` nearest to `p`: on which edge, how far along, how far away. */
+function nearestOn(
+	ring: readonly ViewCoordinate[],
+	p: ViewCoordinate
+): { point: number[]; edge: number; fraction: number; distance: number } {
+	const edges = ring.length - 1;
+	let nearest = { point: [ring[0][0], ring[0][1]], edge: 0, fraction: 0, distance: Infinity };
+	for (let i = 0; i < edges; i++) {
+		const a = ring[i];
+		const b = ring[i + 1];
+		const dx = b[0] - a[0];
+		const dy = b[1] - a[1];
+		const length2 = dx * dx + dy * dy;
+		const t =
+			length2 === 0
+				? 0
+				: Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2));
+		const point = [a[0] + t * dx, a[1] + t * dy];
+		const distance = Math.hypot(point[0] - p[0], point[1] - p[1]);
+		if (distance < nearest.distance) nearest = { point, edge: i, fraction: t, distance };
+	}
+	// The end of an edge is the start of the next: a corner is always at fraction 0.
+	if (nearest.fraction === 1)
+		nearest = { ...nearest, edge: (nearest.edge + 1) % edges, fraction: 0 };
+	return nearest;
 }
 
 /** Whether the segments p-q and a-b share a point. */

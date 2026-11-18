@@ -7,9 +7,12 @@ import {
 	formatDistance,
 	makeArea,
 	movePoint,
+	outlinesOf,
 	selfCrosses,
 	sideLengths,
+	snap,
 	type LonLat,
+	type Outline,
 	type Sketch
 } from './measure';
 
@@ -195,5 +198,173 @@ describe('movePoint', () => {
 		expect(movePoint(sketch, { kind: 'line', id: 9, end: 'from' }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'area', id: 2, index: 4 }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'drawing', index: 3 }, NW)).toBeNull();
+	});
+});
+
+/** A closed square ring on the view, corner `[x, y]`, side `size`, counter-clockwise. */
+function squareRing(x: number, y: number, size: number): number[][] {
+	return [
+		[x, y],
+		[x + size, y],
+		[x + size, y + size],
+		[x, y + size],
+		[x, y]
+	];
+}
+
+function polygon(...rings: number[][][]) {
+	return { type: 'Polygon', coordinates: rings };
+}
+
+const UNIT = { kind: 'unit', cadastralId: '81501:004:0038' } as const;
+
+describe('outlinesOf', () => {
+	it("gives a unit's ring its key, name and area", () => {
+		const [outline, ...rest] = outlinesOf(UNIT, polygon(squareRing(0, 0, 100)));
+		expect(rest).toEqual([]);
+		expect(outline).toEqual({
+			key: 'unit:81501:004:0038#0.0',
+			name: 'katastriüksus 81501:004:0038',
+			ring: squareRing(0, 0, 100),
+			area: 10_000
+		});
+	});
+
+	it('names the kinnistu and the stands', () => {
+		const ring = polygon(squareRing(0, 0, 10));
+		expect(outlinesOf({ kind: 'property' }, ring).map(({ key, name }) => [key, name])).toEqual([
+			['property#0.0', 'kinnistu']
+		]);
+		const stand = { kind: 'stand', cadastralId: '81501:004:0038', stand: '14' } as const;
+		expect(outlinesOf(stand, ring).map(({ key, name }) => [key, name])).toEqual([
+			['stand:81501:004:0038/14#0.0', 'eraldis 14']
+		]);
+	});
+
+	it('gives every part of a MultiPolygon and every hole a ring of its own', () => {
+		const geometry = {
+			type: 'MultiPolygon',
+			coordinates: [[squareRing(0, 0, 100), squareRing(40, 40, 20)], [squareRing(200, 0, 50)]]
+		};
+		const outlines = outlinesOf(UNIT, geometry);
+		expect(outlines.map(({ key, area }) => [key, area])).toEqual([
+			['unit:81501:004:0038#0.0', 10_000],
+			['unit:81501:004:0038#0.1', 400], // the hole: the area it encloses
+			['unit:81501:004:0038#1.0', 2_500]
+		]);
+	});
+
+	it('closes an open ring and skips what is not a polygon', () => {
+		const open = squareRing(0, 0, 10).slice(0, 4);
+		expect(outlinesOf(UNIT, polygon(open))[0].ring).toEqual(squareRing(0, 0, 10));
+		expect(outlinesOf(UNIT, { type: 'Point', coordinates: [0, 0] })).toEqual([]);
+		expect(outlinesOf(UNIT, null)).toEqual([]);
+		expect(
+			outlinesOf(
+				UNIT,
+				polygon([
+					[0, 0],
+					[1, 1],
+					[0, 0]
+				])
+			)
+		).toEqual([]);
+	});
+
+	it('gives the highlighted stand and the same stand of the stands layer one key', () => {
+		const ring = polygon(squareRing(0, 0, 10));
+		const owner = { kind: 'stand', cadastralId: '81501:004:0038', stand: '14' } as const;
+		const fromStands = outlinesOf(owner, ring);
+		const fromHighlight = outlinesOf({ ...owner }, ring);
+		expect(fromHighlight[0].key).toBe(fromStands[0].key);
+		// Both near the pointer: the point lies on that stand once.
+		const snapped = snap([0.5, 3], [...fromStands, ...fromHighlight], 2);
+		expect(snapped?.on).toEqual([{ key: fromStands[0].key, edge: 3, fraction: 0.7 }]);
+	});
+});
+
+describe('snap', () => {
+	const unit = outlinesOf(UNIT, polygon(squareRing(0, 0, 100)));
+
+	it('moves the point onto a corner, even past a nearer point on an edge', () => {
+		// 2 from the south edge, about 6.3 from the corner (0, 0).
+		const snapped = snap([6, 2], unit, 10);
+		expect(snapped).toEqual({
+			point: [0, 0],
+			corner: true,
+			on: [{ key: 'unit:81501:004:0038#0.0', edge: 0, fraction: 0 }]
+		});
+	});
+
+	it('takes the nearest corner', () => {
+		expect(snap([97, 95], unit, 10)?.point).toEqual([100, 100]);
+	});
+
+	it('moves the point onto the nearest edge when no corner is near', () => {
+		const snapped = snap([30, 4], unit, 10);
+		expect(snapped?.corner).toBe(false);
+		expect(snapped?.point).toEqual([30, 0]);
+		expect(snapped?.on).toEqual([{ key: 'unit:81501:004:0038#0.0', edge: 0, fraction: 0.3 }]);
+		// The east edge, corner 1 to corner 2.
+		expect(snap([103, 25], unit, 10)?.on).toEqual([
+			{ key: 'unit:81501:004:0038#0.0', edge: 1, fraction: 0.25 }
+		]);
+	});
+
+	it('gives the corner the edge that starts there, the last corner included', () => {
+		expect(snap([101, 99], unit, 5)?.on[0]).toMatchObject({ edge: 2, fraction: 0 });
+		expect(snap([-1, 99], unit, 5)?.on[0]).toMatchObject({ edge: 3, fraction: 0 });
+	});
+
+	it('leaves a point outside the tolerance where it is', () => {
+		expect(snap([50, 10.01], unit, 10)).toBeNull();
+		expect(snap([50, 10], unit, 10)?.point).toEqual([50, 0]);
+	});
+
+	it('has nothing to snap to without outlines', () => {
+		expect(snap([0, 0], [], 10)).toBeNull();
+	});
+
+	it('lists every outline a shared corner lies on', () => {
+		// The unit's south-west corner is the kinnistu's corner and a corner of a stand.
+		const property = outlinesOf({ kind: 'property' }, polygon(squareRing(0, 0, 200)));
+		const stand = outlinesOf(
+			{ kind: 'stand', cadastralId: '81501:004:0038', stand: '3' },
+			polygon(squareRing(0, 0, 40))
+		);
+		const other = outlinesOf(
+			{ kind: 'stand', cadastralId: '81501:004:0038', stand: '4' },
+			polygon(squareRing(60, 0, 40))
+		);
+		const outlines: Outline[] = [...unit, ...property, ...stand, ...other];
+		expect(snap([3, -2], outlines, 10)?.on).toEqual([
+			{ key: 'unit:81501:004:0038#0.0', edge: 0, fraction: 0 },
+			{ key: 'property#0.0', edge: 0, fraction: 0 },
+			{ key: 'stand:81501:004:0038/3#0.0', edge: 0, fraction: 0 }
+		]);
+		// On the unit's south edge, inside stand 4's south edge and inside the kinnistu's.
+		expect(snap([70, 3], outlines, 5)?.on).toEqual([
+			{ key: 'unit:81501:004:0038#0.0', edge: 0, fraction: 0.7 },
+			{ key: 'property#0.0', edge: 0, fraction: 0.35 },
+			{ key: 'stand:81501:004:0038/4#0.0', edge: 0, fraction: 0.25 }
+		]);
+	});
+
+	it('counts a point within 0.1 view units as lying on an outline', () => {
+		const near = outlinesOf({ kind: 'property' }, polygon(squareRing(0, 0.05, 100)));
+		const far = outlinesOf(
+			{ kind: 'stand', cadastralId: '81501:004:0038', stand: '1' },
+			polygon(squareRing(0, -0.2, 100))
+		);
+		const keys = snap([50, 1], [...unit, ...near, ...far], 10)?.on.map(({ key }) => key);
+		expect(keys).toContain('property#0.0');
+		expect(keys).not.toContain('stand:81501:004:0038/1#0.0');
+	});
+
+	it("snaps to a hole's ring, which has a key of its own", () => {
+		const withHole = outlinesOf(UNIT, polygon(squareRing(0, 0, 100), squareRing(40, 40, 20)));
+		const snapped = snap([50, 38], withHole, 5);
+		expect(snapped?.point).toEqual([50, 40]);
+		expect(snapped?.on).toEqual([{ key: 'unit:81501:004:0038#0.1', edge: 0, fraction: 0.5 }]);
 	});
 });

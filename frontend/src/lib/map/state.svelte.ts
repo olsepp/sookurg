@@ -208,6 +208,12 @@ export class MapState {
 	 * (spec 10 §6.3). Null otherwise. `areaPoints` stays as it was, without the line's end.
 	 */
 	areaChoice = $state.raw<AreaChoice | null>(null);
+	/**
+	 * "Jätka joonistamist" was clicked when the area being drawn had this many corners: from
+	 * then on the line is drawn freely and doesn't end along an outline (a click on one is a
+	 * corner), until it is undone below that. Null otherwise.
+	 */
+	#drawnFreelyFrom = $state<number | null>(null);
 	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
 	drag = $state.raw<PointDrag | null>(null);
 
@@ -464,9 +470,20 @@ export class MapState {
 	}
 
 	/**
+	 * The area being drawn can end along an outline (spec 10 §6.2): its first corner lies on
+	 * one, and the user hasn't chosen to draw on freely ("Jätka joonistamist").
+	 */
+	get canEndAlongOutline(): boolean {
+		const points = this.areaPoints.length;
+		const freely = this.#drawnFreelyFrom;
+		return points > 0 && this.areaStartOn.length > 0 && (freely === null || points < freely);
+	}
+
+	/**
 	 * A click in the area tool, in the order of spec 10 §6.2: on the first corner, the area
 	 * closes as with `closeArea()`; on an outline the first corner also lies on, the line ends
-	 * there and a side is to be chosen (`areaChoice`); else the next corner. `on`: the
+	 * there and a side is to be chosen (`areaChoice`), unless it is drawn freely after
+	 * "Jätka joonistamist"; else the next corner. `on`: the
 	 * outlines the point snapped onto (spec 10 §5.1), kept for the first corner. `outlines`:
 	 * their rings (only the panel has the features), copied when the line ends.
 	 *
@@ -492,7 +509,7 @@ export class MapState {
 			return this.closeArea() ? true : 'sides';
 		}
 		const line = [...points, point];
-		const options = this.#borderOptions(line, on, outlines);
+		const options = this.canEndAlongOutline ? this.#borderOptions(line, on, outlines) : null;
 		if (options !== null) {
 			if (options.length === 0) return 'border';
 			this.areaChoice = { points: line, options, chosen: options[0] };
@@ -552,12 +569,17 @@ export class MapState {
 		return true;
 	}
 
-	/** "Jätka joonistamist" while choosing: back to drawing, the line's end its last corner. */
+	/**
+	 * "Jätka joonistamist" while choosing: back to drawing, the line's end its last corner.
+	 * The line is drawn freely from here: a click on the outline is a corner, and the area
+	 * closes on its first corner, until the end is undone.
+	 */
 	continueDrawing(): void {
 		const choice = this.areaChoice;
 		if (!choice) return;
 		this.areaPoints = choice.points;
 		this.areaChoice = null;
+		this.#drawnFreelyFrom = choice.points.length;
 	}
 
 	/**
@@ -624,6 +646,9 @@ export class MapState {
 		}
 		this.areaPoints = this.areaPoints.slice(0, -1);
 		if (this.areaPoints.length === 0) this.areaStartOn = [];
+		// Undone below where it went on freely: it can end along the outline again.
+		const freely = this.#drawnFreelyFrom;
+		if (freely !== null && this.areaPoints.length < freely) this.#drawnFreelyFrom = null;
 	}
 
 	/** Escape or "Katkesta" while an area is being drawn or its side chosen: drop it. */
@@ -650,6 +675,7 @@ export class MapState {
 		this.areaPoints = [];
 		this.areaStartOn = [];
 		this.areaChoice = null;
+		this.#drawnFreelyFrom = null;
 	}
 
 	/** The measurements as they are, without a drag. */

@@ -153,6 +153,11 @@
 > corners can't be dragged and `closeArea` is refused. The panel doesn't pass the rings
 > yet (T6), so it never starts a choice. 12 new tests; check 0 errors/warnings, lint
 > clean, 329 tests passed.
+> Fix after Oliver's try: after "Jätka joonistamist" the line is drawn freely
+> (`canEndAlongOutline` false), so a click on the outline is a corner and the area closes
+> on its first point. Before, every such click was refused ("Joon ei tohi piiri
+> ületada."): the continued end already touched the outline. Undoing below that point
+> allows ending along the outline again.
 - `MapState`:
   - a click (`addAreaPoint`) follows §6.2's order: on the first point → close as today; on an
     outline shared with the first point → end the line and start choosing; else a corner as

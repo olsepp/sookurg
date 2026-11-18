@@ -644,10 +644,14 @@
 			return outlinesNear(snapped.point, ON_OUTLINE).filter((outline) => keys.has(outline.key));
 		}
 
-		/** `snapped` lies on an outline the first point of the area being drawn lies on too. */
+		/**
+		 * A click at `snapped` would end the area being drawn along an outline: it lies on one
+		 * the first point lies on too, and the line isn't drawn freely.
+		 */
 		function endsOnBorder(snapped: Snapped | null): boolean {
+			if (snapped === null || !map.canEndAlongOutline) return false;
 			const start = map.areaStartOn;
-			return snapped !== null && snapped.on.some((p) => start.some((s) => s.key === p.key));
+			return snapped.on.some((p) => start.some((s) => s.key === p.key));
 		}
 
 		/**
@@ -1483,7 +1487,7 @@
 									Ala küljed ei tohi ristuda.
 								{:else if refusal === 'border'}
 									Joon ei tohi piiri ületada.
-								{:else if map.areaPoints.length > 0 && map.areaStartOn.length > 0}
+								{:else if map.canEndAlongOutline}
 									Klõpsa järgmist punkti. Lõpeta samal piiril, et sulgeda ala piiri mööda.
 								{:else if map.canCloseArea}
 									Klõpsa järgmist punkti või lõpeta ala esimesel punktil.

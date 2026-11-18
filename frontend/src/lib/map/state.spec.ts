@@ -1244,14 +1244,44 @@ describe('MapState closing an area along an outline', () => {
 		expect(area.border).toMatchObject({ name: 'eraldis 1', direction: side.direction, drawn: 2 });
 	});
 
-	it('continues drawing with the end as the last corner', () => {
+	it('continues drawing freely with the end as the last corner', () => {
 		const map = choosing();
+		expect(map.canEndAlongOutline).toBe(true);
 		map.continueDrawing();
 		expect(map.areaChoice).toBeNull();
 		expect(map.areaPoints).toEqual([S, N]);
-		expect(map.areaStartOn).toEqual(at(S, both));
+		expect(map.canEndAlongOutline).toBe(false);
+
+		// A click on the same outline is a corner now, not an end (nor a refused one).
+		const W: [number, number] = [26, 58.005]; // the stand's and the unit's west edge
+		expect(map.addAreaPoint(W, at(W, both), both)).toBe(true);
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([S, N, W]);
+
+		// The area closes on its first point, as an ordinary one.
+		expect(map.addAreaPoint(S, at(S, both), both)).toBe(true);
+		expect(map.areas).toHaveLength(1);
+		expect(map.areas[0].border).toBeUndefined();
+		expect(map.canEndAlongOutline).toBe(false);
+	});
+
+	it('can end along the outline again once the free part is undone', () => {
+		const map = choosing();
+		map.continueDrawing();
 		map.addAreaPoint(M);
-		expect(map.areaPoints).toEqual([S, N, M]);
+		map.undoAreaPoint();
+		expect(map.canEndAlongOutline).toBe(false); // the end N is still there
+		map.undoAreaPoint();
+		expect(map.areaPoints).toEqual([S]);
+		expect(map.canEndAlongOutline).toBe(true);
+		expect(map.addAreaPoint(N, at(N, both), both)).toBe(true);
+		expect(map.areaChoice).not.toBeNull();
+
+		// A new area isn't drawn freely.
+		map.continueDrawing();
+		map.cancelArea();
+		map.addAreaPoint(S, at(S, both));
+		expect(map.canEndAlongOutline).toBe(true);
 	});
 
 	it('undoes back to drawing without the end, and cancels everything', () => {

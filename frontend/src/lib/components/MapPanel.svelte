@@ -39,8 +39,10 @@
 		MAX_AREAS,
 		MAX_MEASUREMENTS,
 		MEASURE_UNITS,
+		ON_OUTLINE,
 		outlinesOf,
 		snap,
+		type BorderSide,
 		type LonLat,
 		type Outline,
 		type OutlineOwner,
@@ -107,12 +109,16 @@
 	function chooseTool(tool: MapTool) {
 		// Clicks now place points: a stand popup would only be in the way.
 		if (tool !== 'select') closePopup();
-		blocked = false;
+		refusal = null;
 		map.setTool(tool);
 	}
 
-	/** The pointer would add (or a click tried to add) an area side that crosses another. */
-	let blocked = $state(false);
+	/**
+	 * What the area tool says in red: the pointer would add (or a click tried to add) a side
+	 * that crosses another (`sides`), or a click tried to end the line on an outline that it
+	 * crosses (`border`, spec 10 §6.2).
+	 */
+	let refusal = $state<'sides' | 'border' | null>(null);
 	/** Finished lines and areas together, for "Eemalda kõik". */
 	const totalMeasured = $derived(map.measurements.length + map.areas.length);
 
@@ -473,6 +479,16 @@
 			})
 		];
 		const areaPreview = new Style({ fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.1) }) });
+		// The two sides to choose between (spec 10 §6.3): the one under the pointer stronger.
+		const choiceStroke = new Stroke({ color: MEASURE_COLOR, width: 2, lineDash: [8, 6] });
+		const choiceSide = [
+			halo,
+			new Style({ fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.12) }), stroke: choiceStroke })
+		];
+		const choiceSideHover = [
+			halo,
+			new Style({ fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.4) }), stroke: choiceStroke })
+		];
 		const measurePoint = new Style({
 			image: new Circle({
 				radius: 5,
@@ -540,6 +556,14 @@
 						...(feature.get('blocked') ? blockedArea : areaShape),
 						labelled(areaLabel, feature, formatArea(feature.get('m2'), unit))
 					];
+				case 'choice': {
+					const shape = feature.get('blocked')
+						? blockedArea
+						: feature.get('hover')
+							? choiceSideHover
+							: choiceSide;
+					return [...shape, labelled(areaLabel, feature, formatArea(feature.get('m2'), unit))];
+				}
 				case 'side':
 					// A finished area's side: the outline is the area's, only the length here.
 					return labelled(measureLabel, feature, formatDistance(feature.get('meters'), unit));
@@ -586,6 +610,46 @@
 			return map.canCloseArea && near(coordinate, map.areaPoints[0]);
 		}
 
+		/** The sides being chosen between as polygons on the view, kept while they stay. */
+		let choiceShapes: { sides: readonly BorderSide[]; polygons: Polygon[] } | null = null;
+		function sidePolygons(sides: readonly BorderSide[]): Polygon[] {
+			if (choiceShapes?.sides !== sides) {
+				const polygons = sides.map((side) => {
+					const corners = side.points.map((p) => fromLonLat(p));
+					return new Polygon([[...corners, corners[0]]]);
+				});
+				choiceShapes = { sides, polygons };
+			}
+			return choiceShapes.polygons;
+		}
+
+		/**
+		 * The side being chosen between that a click at `coordinate` (view) picks: a valid one
+		 * it is inside, the smaller first (a line outside the outline makes one side hold the
+		 * other). Null outside both, or when no side is being chosen.
+		 */
+		function sideAt(coordinate: number[]): number | null {
+			const sides = map.areaChoice?.chosen.sides;
+			if (!sides) return null;
+			const polygons = sidePolygons(sides);
+			for (const i of [1, 0]) {
+				if (sides[i].valid && polygons[i].intersectsCoordinate(coordinate)) return i;
+			}
+			return null;
+		}
+
+		/** The outlines that `snapped` lies on, with their rings, for `addAreaPoint`. */
+		function outlinesUnder(snapped: Snapped): Outline[] {
+			const keys = new Set(snapped.on.map((position) => position.key));
+			return outlinesNear(snapped.point, ON_OUTLINE).filter((outline) => keys.has(outline.key));
+		}
+
+		/** `snapped` lies on an outline the first point of the area being drawn lies on too. */
+		function endsOnBorder(snapped: Snapped | null): boolean {
+			const start = map.areaStartOn;
+			return snapped !== null && snapped.on.some((p) => start.some((s) => s.key === p.key));
+		}
+
 		/**
 		 * What follows the pointer: the line from the first point (line tool), or the area's
 		 * next side with a preview of the area (area tool), red if the side would cross another.
@@ -599,6 +663,23 @@
 			if (map.drag) {
 				// Nothing follows the pointer but the dragged point.
 				snapped = dragSnap;
+			} else if (map.tool === 'area' && map.areaChoice) {
+				// Both sides with their areas, numbered as their buttons.
+				const sides = map.areaChoice.chosen.sides;
+				const polygons = sidePolygons(sides);
+				const hovered = at ? sideAt(at) : null;
+				sides.forEach((side, i) => {
+					draftSource.addFeature(
+						new Feature({
+							geometry: polygons[i],
+							kind: 'choice',
+							m2: side.squareMeters,
+							n: i + 1,
+							hover: i === hovered,
+							blocked: !side.valid
+						})
+					);
+				});
 			} else if (
 				at &&
 				map.tool === 'measure' &&
@@ -628,7 +709,8 @@
 					const last = points[points.length - 1];
 					crossing = crossesOutline(points, end);
 					const preview = closing ? corners : [...corners, next];
-					if (preview.length >= 3) {
+					// Ending on the outline: the area won't close straight back to the first point.
+					if (preview.length >= 3 && !endsOnBorder(snapped)) {
 						const ring = [...preview, preview[0]];
 						draftSource.addFeature(new Feature({ geometry: new Polygon([ring]), kind: 'preview' }));
 					}
@@ -649,17 +731,24 @@
 				const kind = snapped.corner ? 'snap' : 'snap-edge';
 				draftSource.addFeature(new Feature({ geometry: new Point(snapped.point), kind }));
 			}
-			blocked = crossing;
+			// A refused end stays said until the next click; a crossing side only while it would.
+			refusal = crossing ? 'sides' : refusal === 'border' ? 'border' : null;
 		}
 
 		/**
-		 * A click in the area tool: close the area, or add the next point, snapped (spec 10
-		 * §6.1). `alt`: Alt was held, no snapping.
+		 * A click in the area tool (spec 10 §6.2): while choosing, pick the side clicked inside;
+		 * else close the area, end the line on an outline, or add the next point, snapped
+		 * (§6.1). `alt`: Alt was held, no snapping.
 		 */
 		function clickArea(coordinate: number[], alt: boolean) {
+			if (map.areaChoice) {
+				const side = sideAt(coordinate);
+				if (side !== null) map.chooseSide(side);
+				return; // a click outside both sides does nothing
+			}
 			const points = map.areaPoints;
 			if (closesArea(coordinate)) {
-				if (!map.closeArea()) blocked = true;
+				refusal = map.closeArea() ? null : 'sides';
 				return;
 			}
 			// On the first or the last point: a double point, not a side.
@@ -668,8 +757,10 @@
 			}
 			const snapped = snapAt(coordinate, alt);
 			const point = lonLat(snapped?.point ?? coordinate);
-			// Refused: the side would cross. Said also without a hover (touch).
-			if (map.addAreaPoint(point, snapped?.on ?? []) === 'sides') blocked = true;
+			const outlines = snapped && points.length > 0 ? outlinesUnder(snapped) : [];
+			const result = map.addAreaPoint(point, snapped?.on ?? [], outlines);
+			// Said also without a hover (touch).
+			refusal = result === 'sides' || result === 'border' ? result : null;
 		}
 
 		const created = new OlMap({
@@ -799,6 +890,13 @@
 			return handle ?? null;
 		}
 
+		/** `handle` is an end of a border area's drawn line: it slides along the outline. */
+		function slidesAlong(handle: PointHandle | undefined): boolean {
+			if (handle?.kind !== 'border') return false;
+			const drawn = map.areas.find((area) => area.id === handle.id)?.border?.drawn;
+			return handle.index === 0 || handle.index === (drawn ?? 0) - 1;
+		}
+
 		/** The pointer's last position over the map, for the cursor; null while outside. */
 		let hover: Pixel | null = null;
 
@@ -807,6 +905,10 @@
 			if (pixel && handleAt(pixel)) return 'grab';
 			if (map.tool === 'select') {
 				return pixel && (markerAt(pixel) || standAt(pixel)) ? 'pointer' : '';
+			}
+			if (map.tool === 'area' && map.areaChoice) {
+				const over = pixel && sideAt(created.getCoordinateFromPixel(pixel)) !== null;
+				return over ? 'pointer' : '';
 			}
 			// No crosshair once the lines or areas are full: a click would do nothing.
 			const placing =
@@ -831,7 +933,8 @@
 				handleDragEvent: (event) => {
 					hover = event.pixel;
 					if (map.tool !== 'select') pointer = event.coordinate;
-					dragSnap = snapAt(event.coordinate, altKey(event));
+					// A border area's ends slide along its outline instead (spec 10 §6.5).
+					dragSnap = slidesAlong(map.drag?.handle) ? null : snapAt(event.coordinate, altKey(event));
 					map.dragTo(lonLat(dragSnap?.point ?? event.coordinate), dragSnap?.on ?? []);
 				},
 				handleUpEvent: () => {
@@ -971,33 +1074,45 @@
 			}
 
 			const severalAreas = areas.length > 1;
-			areas.forEach(({ id, points, sides, squareMeters }, index) => {
+			areas.forEach(({ id, points, sides, squareMeters, border }, index) => {
 				const corners = points.map((p) => fromLonLat(p));
 				const ring = [...corners, corners[0]];
 				const n = severalAreas ? index + 1 : null;
-				const blocked = crossing?.kind === 'area' && crossing.id === id;
+				const blocked =
+					(crossing?.kind === 'area' || crossing?.kind === 'border') && crossing.id === id;
 				measureSource.addFeature(
 					new Feature({ geometry: new Polygon([ring]), kind: 'area', m2: squareMeters, n, blocked })
 				);
+				// A border area's sides hold only its drawn sides, the first ones.
 				sides.forEach((meters, i) => {
 					const geometry = new LineString([ring[i], ring[i + 1]]);
 					measureSource.addFeature(new Feature({ geometry, kind: 'side', meters }));
 				});
+				// The corners along a border area's outline can't be grabbed (spec 10 §6.5).
 				measureSource.addFeatures(
-					corners.map((corner, i) => point(corner, { kind: 'area', id, index: i }))
+					border
+						? corners
+								.slice(0, border.drawn)
+								.map((corner, i) => point(corner, { kind: 'border', id, index: i }))
+						: corners.map((corner, i) => point(corner, { kind: 'area', id, index: i }))
 				);
 			});
 
-			// The area being drawn: its sides so far, with their lengths, and its points.
-			const corners = areaPoints.map((p) => fromLonLat(p));
+			// The area being drawn: its sides so far, with their lengths, and its points. While a
+			// side is chosen, the whole line with its end, which can't be grabbed.
+			const choice = map.areaChoice;
+			const line = choice?.points ?? areaPoints;
+			const corners = line.map((p) => fromLonLat(p));
 			const blocked = crossing?.kind === 'drawing';
 			for (let i = 1; i < corners.length; i++) {
 				const geometry = new LineString([corners[i - 1], corners[i]]);
-				const meters = distanceMeters(areaPoints[i - 1], areaPoints[i]);
+				const meters = distanceMeters(line[i - 1], line[i]);
 				measureSource.addFeature(new Feature({ geometry, meters, blocked }));
 			}
 			measureSource.addFeatures(
-				corners.map((corner, i) => point(corner, { kind: 'drawing', index: i }))
+				choice
+					? corners.map((corner) => new Feature({ geometry: new Point(corner), kind: 'point' }))
+					: corners.map((corner, i) => point(corner, { kind: 'drawing', index: i }))
 			);
 		});
 		// What follows the pointer changes with the tool and the points too.
@@ -1005,6 +1120,7 @@
 			void map.tool;
 			void map.measureStart;
 			void map.areaPoints;
+			void map.areaChoice;
 			void map.drag;
 			void map.snapping;
 			untrack(drawDraft);
@@ -1082,17 +1198,26 @@
 
 	const drawingArea = $derived(map.tool === 'area' && map.areaPoints.length > 0);
 
-	/** Backspace in the area tool: drop the last point. */
+	/** Backspace in the area tool: drop the last point (while choosing a side: the line's end). */
 	function undoAreaPoint() {
-		blocked = false;
+		refusal = null;
 		map.undoAreaPoint();
 	}
 
 	/** Escape in the area tool: drop the area being drawn. */
 	function cancelArea() {
-		blocked = false;
+		refusal = null;
 		map.cancelArea();
 	}
+
+	/** "Jätka joonistamist": back to drawing from choosing a side. */
+	function continueDrawing() {
+		refusal = null;
+		map.continueDrawing();
+	}
+
+	const BOX_BUTTON_CLASS =
+		'rounded border border-stone-300 bg-white px-2 py-0.5 font-medium text-stone-700 hover:bg-stone-100';
 
 	/** The key goes to a text field (e.g. the chat input next to the map), not to the map. */
 	function typing(event: KeyboardEvent): boolean {
@@ -1252,7 +1377,10 @@
 							{@const several = map.sketch.areas.length > 1}
 							<ol class="flex flex-col" aria-label="Pindalad">
 								{#each map.sketch.areas as area, index (area.id)}
-									<li class="flex items-center gap-2">
+									<li
+										class="flex items-center gap-2"
+										title={area.border ? `Suletud piiri mööda: ${area.border.name}` : undefined}
+									>
 										<span
 											class="size-3 shrink-0 rounded-sm border-2 border-fuchsia-600 bg-fuchsia-200"
 											aria-hidden="true"
@@ -1291,13 +1419,72 @@
 									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
 								{/if}
 							</p>
+						{:else if map.tool === 'area' && map.areaChoice}
+							{@const choice = map.areaChoice}
+							<p class="max-w-52 text-stone-600" aria-live="polite">Vali, kumb pool jääb alaks.</p>
+							{#if choice.options.length > 1}
+								<label class="flex items-center gap-2">
+									Piir:
+									<select
+										value={choice.chosen.key}
+										onchange={(event) => map.setChoiceOutline(event.currentTarget.value)}
+										class="min-w-0 flex-1 rounded border-stone-300 py-0 pr-7 pl-1.5 text-xs"
+									>
+										{#each choice.options as option (option.key)}
+											<option value={option.key}>{option.name}</option>
+										{/each}
+									</select>
+								</label>
+							{/if}
+							<div class="flex gap-1.5">
+								{#each choice.chosen.sides as side, i (i)}
+									<button
+										type="button"
+										onclick={() => map.chooseSide(i)}
+										disabled={!side.valid}
+										class={[BOX_BUTTON_CLASS, 'tabular-nums disabled:text-stone-400']}
+									>
+										Pool {i + 1} · {formatArea(side.squareMeters, map.measureUnit)}
+									</button>
+								{/each}
+							</div>
+							<div class="flex flex-wrap gap-1.5">
+								<button
+									type="button"
+									onclick={continueDrawing}
+									title="Joonista edasi, viimane punkt jääb"
+									class={BOX_BUTTON_CLASS}
+								>
+									Jätka joonistamist
+								</button>
+								<button
+									type="button"
+									onclick={undoAreaPoint}
+									title="Eemalda viimane punkt (Backspace)"
+									class={BOX_BUTTON_CLASS}
+								>
+									Võta tagasi
+								</button>
+								<button
+									type="button"
+									onclick={cancelArea}
+									title="Loobu alast (Esc)"
+									class={BOX_BUTTON_CLASS}
+								>
+									Katkesta
+								</button>
+							</div>
 						{:else if map.tool === 'area'}
 							<p
-								class={['max-w-52', blocked ? 'text-red-700' : 'text-stone-600']}
+								class={['max-w-52', refusal ? 'text-red-700' : 'text-stone-600']}
 								aria-live="polite"
 							>
-								{#if blocked}
+								{#if refusal === 'sides'}
 									Ala küljed ei tohi ristuda.
+								{:else if refusal === 'border'}
+									Joon ei tohi piiri ületada.
+								{:else if map.areaPoints.length > 0 && map.areaStartOn.length > 0}
+									Klõpsa järgmist punkti. Lõpeta samal piiril, et sulgeda ala piiri mööda.
 								{:else if map.canCloseArea}
 									Klõpsa järgmist punkti või lõpeta ala esimesel punktil.
 								{:else if map.areaPoints.length > 0}
@@ -1314,7 +1501,7 @@
 										type="button"
 										onclick={undoAreaPoint}
 										title="Eemalda viimane punkt (Backspace)"
-										class="rounded border border-stone-300 bg-white px-2 py-0.5 font-medium text-stone-700 hover:bg-stone-100"
+										class={BOX_BUTTON_CLASS}
 									>
 										Võta tagasi
 									</button>
@@ -1322,7 +1509,7 @@
 										type="button"
 										onclick={cancelArea}
 										title="Loobu alast (Esc)"
-										class="rounded border border-stone-300 bg-white px-2 py-0.5 font-medium text-stone-700 hover:bg-stone-100"
+										class={BOX_BUTTON_CLASS}
 									>
 										Katkesta
 									</button>

@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
+import { fromLonLat } from 'ol/proj';
 import type { FeatureCollection, MapEvent, MapLayer } from '#lib/chat/types.js';
+import {
+	formatArea,
+	outlinesOf,
+	snap,
+	type LonLat,
+	type Outline,
+	type OutlineOwner
+} from '#lib/map/measure.js';
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { MapState } from '#lib/map/state.svelte.js';
 import MapPanel from './MapPanel.svelte';
@@ -404,6 +413,148 @@ describe('MapPanel', () => {
 		});
 		await expect.poll(() => drops).toEqual([false]);
 		expect(map.areas[0]).toEqual(moved);
+	});
+
+	/** The outlines of a rectangle west, south, east, north, as the panel reads them. */
+	function rectangle(owner: OutlineOwner, w: number, s: number, e: number, n: number) {
+		const corners = [
+			[w, s],
+			[e, s],
+			[e, n],
+			[w, n],
+			[w, s]
+		].map((corner) => fromLonLat(corner));
+		return outlinesOf(owner, { type: 'Polygon', coordinates: [corners] });
+	}
+
+	/** The positions of `point` on `outlines`, as the panel's snapping gives them. */
+	function at(point: LonLat, outlines: Outline[]) {
+		return snap(fromLonLat(point), outlines, 1)?.on ?? [];
+	}
+
+	/** `formatArea` with plain spaces, as the text content is compared. */
+	function shownArea(squareMeters: number) {
+		return formatArea(squareMeters, 'm').replace(/\s/g, ' ');
+	}
+
+	it('shows both sides to choose from, "Piir:" only with several outlines, and picks one', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		map.setTool('area');
+		const id = UNIT.slice(3);
+		const stand = rectangle({ kind: 'stand', cadastralId: id, stand: '1' }, 26, 58, 26.001, 58.002);
+		const unit = rectangle({ kind: 'unit', cadastralId: id }, 26, 58, 26.002, 58.002);
+		const both = [...unit, ...stand];
+		const S: LonLat = [26.0005, 58];
+		const N: LonLat = [26.0005, 58.002];
+
+		map.addAreaPoint(S, at(S, stand));
+		await expect
+			.element(
+				page.getByText('Klõpsa järgmist punkti. Lõpeta samal piiril, et sulgeda ala piiri mööda.')
+			)
+			.toBeVisible();
+		map.addAreaPoint(N, at(N, stand), stand);
+		await expect.element(page.getByText('Vali, kumb pool jääb alaks.')).toBeVisible();
+		const [larger, smaller] = map.areaChoice!.chosen.sides;
+		const first = page.getByRole('button', { name: /^Pool 1 · / });
+		const second = page.getByRole('button', { name: /^Pool 2 · / });
+		await expect.element(first).toHaveTextContent(`Pool 1 · ${shownArea(larger.squareMeters)}`);
+		await expect.element(second).toHaveTextContent(`Pool 2 · ${shownArea(smaller.squareMeters)}`);
+		const outline = page.getByRole('combobox', { name: 'Piir:' });
+		expect(outline.elements()).toHaveLength(0);
+
+		// Back to drawing with the end as a corner, and back again without it.
+		await page.getByRole('button', { name: 'Jätka joonistamist' }).click();
+		expect(map.areaPoints).toEqual([S, N]);
+		await expect.element(first).not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Võta tagasi' }).click();
+		expect(map.areaPoints).toEqual([S]);
+
+		// Ended on the stand and the unit: the smallest first, the other one by the switch.
+		await page.getByRole('button', { name: 'Katkesta' }).click();
+		map.addAreaPoint(S, at(S, both));
+		map.addAreaPoint(N, at(N, both), both);
+		await expect.element(outline).toHaveValue(stand[0].key);
+		await outline.selectOptions(unit[0].key);
+		expect(map.areaChoice!.chosen.key).toBe(unit[0].key);
+		const sides = map.areaChoice!.chosen.sides;
+		await expect.element(first).toHaveTextContent(`Pool 1 · ${shownArea(sides[0].squareMeters)}`);
+
+		await second.click();
+		expect(map.areas).toHaveLength(1);
+		expect(map.areas[0].squareMeters).toBeCloseTo(sides[1].squareMeters, 6);
+		await expect.element(page.getByText('Vali, kumb pool jääb alaks.')).not.toBeInTheDocument();
+		const row = page.getByRole('list', { name: 'Pindalad' }).getByRole('listitem').nth(0);
+		await expect.element(row).toHaveAttribute('title', `Suletud piiri mööda: katastriüksus ${id}`);
+	});
+
+	/**
+	 * Where `point` is on the map region (CSS pixels), once the panel has zoomed to the
+	 * extent west, south, east, north: as `view.fit` does it, 40 px padding, at most zoom 17.
+	 */
+	function pixelOf(point: LonLat, [w, s, e, n]: number[]): [number, number] {
+		const { width, height } = page
+			.getByRole('region', { name: 'Kaart' })
+			.element()
+			.getBoundingClientRect();
+		const [x0, y0] = fromLonLat([w, s]);
+		const [x1, y1] = fromLonLat([e, n]);
+		const zoom17 = (2 * Math.PI * 6378137) / 256 / 2 ** 17;
+		const resolution = Math.max((x1 - x0) / (width - 80), (y1 - y0) / (height - 80), zoom17);
+		const [x, y] = fromLonLat(point);
+		return [
+			width / 2 + (x - (x0 + x1) / 2) / resolution,
+			height / 2 - (y - (y0 + y1) / 2) / resolution
+		];
+	}
+
+	it('ends a clicked line on the outline and picks the side clicked inside', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+		const extent = [26, 58, 26.002, 58.002];
+
+		// A cut off the south-east corner, from a few pixels off the south and east edges.
+		const [sx, sy] = pixelOf([26.0015, 58], extent);
+		await clickMap(sx, sy + 4, () => map.areaPoints.length === 1);
+		expect(map.areaStartOn).not.toEqual([]);
+		const [ex, ey] = pixelOf([26.002, 58.0005], extent);
+		await clickMap(ex - 4, ey, () => map.areaChoice !== null);
+		const [, small] = map.areaChoice!.chosen.sides;
+
+		// Outside both sides: nothing. Inside the small one: that one.
+		const [ox, oy] = pixelOf([26.0025, 58.003], extent);
+		await page.getByRole('region', { name: 'Kaart' }).click({ position: { x: ox, y: oy } });
+		// Past the double-click wait, so the click is a single one (and not a zoom with the next).
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		expect(map.areas).toEqual([]);
+		expect(map.areaChoice).not.toBeNull();
+		const [ix, iy] = pixelOf([26.00185, 58.00015], extent);
+		await clickMap(ix, iy, () => map.areas.length === 1);
+		expect(map.areas[0].squareMeters).toBeCloseTo(small.squareMeters, 6);
+		expect(map.areas[0].border?.drawn).toBe(2);
+	});
+
+	it('refuses a line that crosses the outline it ends on, and says why', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+		const extent = [26, 58, 26.002, 58.002];
+
+		// From the south edge out through the east edge, then back onto it.
+		const [sx, sy] = pixelOf([26.001, 58], extent);
+		await clickMap(sx, sy, () => map.areaPoints.length === 1);
+		const [ox, oy] = pixelOf([26.0025, 58.0005], extent);
+		await clickMap(ox, oy, () => map.areaPoints.length === 2);
+		const [ex, ey] = pixelOf([26.002, 58.0015], extent);
+		await page.getByRole('region', { name: 'Kaart' }).click({ position: { x: ex, y: ey } });
+		await expect.element(page.getByText('Joon ei tohi piiri ületada.')).toBeVisible();
+		expect(map.areaPoints).toHaveLength(2);
+		expect(map.areaChoice).toBeNull();
 	});
 
 	it('says when the areas are full', async () => {

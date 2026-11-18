@@ -173,7 +173,24 @@
   nothing; `MAX_AREAS` full → picking refused; a border area stays when `standsVisible` is
   turned off; a scope switch clears it.
 
-### T6: The choice and border areas on the map (§6.2, §6.3, §6.5) · *needs T5*
+### T6: The choice and border areas on the map (§6.2, §6.3, §6.5) · *needs T5* · ✅ done (`ed62b80`)
+> The panel passes the rings of the outlines a click snapped onto (`outlinesNear` around
+> the snapped point, ± `ON_OUTLINE`), so a line can end along an outline. While choosing:
+> both sides in the draft layer, dashed, labelled "1 · …" and "2 · …" like their buttons,
+> the one under the pointer filled stronger (an invalid side red); a click or tap inside a
+> side picks it (the smaller first, when one holds the other), elsewhere nothing; the
+> pointer cursor over a side. The box: "Vali, kumb pool jääb alaks.", "Piir:" (a `select`,
+> only with several options), "Pool 1 · …" / "Pool 2 · …" (disabled when invalid), "Jätka
+> joonistamist" (tooltip "Joonista edasi, viimane punkt jääb"), "Võta tagasi", "Katkesta";
+> Backspace and Escape as §6.3. The drawn line shows with its end, not grabbable. The
+> hint of §6.2 replaces the others while the first point lies on an outline. The red
+> "Joon ei tohi piiri ületada." stays until the next click, undo, cancel or tool change
+> (the crossing-sides text still follows the pointer). While the pointer would end the
+> line on the outline, the draft has no straight-back preview fill. Border areas: `border`
+> handles on the drawn points only, ends not snapped while dragged (they slide), the list
+> row's tooltip. 3 new component tests (two click the parcel's edges at computed pixels);
+> check 0 errors/warnings, lint clean, 332 tests passed. Svelte MCP autofixer not
+> available in this session.
 - `MapPanel.svelte`:
   - while choosing: both sides drawn with their area labels, the side under the pointer filled
     stronger; a click inside a side calls `chooseSide`, a click elsewhere does nothing;

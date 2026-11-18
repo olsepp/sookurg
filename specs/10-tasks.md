@@ -139,7 +139,20 @@
 - **Tests:** `MapState` keeps the first point's positions and forgets them on undo of that point,
   cancel, and a scope switch.
 
-### T5: Ending along an outline and choosing a side, in `MapState` (§6.2, §6.3) · *needs T3, T4*
+### T5: Ending along an outline and choosing a side, in `MapState` (§6.2, §6.3) · *needs T3, T4* · ✅ done (`61e258c`)
+> `addAreaPoint(point, on, outlines)` returns true or the refusal (`full`, `choosing`,
+> `sides`, `border`) and follows §6.2's order: a point equal to the first closes as
+> `closeArea()`; an end whose `on` shares a key with `areaStartOn` (and whose ring the
+> panel passed) starts `areaChoice` (`points`: the line with its end, `options` with ring
+> copies, positions and both sides, smallest first, `chosen`); else a corner. `areaPoints`
+> keeps the line without its end while choosing. `setChoiceOutline`, `chooseSide(i)`
+> (refused for an invalid side or full areas), `continueDrawing`, and `undoAreaPoint` /
+> `cancelArea` / `setTool` / scope switch drop the choice. Decided here (not in the spec):
+> of several shared outlines, those the line would cross are left out of `options`; the
+> click is refused (`border`) only when it crosses them all. While choosing, the line's
+> corners can't be dragged and `closeArea` is refused. The panel doesn't pass the rings
+> yet (T6), so it never starts a choice. 12 new tests; check 0 errors/warnings, lint
+> clean, 329 tests passed.
 - `MapState`:
   - a click (`addAreaPoint`) follows §6.2's order: on the first point → close as today; on an
     outline shared with the first point → end the line and start choosing; else a corner as

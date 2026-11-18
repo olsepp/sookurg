@@ -122,7 +122,15 @@
   end slides along the ring, even when dragged far from it; a drawn corner moves; a crossing
   move gives `valid: false`; ends sliding past each other flip the side (accepted, §6.5).
 
-### T4: Snapping in the area tool (§6.1) · *needs T2*
+### T4: Snapping in the area tool (§6.1) · *needs T2* · ✅ done (`2bb8f84`)
+> The area tool snaps its clicks, its draft side (and the ring before the first click) and
+> the drags of every measuring point, as T2 does for lines; closing on the first point is
+> checked first and draws its own ring. `addAreaPoint(point, on)` keeps the first point's
+> positions in `MapState.areaStartOn`, cleared with that point (undo, cancel, closing,
+> another tool, a scope switch). Not in the spec: `dragTo(point, on)` carries the snapped
+> positions, so dragging the first point of the area being drawn updates `areaStartOn`.
+> "Haaku piiridele" now shows in both measuring tools. 2 new tests; check 0 errors/warnings,
+> lint clean, 317 tests passed. Svelte MCP autofixer not available in this session.
 - `MapPanel.svelte`: the area tool's clicks, its draft side and the drags of area corners
   (finished ordinary areas and the area being drawn) use the snapped point, as T2 does for
   lines. Closing on the first point (`closesArea`) is checked first and is unchanged.

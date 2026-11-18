@@ -43,7 +43,7 @@
 > enclosed area on the view, for comparing only). `snap()` returns `{ point, corner, on }`:
 > `corner` (not in the spec) tells the panel which ring to draw. A point on a corner is
 > reported as the next edge at fraction 0. Outlines with the same key count once in `on`, so
-> the panel can pass the highlighted stand and the stands layer as they are. 12 new tests.
+> the panel can pass the highlighted stand and the stands layer as they are. 14 new tests.
 - `map/measure.ts`:
   - `Outline`: key (`unit:<id>#p.r`, `property#p.r`, `stand:<id>/<stand>#p.r`), name ("katastriüksus
     …", "kinnistu", "eraldis …"), ring (closed, view coordinates), the area it encloses;
@@ -60,7 +60,17 @@
   kinnistu and a stand → `on` has all three; a MultiPolygon and a hole give their own rings and
   keys; the highlighted stand and the same stand from the stands layer give one key.
 
-### T2: Snapping in the line tool (§4.2, §5.2–5.4) · *needs T1*
+### T2: Snapping in the line tool (§4.2, §5.2–5.4) · *needs T1* · ✅ done (`241cb2b`), by eye *pending*
+> `MapState.snapping` (on by default; kept through scope switches and `clear()`). The panel
+> collects outlines from the visible parcel, kinnistu, stands, highlight and matches layers
+> (`getFeaturesInExtent`, pointer ± 10 px) and snaps the line tool's clicks, its draft line
+> and drags of a line's ends (also the start of the line being drawn). Rings: `snap` on a
+> corner, `snap-edge` (radius 7, so it still shows around a dragged point) on an edge, also
+> while dragging. Alt is read from each pointer event, and from Alt's keydown/keyup so the
+> ring goes away without a move. The checkbox shows only in the line tool for now (the area
+> tool doesn't snap until T4), with the tooltip "Alt-klahvi all hoides punkt ei haaku."
+> Checks: check 0 errors/warnings, lint clean, 301 tests passed. Svelte MCP autofixer not
+> available in this session. Not yet checked by eye by Oliver.
 - `MapState`: `snapping` (ticked by default, not stored, not reset by a scope switch).
 - `MapPanel.svelte`:
   - the visible outlines near the pointer (§4.1's table; `getFeaturesInExtent` on the sources

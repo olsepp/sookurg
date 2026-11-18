@@ -92,7 +92,18 @@
 
 ## Part B: closing an area along an outline
 
-### T3: `closeAlong()` and border areas (§6.4, §6.5) · *needs T1*
+### T3: `closeAlong()` and border areas (§6.4, §6.5) · *needs T1* · ✅ done (`d422cb9`)
+> `measure.ts`: `closeAlong(points, ring, start, end)` → two `BorderSide`s (corners
+> `[lon, lat]`, area, `valid`, `direction` `forward`/`backward` = with or against the ring's
+> corner order, from the last drawn point back to the first), the larger first. Both are
+> invalid when the drawn line meets the ring other than at its two ends, or crosses itself; a
+> side also when it crosses itself or has fewer than 3 corners. `makeBorderArea(id, drawn,
+> border)` builds the area; `AreaBorder` holds the outline's `name` (for T6's tooltip), the
+> ring copy (view coordinates, like `Outline.ring`), `direction`, `start`/`end` positions and
+> `drawn`. New handle `{ kind: 'border', id, index }` for drawn points only; an `area` handle
+> on a border area gives null. Not in the spec: a dragged border area is also invalid when its
+> line would cross the ring (§6.2's rule), not only when it crosses itself. 14 new tests;
+> check 0 errors, lint clean, 315 tests passed.
 - `map/measure.ts`:
   - `closeAlong(points, ring, start, end)` → the two sides (corners in `[lon, lat]`, area,
     validity), the larger first. `start` and `end` are the `BorderPosition`s of the first and

@@ -206,7 +206,20 @@
 
 ## Finish
 
-### T7: Docs and checks (§8)
+### T7: Docs and checks (§8) · ✅ done (commit below), manual run *pending*
+> CLAUDE.md: the `MapState` description mentions the measuring tools, snapping and border
+> areas, and where the geometry and the snapping live. Checks: backend 666 passed, 15
+> skipped (Postgres variants, no `TEST_DATABASE_URL`; the DB layer didn't change), ruff
+> clean; frontend check 0 errors/warnings, lint clean, 332 tests passed. The manual run
+> couldn't be done in this session (no browser to drive), so every item is *pending*:
+> - a unit with stands: line snaps to a unit corner and a stand edge, rings; unticking
+>   "Eraldised" stops stand snapping; Alt and the checkbox stop it everywhere: *pending*
+> - a straight cut and a cut with a bend across a stand, sides adding up to about
+>   `area_ha`; picking one gives a list row; its ends slide along the border: *pending*
+> - a kinnistu with a stand edge on a unit edge: the "Piir:" switch changes the sides:
+>   *pending*
+> - touch (device mode): tapping a side picks it: *pending*
+> - by eye (Oliver): the two rings, the sides' fills, the wording: *pending*
 - CLAUDE.md: the `MapState` description mentions the measuring tools with snapping and border
   areas.
 - Run the frontend checks from the README "Checks" section (the backend doesn't change; run its

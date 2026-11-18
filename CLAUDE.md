@@ -114,8 +114,12 @@ app still starts and tools retry the load lazily (raw codes shown meanwhile). Ca
 **Frontend state** lives in runes classes, not components: `lib/chat/store.svelte.ts` (`ChatStore`:
 messages, streaming, sources, `conversationId`, `open()`) owns a `lib/map/state.svelte.ts`
 (`MapState`: `scope`, the unit outlines and their derived `units`, property boundary, stands,
-highlight, search matches, layer checkboxes, and the protection layer, which it loads itself
-once per unit or property scope when the outlines arrive) that it feeds `map` events via `apply()`; `lib/auth/store.svelte.ts` (`AuthStore`:
+highlight, search matches, layer checkboxes, the protection layer, which it loads itself
+once per unit or property scope when the outlines arrive, and the measuring tools: lines and
+areas whose points snap to the visible outlines, and border areas, closed along an outline
+on the side the user picks; the geometry is pure in `lib/map/measure.ts`, and the panel
+snaps the points, as only it has the features) that it feeds `map` events via `apply()`;
+`lib/auth/store.svelte.ts` (`AuthStore`:
 `user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
 sidebar list, search, optimistic rename/delete). The root `+layout.svelte` creates one of each and
 provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHistory`), so they

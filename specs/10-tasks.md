@@ -37,7 +37,13 @@
 
 ## Part A: snapping in the line tool
 
-### T1: Outlines and `snap()` (§4.1, §5.1) · *needs nothing*
+### T1: Outlines and `snap()` (§4.1, §5.1) · *needs nothing* · ✅ done (`4f29a10`)
+> `measure.ts`: `OutlineOwner` (unit, kinnistu, stand) → key and name; `outlinesOf(owner,
+> geometry)` gives every ring of a Polygon/MultiPolygon (view coordinates, closed, with its
+> enclosed area on the view, for comparing only). `snap()` returns `{ point, corner, on }`:
+> `corner` (not in the spec) tells the panel which ring to draw. A point on a corner is
+> reported as the next edge at fraction 0. Outlines with the same key count once in `on`, so
+> the panel can pass the highlighted stand and the stands layer as they are. 12 new tests.
 - `map/measure.ts`:
   - `Outline`: key (`unit:<id>#p.r`, `property#p.r`, `stand:<id>/<stand>#p.r`), name ("katastriüksus
     …", "kinnistu", "eraldis …"), ring (closed, view coordinates), the area it encloses;

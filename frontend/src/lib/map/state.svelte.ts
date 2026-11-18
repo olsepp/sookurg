@@ -8,19 +8,24 @@ import {
 	type FetchStands
 } from './api';
 import {
+	closeAlong,
 	crossesOutline,
 	distanceMeters,
 	makeArea,
+	makeBorderArea,
 	MAX_AREAS,
 	MAX_MEASUREMENTS,
 	movePoint,
 	type AreaMeasurement,
 	type BorderPosition,
+	type BorderSide,
 	type LonLat,
 	type Measurement,
 	type MeasureUnit,
+	type Outline,
 	type PointHandle,
-	type Sketch
+	type Sketch,
+	type ViewCoordinate
 } from './measure';
 import { anyOverlaps, type ProtectionCollection } from './protection';
 
@@ -30,6 +35,41 @@ export interface PointDrag {
 	to: LonLat | null;
 	/** The outlines `to` snapped onto (spec 10 §5.1); empty when it didn't snap. */
 	on: readonly BorderPosition[];
+}
+
+/**
+ * Why a click in the area tool was refused: no area can be started (`full`, `MAX_AREAS`
+ * are finished), a side is being chosen (`choosing`), the new side would cross another
+ * (`sides`), or the line ending on an outline would cross it or itself (`border`, spec 10
+ * §6.2).
+ */
+export type AreaRefusal = 'full' | 'choosing' | 'sides' | 'border';
+
+/** An outline the drawn line ends on and can be closed along (spec 10 §6.2). */
+export interface BorderOption {
+	key: string;
+	/** For the "Piir:" switch and the area's tooltip, e.g. "eraldis 14". */
+	name: string;
+	/** A copy of the outline's ring (view, closed). */
+	ring: readonly ViewCoordinate[];
+	/** The area the ring encloses on the view, for choosing the smallest. */
+	area: number;
+	/** Where the first drawn point lies on the ring. */
+	start: BorderPosition;
+	/** Where the line's end lies on the ring. */
+	end: BorderPosition;
+	/** The two sides the line makes with it, the larger first; at least one is valid. */
+	sides: readonly [BorderSide, BorderSide];
+}
+
+/** The drawn line ended on an outline: one of its two sides becomes the area (spec 10 §6.3). */
+export interface AreaChoice {
+	/** The drawn line: the corners of the area being drawn, then its end on the outline. */
+	points: readonly LonLat[];
+	/** The outlines it can be closed along, the smallest first (the "Piir:" switch). */
+	options: readonly BorderOption[];
+	/** The one whose sides are shown; by default the smallest (spec 10 §9.1). */
+	chosen: BorderOption;
 }
 
 /** `loading`: the checkbox request is running. `empty`: the scope has no stands. */
@@ -163,6 +203,11 @@ export class MapState {
 	 * (spec 10 §6.2); empty when it didn't snap onto one, or no area is being drawn.
 	 */
 	areaStartOn = $state.raw<readonly BorderPosition[]>([]);
+	/**
+	 * The drawn line ended on an outline its first corner also lies on: the user picks a side
+	 * (spec 10 §6.3). Null otherwise. `areaPoints` stays as it was, without the line's end.
+	 */
+	areaChoice = $state.raw<AreaChoice | null>(null);
 	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
 	drag = $state.raw<PointDrag | null>(null);
 
@@ -413,40 +458,127 @@ export class MapState {
 		return this.areas.length < MAX_AREAS;
 	}
 
-	/** The area being drawn has enough corners to be closed. */
+	/** The area being drawn has enough corners to be closed on its first one. */
 	get canCloseArea(): boolean {
-		return this.areaPoints.length >= 3;
+		return this.areaPoints.length >= 3 && this.areaChoice === null;
 	}
 
 	/**
-	 * A click in the area tool that doesn't close the area: the next corner. `on`: the
-	 * outlines it snapped onto (spec 10 §5.1), kept for the first corner. Ignored (returns
-	 * false) when no area can be started, or when the new side would cross an earlier one.
+	 * A click in the area tool, in the order of spec 10 §6.2: on the first corner, the area
+	 * closes as with `closeArea()`; on an outline the first corner also lies on, the line ends
+	 * there and a side is to be chosen (`areaChoice`); else the next corner. `on`: the
+	 * outlines the point snapped onto (spec 10 §5.1), kept for the first corner. `outlines`:
+	 * their rings (only the panel has the features), copied when the line ends.
+	 *
+	 * Returns true when the point was taken, else why it was refused; nothing changes then.
+	 * Of several shared outlines, those the line would cross are left out; the point is
+	 * refused (`border`) only when it would cross them all.
 	 */
-	addAreaPoint(point: LonLat, on: readonly BorderPosition[] = []): boolean {
+	addAreaPoint(
+		point: LonLat,
+		on: readonly BorderPosition[] = [],
+		outlines: readonly Outline[] = []
+	): true | AreaRefusal {
 		const points = this.areaPoints;
-		if (points.length === 0 && !this.canStartArea) return false;
-		if (crossesOutline(points, point)) return false;
-		if (points.length === 0) this.areaStartOn = on;
-		this.areaPoints = [...points, point];
+		if (this.areaChoice !== null) return 'choosing';
+		if (points.length === 0) {
+			if (!this.canStartArea) return 'full';
+			this.areaPoints = [point];
+			this.areaStartOn = on;
+			return true;
+		}
+		if (point[0] === points[0][0] && point[1] === points[0][1]) {
+			// With fewer than 3 corners: a side back along the first one.
+			return this.closeArea() ? true : 'sides';
+		}
+		const line = [...points, point];
+		const options = this.#borderOptions(line, on, outlines);
+		if (options !== null) {
+			if (options.length === 0) return 'border';
+			this.areaChoice = { points: line, options, chosen: options[0] };
+			return true;
+		}
+		if (crossesOutline(points, point)) return 'sides';
+		this.areaPoints = line;
 		return true;
 	}
 
 	/**
+	 * The outlines of `outlines` that the drawn `line` ends on and its first corner lies on
+	 * too, each with the sides the line makes with it: only those it doesn't cross, the
+	 * smallest first. Null when the line's end shares no outline with its first corner.
+	 */
+	#borderOptions(
+		line: readonly LonLat[],
+		on: readonly BorderPosition[],
+		outlines: readonly Outline[]
+	): BorderOption[] | null {
+		const options: BorderOption[] = [];
+		let shared = false;
+		for (const outline of outlines) {
+			const start = this.areaStartOn.find((position) => position.key === outline.key);
+			const end = on.find((position) => position.key === outline.key);
+			if (!start || !end || options.some((option) => option.key === outline.key)) continue;
+			shared = true;
+			const ring = outline.ring.map((corner) => [...corner]);
+			const sides = closeAlong(line, ring, start, end);
+			if (!sides.some((side) => side.valid)) continue;
+			const { key, name, area } = outline;
+			options.push({ key, name, ring, area, start, end, sides });
+		}
+		if (!shared) return null;
+		return options.sort((a, b) => a.area - b.area);
+	}
+
+	/** The "Piir:" switch while choosing a side: the sides along outline `key`. */
+	setChoiceOutline(key: string): void {
+		const choice = this.areaChoice;
+		const chosen = choice?.options.find((option) => option.key === key);
+		if (choice && chosen) this.areaChoice = { ...choice, chosen };
+	}
+
+	/**
+	 * "Pool 1" or "Pool 2" (`index` 0 or 1), or a click inside it: that side becomes a border
+	 * area. Refused (returns false) for an invalid side, or while `MAX_AREAS` are finished.
+	 */
+	chooseSide(index: number): boolean {
+		const choice = this.areaChoice;
+		const side = choice?.chosen.sides[index];
+		if (!choice || !side?.valid || !this.canStartArea) return false;
+		const { name, ring, start, end } = choice.chosen;
+		const border = { name, ring, direction: side.direction, start, end };
+		this.areas = [...this.areas, makeBorderArea(this.#nextAreaId++, choice.points, border)];
+		this.#resetArea();
+		return true;
+	}
+
+	/** "Jätka joonistamist" while choosing: back to drawing, the line's end its last corner. */
+	continueDrawing(): void {
+		const choice = this.areaChoice;
+		if (!choice) return;
+		this.areaPoints = choice.points;
+		this.areaChoice = null;
+	}
+
+	/**
 	 * A click on the first corner: the last side goes back to it and the area is finished.
-	 * Ignored (returns false) with fewer than 3 corners or when the closing side would cross
-	 * another side.
+	 * Ignored (returns false) with fewer than 3 corners, while a side is being chosen, or
+	 * when the closing side would cross another side.
 	 */
 	closeArea(): boolean {
 		const points = this.areaPoints;
-		if (points.length < 3 || crossesOutline(points, points[0])) return false;
+		if (!this.canCloseArea || crossesOutline(points, points[0])) return false;
 		this.areas = [...this.areas, makeArea(this.#nextAreaId++, points)];
 		this.#resetArea();
 		return true;
 	}
 
-	/** A measuring point was grabbed. */
+	/**
+	 * A measuring point was grabbed. Not a corner of the area being drawn while a side is
+	 * being chosen: the sides would no longer fit the line.
+	 */
 	startDrag(handle: PointHandle): void {
+		if (handle.kind === 'drawing' && this.areaChoice !== null) return;
 		this.drag = { handle, to: null, on: [] };
 	}
 
@@ -481,13 +613,20 @@ export class MapState {
 		this.drag = null;
 	}
 
-	/** Backspace or "Võta tagasi" while an area is being drawn: drop its last corner. */
+	/**
+	 * Backspace or "Võta tagasi" while an area is being drawn: drop its last corner. While a
+	 * side is being chosen: back to drawing, without the line's end.
+	 */
 	undoAreaPoint(): void {
+		if (this.areaChoice !== null) {
+			this.areaChoice = null;
+			return;
+		}
 		this.areaPoints = this.areaPoints.slice(0, -1);
 		if (this.areaPoints.length === 0) this.areaStartOn = [];
 	}
 
-	/** Escape or "Katkesta" while an area is being drawn: drop it. */
+	/** Escape or "Katkesta" while an area is being drawn or its side chosen: drop it. */
 	cancelArea(): void {
 		this.#resetArea();
 	}
@@ -510,6 +649,7 @@ export class MapState {
 	#resetArea(): void {
 		this.areaPoints = [];
 		this.areaStartOn = [];
+		this.areaChoice = null;
 	}
 
 	/** The measurements as they are, without a drag. */

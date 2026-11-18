@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { FeatureCollection, MapEvent, MapLayer } from '../chat/types';
 import { toMapEvent } from '../chat/api';
-import { distanceMeters as distance } from './measure';
+import { fromLonLat } from 'ol/proj';
+import { distanceMeters as distance, makeArea, outlinesOf, snap, type Outline } from './measure';
 import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
 
@@ -883,7 +884,7 @@ describe('MapState area tool', () => {
 		const { map } = withParcel();
 		for (const p of [SW, NE, SE]) map.addAreaPoint(p);
 		// SE -> NW crosses SW -> NE.
-		expect(map.addAreaPoint(NW)).toBe(false);
+		expect(map.addAreaPoint(NW)).toBe('sides');
 		expect(map.areaPoints).toEqual([SW, NE, SE]);
 	});
 
@@ -900,7 +901,7 @@ describe('MapState area tool', () => {
 		const { map } = withParcel();
 		drawn(map, 3);
 		expect(map.canStartArea).toBe(false);
-		expect(map.addAreaPoint(SW)).toBe(false);
+		expect(map.addAreaPoint(SW)).toBe('full');
 		expect(map.areaPoints).toEqual([]);
 
 		map.removeArea(map.areas[1].id);
@@ -1117,6 +1118,196 @@ describe('MapState area tool', () => {
 		map.clear();
 		expect(map.areas).toEqual([]);
 		expect(map.tool).toBe('select');
+	});
+});
+
+describe('MapState closing an area along an outline', () => {
+	// A stand, and the unit around it sharing its south, west and north edges.
+	const stand = outlinesOf(
+		{ kind: 'stand', cadastralId: A, stand: '1' },
+		view(26, 58, 26.01, 58.01)
+	);
+	const unit = outlinesOf({ kind: 'unit', cadastralId: A }, view(26, 58, 26.02, 58.01));
+	const both = [...unit, ...stand];
+	// On the stand's (and the unit's) south and north edges, and two corners inside the stand.
+	const S: [number, number] = [26.005, 58];
+	const N: [number, number] = [26.005, 58.01];
+	const M: [number, number] = [26.004, 58.005];
+	const P: [number, number] = [26.002, 58.003];
+	/** Right of the stand, inside the unit. */
+	const X: [number, number] = [26.015, 58.005];
+
+	/** A Polygon of the rectangle west, south, east, north, in view coordinates. */
+	function view(w: number, s: number, e: number, n: number) {
+		const corners = [
+			[w, s],
+			[e, s],
+			[e, n],
+			[w, n],
+			[w, s]
+		].map((corner) => fromLonLat(corner));
+		return { type: 'Polygon', coordinates: [corners] };
+	}
+
+	/** The positions of `point` on `outlines`, as the panel's snap gives them. */
+	function at(point: [number, number], outlines: Outline[]) {
+		return snap(fromLonLat(point), outlines, 1)?.on ?? [];
+	}
+
+	/** A map in the area tool with a line from S to N ended on `outlines`. */
+	function choosing(outlines: Outline[] = both) {
+		const { map } = withParcel();
+		map.setTool('area');
+		map.addAreaPoint(S, at(S, outlines));
+		expect(map.addAreaPoint(N, at(N, outlines), outlines)).toBe(true);
+		return map;
+	}
+
+	it('ends a two-point line on an outline the first point lies on, the smallest first', () => {
+		const map = choosing();
+		const choice = map.areaChoice!;
+		expect(choice.points).toEqual([S, N]);
+		expect(map.areaPoints).toEqual([S]); // the end is the choice's
+		expect(choice.options.map((option) => option.name)).toEqual([
+			'eraldis 1',
+			`katastriüksus ${A}`
+		]);
+		expect(choice.chosen).toBe(choice.options[0]);
+		const [first, second] = choice.chosen.sides;
+		expect(first.valid && second.valid).toBe(true);
+		expect(first.squareMeters / second.squareMeters).toBeCloseTo(1, 3); // halves
+	});
+
+	it('closes on the first point as before, even when it lies on the outline', () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		for (const p of [S, M, P]) map.addAreaPoint(p, at(p, both), both);
+		expect(map.addAreaPoint(S, at(S, both), both)).toBe(true);
+		expect(map.areaChoice).toBeNull();
+		expect(map.areas).toHaveLength(1);
+		expect(map.areas[0].border).toBeUndefined();
+		expect(map.areas[0].points).toEqual([S, M, P]);
+	});
+
+	it('takes a point on an outline the first point is not on as a corner', () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		map.addAreaPoint(S, at(S, stand));
+		const east: [number, number] = [26.02, 58.005]; // on the unit only
+		expect(map.addAreaPoint(east, at(east, unit), unit)).toBe(true);
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([S, east]);
+
+		// Without the rings, an end on a shared outline is a corner too.
+		expect(map.addAreaPoint(N, at(N, stand))).toBe(true);
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([S, east, N]);
+	});
+
+	it('refuses a line that crosses the outline, and leaves out an outline it crosses', () => {
+		const { map } = withParcel();
+		map.setTool('area');
+		map.addAreaPoint(S, at(S, both));
+		map.addAreaPoint(X); // out through the stand's east edge
+		expect(map.addAreaPoint(N, at(N, stand), stand)).toBe('border');
+		expect(map.areaPoints).toEqual([S, X]);
+		expect(map.areaChoice).toBeNull();
+
+		// Inside the unit all the way: only the unit.
+		expect(map.addAreaPoint(N, at(N, both), both)).toBe(true);
+		expect(map.areaChoice!.options.map((option) => option.name)).toEqual([`katastriüksus ${A}`]);
+	});
+
+	it('switches the outline the sides are shown for', () => {
+		const map = choosing();
+		map.setChoiceOutline(unit[0].key);
+		const choice = map.areaChoice!;
+		expect(choice.chosen.key).toBe(unit[0].key);
+		const [larger, smaller] = choice.chosen.sides;
+		expect(larger.squareMeters / smaller.squareMeters).toBeCloseTo(3, 2);
+		map.setChoiceOutline('stand:nowhere#0.0');
+		expect(map.areaChoice).toBe(choice);
+	});
+
+	it('picks a side: one more area, closed along the outline, and the choice is gone', () => {
+		const map = choosing();
+		const side = map.areaChoice!.chosen.sides[1];
+		expect(map.chooseSide(1)).toBe(true);
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([]);
+		expect(map.areaStartOn).toEqual([]);
+		expect(map.areas).toHaveLength(1);
+		const [area] = map.areas;
+		expect(area.points).toEqual(side.points);
+		expect(area.squareMeters).toBeCloseTo(side.squareMeters, 6);
+		expect(area.sides).toHaveLength(1); // only the drawn side
+		expect(area.border).toMatchObject({ name: 'eraldis 1', direction: side.direction, drawn: 2 });
+	});
+
+	it('continues drawing with the end as the last corner', () => {
+		const map = choosing();
+		map.continueDrawing();
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([S, N]);
+		expect(map.areaStartOn).toEqual(at(S, both));
+		map.addAreaPoint(M);
+		expect(map.areaPoints).toEqual([S, N, M]);
+	});
+
+	it('undoes back to drawing without the end, and cancels everything', () => {
+		const map = choosing();
+		map.undoAreaPoint();
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([S]);
+		expect(map.areaStartOn).toEqual(at(S, both));
+
+		expect(map.addAreaPoint(N, at(N, both), both)).toBe(true);
+		map.cancelArea();
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([]);
+		expect(map.areaStartOn).toEqual([]);
+		expect(map.areas).toEqual([]);
+	});
+
+	it('takes no point and no drag of the line while choosing', () => {
+		const map = choosing();
+		const choice = map.areaChoice;
+		expect(map.addAreaPoint(M)).toBe('choosing');
+		expect(map.closeArea()).toBe(false);
+		map.startDrag({ kind: 'drawing', index: 0 });
+		expect(map.drag).toBeNull();
+		expect(map.areaChoice).toBe(choice);
+	});
+
+	it('refuses to pick while the areas are full', () => {
+		const map = choosing();
+		map.areas = [1, 2, 3].map((id) => makeArea(id, [S, M, P]));
+		expect(map.chooseSide(0)).toBe(false);
+		expect(map.areas).toHaveLength(3);
+		expect(map.areaChoice).not.toBeNull();
+	});
+
+	it('keeps a border area when the stands are hidden, drops it when the scope switches', () => {
+		const map = choosing();
+		map.chooseSide(0);
+		const [area] = map.areas;
+		map.setStandsVisible(false);
+		map.unitsVisible = false;
+		expect(map.areas).toEqual([area]);
+
+		map.apply(event('parcel', B));
+		expect(map.areas).toEqual([]);
+	});
+
+	it('drops the choice with another tool or scope', () => {
+		const map = choosing();
+		map.setTool('measure');
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([]);
+
+		const other = choosing();
+		other.apply(event('parcel', B));
+		expect(other.areaChoice).toBeNull();
 	});
 });
 

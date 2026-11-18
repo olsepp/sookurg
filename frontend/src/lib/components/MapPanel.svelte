@@ -668,8 +668,8 @@
 			}
 			const snapped = snapAt(coordinate, alt);
 			const point = lonLat(snapped?.point ?? coordinate);
-			// Refused with points down: the side would cross. Said also without a hover (touch).
-			if (!map.addAreaPoint(point, snapped?.on ?? [])) blocked = points.length > 0;
+			// Refused: the side would cross. Said also without a hover (touch).
+			if (map.addAreaPoint(point, snapped?.on ?? []) === 'sides') blocked = true;
 		}
 
 		const created = new OlMap({

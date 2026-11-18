@@ -164,6 +164,23 @@ describe('MapPanel', () => {
 		expect(page.getByRole('list', { name: 'Mõõtmised' }).elements()).toHaveLength(0);
 	});
 
+	it('has a ticked "Haaku piiridele" checkbox in the line tool that turns snapping off', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		await panel(map);
+
+		const snapping = page.getByRole('checkbox', { name: 'Haaku piiridele' });
+		expect(snapping.elements()).toHaveLength(0);
+		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+		await expect.element(snapping).toBeChecked();
+
+		await snapping.click();
+		await expect.element(snapping).not.toBeChecked();
+		expect(map.snapping).toBe(false);
+		await snapping.click();
+		expect(map.snapping).toBe(true);
+	});
+
 	it('numbers several lines, removes one or all, and says when it is full', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));

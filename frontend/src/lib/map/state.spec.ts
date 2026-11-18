@@ -798,6 +798,18 @@ describe('MapState measuring tool', () => {
 		expect(map.measureUnit).toBe('km');
 	});
 
+	it('snaps by default, and keeps the choice through a scope switch and a new conversation', () => {
+		const { map } = withParcel();
+		expect(map.snapping).toBe(true);
+
+		map.snapping = false;
+		map.apply(event('parcel', B));
+		expect(map.scope).toBe(`ky:${B}`);
+		expect(map.snapping).toBe(false);
+		map.clear();
+		expect(map.snapping).toBe(false);
+	});
+
 	it('keeps the lines for events of the same scope, drops them when the scope switches', () => {
 		const { map } = withParcel();
 		measured(map, 2);

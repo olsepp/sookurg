@@ -4,6 +4,7 @@
 	import Feature, { type FeatureLike } from 'ol/Feature';
 	import GeoJSON from 'ol/format/GeoJSON';
 	import LineString from 'ol/geom/LineString';
+	import MultiPolygon from 'ol/geom/MultiPolygon';
 	import Point from 'ol/geom/Point';
 	import Polygon from 'ol/geom/Polygon';
 	import TileLayer from 'ol/layer/Tile';
@@ -38,8 +39,13 @@
 		MAX_AREAS,
 		MAX_MEASUREMENTS,
 		MEASURE_UNITS,
+		outlinesOf,
+		snap,
 		type LonLat,
-		type PointHandle
+		type Outline,
+		type OutlineOwner,
+		type PointHandle,
+		type Snapped
 	} from '#lib/map/measure.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import {
@@ -201,7 +207,10 @@
 	const MEASURE_COLOR = '#c026d3';
 	/** A side that may not be added: it would cross another side. */
 	const BLOCKED_COLOR = '#dc2626';
-	/** How close (px) a click must be to the first point to close an area. */
+	/**
+	 * How close (px) a click must be to the first point to close an area, and to an outline's
+	 * corner or edge to snap onto it (spec 10 §5.1).
+	 */
 	const SNAP_PIXELS = 10;
 	const CHECKBOX_CLASS =
 		'rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300';
@@ -478,6 +487,15 @@
 				stroke: new Stroke({ color: MEASURE_COLOR, width: 2.5 })
 			})
 		});
+		// A point that would snap onto an edge: smaller than on a corner (spec 10 §5.3), still
+		// showing around a dragged point.
+		const snapEdgeRing = new Style({
+			image: new Circle({
+				radius: 7,
+				fill: new Fill({ color: withAlpha(MEASURE_COLOR, 0.25) }),
+				stroke: new Stroke({ color: MEASURE_COLOR, width: 2 })
+			})
+		});
 		const measureLabel = new Style({
 			text: new Text({
 				font: LABEL_FONT,
@@ -513,6 +531,8 @@
 					return measurePoint;
 				case 'snap':
 					return snapRing;
+				case 'snap-edge':
+					return snapEdgeRing;
 				case 'preview':
 					return areaPreview;
 				case 'area':
@@ -548,6 +568,10 @@
 
 		/** The pointer over the map (view projection); null while it is outside. */
 		let pointer: number[] | null = null;
+		/** Alt is held down: no snapping (spec 10 §5.4). */
+		let altHeld = false;
+		/** Where the dragged line end snapped to, for its ring; null when it didn't. */
+		let dragSnap: Snapped | null = null;
 
 		/** Whether `coordinate` (view) is within `SNAP_PIXELS` of `other` on the screen. */
 		function near(coordinate: number[], other: LonLat): boolean {
@@ -565,22 +589,33 @@
 		/**
 		 * What follows the pointer: the line from the first point (line tool), or the area's
 		 * next side with a preview of the area (area tool), red if the side would cross another.
+		 * In the line tool, and while a line's end is dragged, a ring where the point snaps to.
 		 */
 		function drawDraft() {
 			draftSource.clear();
 			let crossing = false;
+			let snapped: Snapped | null = null;
 			const at = pointer;
 			if (map.drag) {
 				// Nothing follows the pointer but the dragged point.
-			} else if (at && map.tool === 'measure' && map.measureStart) {
+				snapped = dragSnap;
+			} else if (
+				at &&
+				map.tool === 'measure' &&
+				(map.measureStart !== null || map.canStartMeasurement)
+			) {
+				snapped = snapAt(at, altHeld);
+				const end = snapped?.point ?? at;
 				const from = map.measureStart;
-				draftSource.addFeature(
-					new Feature({
-						geometry: new LineString([fromLonLat(from), at]),
-						draft: true,
-						meters: distanceMeters(from, lonLat(at))
-					})
-				);
+				if (from) {
+					draftSource.addFeature(
+						new Feature({
+							geometry: new LineString([fromLonLat(from), end]),
+							draft: true,
+							meters: distanceMeters(from, lonLat(end))
+						})
+					);
+				}
 			} else if (at && map.tool === 'area' && map.areaPoints.length > 0) {
 				const points = map.areaPoints;
 				const closing = closesArea(at);
@@ -604,6 +639,10 @@
 				if (closing) {
 					draftSource.addFeature(new Feature({ geometry: new Point(corners[0]), kind: 'snap' }));
 				}
+			}
+			if (snapped) {
+				const kind = snapped.corner ? 'snap' : 'snap-edge';
+				draftSource.addFeature(new Feature({ geometry: new Point(snapped.point), kind }));
 			}
 			blocked = crossing;
 		}
@@ -641,6 +680,60 @@
 				measureLayer
 			]
 		});
+
+		/** What a feature of a unit layer is (unit outlines, search matches). */
+		function unitOwner(feature: FeatureLike): OutlineOwner {
+			return { kind: 'unit', cadastralId: map.standUnit(feature.get('cadastral_id')) ?? '' };
+		}
+		/** What a feature of a stand layer is (the stands, the highlighted stand). */
+		function standOwner(feature: FeatureLike): OutlineOwner {
+			const cadastralId = map.standUnit(feature.get('cadastral_id')) ?? '';
+			return { kind: 'stand', cadastralId, stand: String(feature.get('stand') ?? '') };
+		}
+		/**
+		 * The layers whose outlines points snap to while they are shown (spec 10 §4.1); never
+		 * the protection layer or the measurements.
+		 */
+		const snapLayers: {
+			layer: { getVisible(): boolean };
+			source: VectorSource;
+			owner: (feature: FeatureLike) => OutlineOwner;
+		}[] = [
+			{ layer: parcelLayer, source: parcelSource, owner: unitOwner },
+			{ layer: propertyLayer, source: propertySource, owner: () => ({ kind: 'property' }) },
+			{ layer: standsLayer, source: standsSource, owner: standOwner },
+			{ layer: highlightLayer, source: highlightSource, owner: standOwner },
+			{ layer: matchesLayer, source: matchesSource, owner: unitOwner }
+		];
+
+		/**
+		 * The outlines of the shown polygons whose extent comes within `tolerance` (view units)
+		 * of `coordinate`, from the sources' spatial index (spec 10 §4.2).
+		 */
+		function outlinesNear(coordinate: number[], tolerance: number): Outline[] {
+			const [x, y] = coordinate;
+			const extent = [x - tolerance, y - tolerance, x + tolerance, y + tolerance];
+			return snapLayers.flatMap(({ layer, source, owner }) => {
+				if (!layer.getVisible()) return [];
+				return source.getFeaturesInExtent(extent).flatMap((feature) => {
+					const geometry = feature.getGeometry();
+					if (!(geometry instanceof Polygon || geometry instanceof MultiPolygon)) return [];
+					const coordinates = geometry.getCoordinates();
+					return outlinesOf(owner(feature), { type: geometry.getType(), coordinates });
+				});
+			});
+		}
+
+		/**
+		 * Where a point placed at `coordinate` (view) snaps to: within `SNAP_PIXELS` of a shown
+		 * outline's corner or edge. Null when it doesn't, when snapping is off or Alt is held.
+		 */
+		function snapAt(coordinate: number[], alt: boolean): Snapped | null {
+			if (!map.snapping || alt) return null;
+			const tolerance = SNAP_PIXELS * (view.getResolution() ?? 0);
+			if (tolerance <= 0) return null;
+			return snap(coordinate, outlinesNear(coordinate, tolerance), tolerance);
+		}
 
 		/** The stand under `pixel`: the highlighted one first, then the visible stands. */
 		function standAt(pixel: Pixel): FeatureLike | null {
@@ -721,14 +814,21 @@
 					if ((event.originalEvent as PointerEvent).button !== 0) return false;
 					const handle = handleAt(event.pixel);
 					if (!handle) return false;
+					dragSnap = null;
 					map.startDrag(handle);
 					return true;
 				},
 				handleDragEvent: (event) => {
 					hover = event.pixel;
-					map.dragTo(lonLat(event.coordinate));
+					if (map.tool !== 'select') pointer = event.coordinate;
+					// A line's ends snap; an area's corners not yet (spec 10 T4).
+					const kind = map.drag?.handle.kind;
+					const snaps = kind === 'line' || kind === 'start';
+					dragSnap = snaps ? snapAt(event.coordinate, altKey(event)) : null;
+					map.dragTo(lonLat(dragSnap?.point ?? event.coordinate));
 				},
 				handleUpEvent: () => {
+					dragSnap = null;
 					map.endDrag(); // back where it was if the sides would cross
 					return false;
 				}
@@ -737,7 +837,9 @@
 
 		created.on('singleclick', (event) => {
 			if (map.tool === 'measure') {
-				map.addMeasurePoint(lonLat(event.coordinate));
+				// Snapped here too: a tap comes without a pointer move before it.
+				const snapped = snapAt(event.coordinate, altKey(event));
+				map.addMeasurePoint(lonLat(snapped?.point ?? event.coordinate));
 				return;
 			}
 			if (map.tool === 'area') {
@@ -781,6 +883,7 @@
 		created.on('pointermove', (event) => {
 			if (event.dragging) return;
 			hover = event.pixel;
+			altHeld = altKey(event);
 			if (map.tool !== 'select') {
 				pointer = event.coordinate;
 				drawDraft();
@@ -896,6 +999,7 @@
 			void map.measureStart;
 			void map.areaPoints;
 			void map.drag;
+			void map.snapping;
 			untrack(drawDraft);
 		});
 		$effect(() => {
@@ -914,6 +1018,14 @@
 			hover = null;
 			drawDraft();
 		});
+		// Alt pressed or let go without moving the pointer: the ring comes or goes at once.
+		function onAlt(event: KeyboardEvent) {
+			if (event.key !== 'Alt' || altHeld === event.altKey) return;
+			altHeld = event.altKey;
+			drawDraft();
+		}
+		const stopAltDown = on(window, 'keydown', onAlt);
+		const stopAltUp = on(window, 'keyup', onAlt);
 		$effect(() => standsLayer.setVisible(map.standsVisible));
 		// Another unit, property or search (or a new conversation): the popup's stand is gone.
 		$effect(() => {
@@ -942,10 +1054,17 @@
 		olMap = created;
 		return () => {
 			stopDraft();
+			stopAltDown();
+			stopAltUp();
 			olMap = null;
 			zoomToMatch = null;
 			created.setTarget(undefined);
 		};
+	}
+
+	/** Alt was held down during a map event (mouse only; touch has the checkbox). */
+	function altKey(event: { originalEvent: Event }): boolean {
+		return (event.originalEvent as MouseEvent).altKey === true;
 	}
 
 	/** A view coordinate (Web Mercator) as `[lon, lat]`. */
@@ -1165,6 +1284,10 @@
 									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
 								{/if}
 							</p>
+							<label class="flex items-center gap-2" title="Alt-klahvi all hoides punkt ei haaku.">
+								<input type="checkbox" bind:checked={map.snapping} class={CHECKBOX_CLASS} />
+								Haaku piiridele
+							</label>
 						{:else if map.tool === 'area'}
 							<p
 								class={['max-w-52', blocked ? 'text-red-700' : 'text-stone-600']}

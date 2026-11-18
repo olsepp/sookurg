@@ -137,6 +137,11 @@ export class MapState {
 	/** The m / ha / km switch of the measuring tools. */
 	measureUnit = $state<MeasureUnit>('m');
 	/**
+	 * The "Haaku piiridele" checkbox: measuring points snap to the visible outlines (spec 10
+	 * §5.4). Kept while the page is open, through scope switches and new conversations.
+	 */
+	snapping = $state(true);
+	/**
 	 * The finished lines, oldest first, at most `MAX_MEASUREMENTS`. Kept while the panel is
 	 * closed and in the select tool; gone when the scope switches or the user removes them.
 	 */

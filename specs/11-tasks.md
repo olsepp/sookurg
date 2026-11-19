@@ -124,7 +124,12 @@
   (non-finite, too few points, a crossing area, a bad border position); version 2 → null; not
   an object → null; over the caps → cut.
 
-### T5: Saving and restoring in `MapState` (§6.1, §6.4) · *needs T4*
+### T5: Saving and restoring in `MapState` (§6.1, §6.4) · *needs T4* · ✅ done (`6f73121`)
+> Lines and areas now share one id counter (`#nextId`), so `fromSaved` gets a single
+> `nextId` as in the spec. Not in the spec: a ✕ for an id that is gone calls nothing.
+> `restoreMeasurements` also does nothing without a scope or for a set `fromSaved` refuses;
+> it leaves a line or area being drawn as it is. `measurementsSaveError` is only a field
+> here; the chat store sets and clears it (T6). 13 new tests.
 - `state.svelte.ts`:
   - a fourth constructor argument `onMeasurementsChange` (default: nothing), called after the
     user actions listed in §6.1 and nothing else;

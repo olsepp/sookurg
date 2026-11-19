@@ -82,7 +82,11 @@
   extra keys. `final_scope`: no events → None; one scope; a switch; a stand highlight inside
   a kinnistu keeps the kinnistu scope.
 
-### T3: The endpoint and the detail field (§5.2) · *needs T1, T2*
+### T3: The endpoint and the detail field (§5.2) · *needs T1, T2* · ✅ done (`284a72c`)
+> The body is read as a stream and refused as soon as it passes the limit. It is validated
+> before the conversation is looked up, so a bad body for a missing chat is 422, not 404.
+> The `PUT` joined the existing 401/403/404-everywhere tests; 18 new API tests (a 2 MB
+> default-limit test among them).
 - `api/conversations.py`:
   - `PUT /{conversation_id}/measurements` with `check_origin`, needing a session. Read the
     raw body and refuse it over `measurements_max_bytes` before parsing. Validate it with

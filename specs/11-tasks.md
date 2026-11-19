@@ -1,0 +1,171 @@
+# Spec 11 tasks
+
+> Work breakdown of [11-saved-measurements.md](11-saved-measurements.md). Each task is small
+> enough to do, test and commit on its own. "§" refers to sections of the spec. Order follows
+> the dependencies: backend first (T1–T3), then the frontend (T4–T7). Each task's tests must
+> pass before it counts as done; the full check list runs in T8.
+
+## How to work
+
+- Read `CLAUDE.md` and spec 11 first. Backend: `app/db/models.py`, `app/db/repo.py` (the
+  `ConversationRepo` protocol and `PgConversationRepo`, especially `get_conversation`),
+  `tests/fakes.py`, `tests/test_repo_contract.py`, `app/history/rules.py`
+  (`final_map_events`, `stays_in_scope`), `app/api/conversations.py`. Frontend:
+  `lib/chat/store.svelte.ts` (`open`, `#clear`, `send`), `lib/history/api.ts`,
+  `lib/map/state.svelte.ts` (the measuring part) and `lib/map/measure.ts` (`makeArea`,
+  `makeBorderArea`, `AreaBorder`).
+- Work on `main`, no feature branch. One commit per task (or a few small tasks together), the
+  message naming them, e.g. "Store measurements with the conversation (spec 11 T1)". Don't
+  push. After each task, mark it done in this file with a short note (as `10-tasks.md` does)
+  and commit that too.
+- Before committing:
+  - backend tasks: `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`
+    (from `backend/`). The DB layer changes, so also run the tests with `TEST_DATABASE_URL`
+    against the local Postgres (`docker compose up -d db`, `uv run alembic upgrade head`).
+  - frontend tasks: `npm run check`, `npm run lint`, `npm test` (from `frontend/`). Use the
+    Svelte MCP (`svelte-autofixer`) on Svelte files.
+- The open questions (spec §9) have defaults; follow them, don't stop for them.
+- Stop and ask Oliver only if something in the spec can't work as written (e.g. coordinates
+  don't round-trip exactly through JSONB, §4.1).
+
+## Decisions (agreed with Oliver)
+
+- **Stored in the database**, with the conversation, so measurements survive a chat switch, a
+  reload and another device. The local Postgres is used for development and the Postgres test
+  variants.
+- **Saved chats only:** anonymous chats stay as they are.
+- **Tied to the scope:** a scope switch still drops them, and they come back only in the scope
+  they were measured in (§4.3).
+
+---
+
+## Backend
+
+### T1: The column and the repo (§5.1, §5.2) · *needs nothing*
+- `db/models.py`: `Conversation.measurements` (`JSONB`, nullable). A migration with `uv run
+  alembic revision --autogenerate -m "add conversations.measurements"`. Check the generated
+  file: it should only add the column.
+- `db/repo.py`:
+  - `Conversation` (the record) gets `measurements: dict | None = None`;
+  - `get_conversation` selects it, with `map_events=False` too; `list_conversations` and
+    search don't;
+  - `ConversationRepo.set_measurements(user_id, conversation_id, measurements) -> bool`, in
+    the protocol and `PgConversationRepo`, scoped by `user_id` like the others. It doesn't
+    change `updated_at`.
+- `tests/fakes.py`: the same in `FakeDb` (including `down`).
+- **Tests (`test_repo_contract.py`, fakes and Postgres):** set and read back; overwrite; set
+  `None`; another user's or a missing conversation → False and nothing changes; `updated_at`
+  unchanged; a list or search result doesn't carry it; coordinates with many digits (e.g.
+  `24.123456789012345`, `2728551.2345678901`) come back equal.
+
+### T2: Validation and the final scope (§4.1–4.3) · *needs nothing*
+- `history/measurements.py` (new): Pydantic models for §4.1 (`version: Literal[1]`, `scope`,
+  `lines`, `areas` as ordinary or border areas). Use the limits of §4.2 as named constants
+  that mirror the frontend's `MAX_MEASUREMENTS` and `MAX_AREAS`, with a comment saying so.
+  Finite numbers only. `edge` below the ring's edge count, `fraction` in `[0, 1)`, the
+  scope's prefix known. Strict: extra keys refused.
+- `config.py`: `measurements_max_bytes` (default 2 MB).
+- `history/rules.py`: `final_scope(messages) -> str | None`. `final_map_events` and it share
+  the scope walk, so the two can't drift apart.
+- **Tests:** a valid unit-scope and kinnistu-scope object; each limit just inside and just
+  outside; `NaN` / `Infinity`; a bad `direction`, `edge`, `fraction`, version or scope;
+  extra keys. `final_scope`: no events → None; one scope; a switch; a stand highlight inside
+  a kinnistu keeps the kinnistu scope.
+
+### T3: The endpoint and the detail field (§5.2) · *needs T1, T2*
+- `api/conversations.py`:
+  - `PUT /{conversation_id}/measurements` with `check_origin`, needing a session. Read the
+    raw body and refuse it over `measurements_max_bytes` before parsing. Validate it with
+    T2's models; refuse with `422 "Mõõtmised on vigased."` (a parse error too, not FastAPI's
+    default detail). Empty `lines` and `areas` → store `None`. `204`, or `404 "Vestlust ei
+    leitud."`.
+  - `ConversationDetail.measurements`: the stored object when its `scope` equals
+    `final_scope(found.messages)`, else `null`.
+- **Tests (`api` client with `FakeDb`):** `PUT` then `GET` returns it; the empty set → `null`;
+  404 for missing, foreign and malformed ids; 422 for a bad body and an oversize one; 403 for
+  a foreign `Origin`; 401 without a session; 503 with `FakeDb.down`. The scope check: stored
+  for `ky:A`, the last answer's map events switch to `ky:B` → `null`. `updated_at` and the
+  list order are unchanged after a `PUT`.
+
+## Frontend
+
+### T4: `saved.ts` (§4.1, §6.1) · *needs nothing*
+- `lib/map/saved.ts` (new):
+  - `SavedMeasurements`, the §4.1 type;
+  - `toSaved(scope, measurements, areas)`: lines as `from`/`to`; ordinary areas as `points`;
+    border areas as `drawn` (the first `border.drawn` points) plus `border` without `drawn`;
+  - `fromSaved(raw: unknown)`: parses defensively. Null for a wrong shape or version. Drops a
+    bad entry and keeps the rest. Rebuilds lines with `distanceMeters`, ordinary areas with
+    `makeArea` (dropped if `selfCrosses`) and border areas with `makeBorderArea` (dropped if
+    the rebuilt shape crosses itself). Caps at `MAX_MEASUREMENTS` / `MAX_AREAS`, and gives new
+    ids from a counter the caller passes in.
+- **Tests (node):** a round trip through `JSON.stringify`/`parse` rebuilds the same `meters`,
+  `sides`, `squareMeters` and border-area `points`; bad entries are dropped one at a time
+  (non-finite, too few points, a crossing area, a bad border position); version 2 → null; not
+  an object → null; over the caps → cut.
+
+### T5: Saving and restoring in `MapState` (§6.1, §6.4) · *needs T4*
+- `state.svelte.ts`:
+  - a fourth constructor argument `onMeasurementsChange` (default: nothing), called after the
+    user actions listed in §6.1 and nothing else;
+  - split `clearMeasurements` into a private `#dropMeasurements()` (used by `#startScope`) and
+    the public method (the user's "Eemalda kõik"; calls the callback only if anything was
+    there);
+  - `endDrag` calls it only when a finished line or area moved, not a point of the line or
+    area being drawn, and not when the move was refused;
+  - `savedMeasurements()`, `restoreMeasurements(raw)` (only in the same scope; doesn't touch
+    `fitTarget`, `unseen` or the tool) and `measurementsSaveError`.
+- **Tests (`state.spec.ts`):** the callback fires once for each action in §6.1 and never for
+  starting a line, a drawing point, `apply`, `clear`, a scope switch, `restoreMeasurements` or
+  a refused drag. `restoreMeasurements` in the same scope shows them; in another scope it does
+  nothing. A restored border area's end still slides along its ring (`startDrag`/`dragTo`/
+  `endDrag`). Restoring leaves `unseen` and `fitTarget` alone.
+
+### T6: Saving in `ChatStore` (§6.2–6.4) · *needs T3, T5*
+- `history/api.ts`: `saveMeasurements(id, body)` (`PUT`), and `measurements: unknown` on
+  `Conversation`.
+- `chat/store.svelte.ts`:
+  - create `MapState` with the callback; `#saveMeasurements()` only in saved mode with a
+    `conversationId`;
+  - the save queue per conversation id: one `PUT` in flight; a newer set replaces a waiting
+    one; it keeps running after another chat is opened;
+  - `#latestMeasurements` per id; `open(id)` restores from it, else from the server's field,
+    after replaying `map_events`;
+  - in `send()`, a live scope switch that dropped finished measurements saves the empty set;
+  - errors: set `map.measurementsSaveError` (only while that conversation is still open),
+    clear it on the next success, on `open()` and `reset()`; ignore 404 and 401.
+- **Tests (`store.spec.ts`, fake history API):** measure → open B → open A shows them; a `PUT`
+  still in flight when A is reopened → the latest set shows anyway; a burst of changes → at
+  most two `PUT`s, the last with the final set; a failed `PUT` sets the error and the next
+  success clears it; 404 sets no error; an anonymous chat never saves; a live scope switch
+  saves the empty set; replaying a reopened chat saves nothing; a fresh store (a reload) uses
+  the server's `measurements`.
+
+### T7: The error line in the panel (§6.4) · *needs T5*
+- `MapPanel.svelte`: `map.measurementsSaveError` in red at the bottom of the "Mõõtmine" box,
+  styled like the refused-crossing text, `aria-live="polite"`.
+- **Tests (`MapPanel.svelte.spec.ts`):** shown when set, gone when cleared.
+
+## Finish
+
+### T8: Docs and checks (§8)
+- CLAUDE.md:
+  - "Saved chats": `conversations.measurements`, `PUT /api/conversations/{id}/measurements`,
+    restored only in the scope they were measured in, and the latest set in the page wins;
+  - "Database": list and search never select `measurements`;
+  - "Cross-app constants": `MAX_MEASUREMENTS` / `MAX_AREAS` mirrored in
+    `history/measurements.py`.
+- Backend README, "Accounts and saved chats": the endpoint and its responses. Mention the
+  migration in "How to add a migration" only if something there changed.
+- Run both blocks of the README "Checks" section, with and without `TEST_DATABASE_URL` (the
+  DB layer changed), and note the counts here.
+- Manual run in the browser (`npm run dev` with the backend and the local Postgres, logged
+  in), and note the outcome here; if it can't run, write "*pending*":
+  - in a saved chat, measure two lines, an ordinary area and a border area; open another chat
+    and come back: all there, with the same numbers;
+  - reload the page: still there;
+  - drag a point, open another chat at once, come back: the moved point;
+  - ask about another unit in that chat: gone; reopen the chat: still gone;
+  - an anonymous chat (logged out): nothing is saved (no `PUT` in the network tab);
+  - stop the backend and measure: "Mõõtmisi ei õnnestunud salvestada." appears; start it
+    and measure again: the line goes away.

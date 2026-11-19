@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import type { FeatureCollection, MapEvent, MapLayer, MapScope } from '../chat/types';
 import {
 	fetchPropertyProtection as fetchPropertyProtectionFromBackend,
@@ -215,6 +216,11 @@ export class MapState {
 	 * corner), until it is undone below that. Null otherwise.
 	 */
 	#drawnFreelyFrom = $state<number | null>(null);
+	/**
+	 * The ids of the finished lines and areas hidden on the map (the eye buttons). Hidden,
+	 * they stay listed and saved, but can't be grabbed. Not saved; a new line or area shows.
+	 */
+	readonly hidden = new SvelteSet<number>();
 	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
 	drag = $state.raw<PointDrag | null>(null);
 	/**
@@ -474,6 +480,7 @@ export class MapState {
 		const measurements = this.measurements.filter((line) => line.id !== id);
 		if (measurements.length === this.measurements.length) return;
 		this.measurements = measurements;
+		this.hidden.delete(id); // a removed one is no longer hidden
 		this.#onMeasurementsChange();
 	}
 
@@ -685,7 +692,25 @@ export class MapState {
 		const areas = this.areas.filter((area) => area.id !== id);
 		if (areas.length === this.areas.length) return;
 		this.areas = areas;
+		this.hidden.delete(id); // a removed one is no longer hidden
 		this.#onMeasurementsChange();
+	}
+
+	/** A line's or area's eye button: hide it on the map, or show it again. */
+	toggleHidden(id: number): void {
+		if (!this.hidden.delete(id)) this.hidden.add(id);
+	}
+
+	/** Every finished line and area is hidden (and there is at least one). */
+	get allHidden(): boolean {
+		const all = [...this.measurements, ...this.areas];
+		return all.length > 0 && all.every(({ id }) => this.hidden.has(id));
+	}
+
+	/** The eye button by "Mõõtmine": hide every line and area, or show them all again. */
+	setAllHidden(on: boolean): void {
+		this.hidden.clear();
+		if (on) for (const { id } of [...this.measurements, ...this.areas]) this.hidden.add(id);
 	}
 
 	/** "Eemalda kõik": every line and area, and the one being drawn. */
@@ -715,6 +740,7 @@ export class MapState {
 		if (restored === null) return;
 		this.measurements = restored.measurements;
 		this.areas = restored.areas;
+		this.hidden.clear();
 	}
 
 	/** Every line and area, and the one being drawn, without saving. */
@@ -724,6 +750,7 @@ export class MapState {
 		this.areas = [];
 		this.#resetArea();
 		this.drag = null;
+		this.hidden.clear();
 	}
 
 	/** No area is being drawn. */

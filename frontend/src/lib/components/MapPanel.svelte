@@ -1155,7 +1155,11 @@
 		$effect(() => propertyLayer.setVisible(map.propertyVisible));
 		$effect(() => {
 			measureSource.clear();
-			const { measurements, measureStart, areas, areaPoints } = map.sketch;
+			const { measureStart, areaPoints } = map.sketch;
+			// Hidden by their eye buttons: left off the map (the one being drawn has no id).
+			const hidden = map.hidden;
+			const measurements = map.sketch.measurements.filter(({ id }) => !hidden.has(id));
+			const areas = map.sketch.areas.filter(({ id }) => !hidden.has(id));
 			// The dragged point makes these sides cross: drawn in red.
 			const crossing = map.dragBlocked ? map.drag?.handle : undefined;
 
@@ -1362,6 +1366,36 @@
 
 <svelte:window {onkeydown} />
 
+<!-- An eye that hides measurements on the map: pressed (crossed out) while they are hidden.
+     `label` names it for screen readers, the same either way; `title` says what a click does. -->
+{#snippet eyeButton(hidden: boolean, label: string, title: string, onclick: () => void)}
+	<button
+		type="button"
+		{onclick}
+		aria-pressed={hidden}
+		aria-label={label}
+		{title}
+		class={`grid size-6 shrink-0 place-items-center rounded-md text-stone-400 transition-colors hover:bg-white hover:text-stone-800 aria-pressed:text-fuchsia-700 ${FOCUS_CLASS}`}
+	>
+		<svg
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.8"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			class="size-4"
+			aria-hidden="true"
+		>
+			<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+			<circle cx="12" cy="12" r="2.75" />
+			{#if hidden}
+				<path d="M4 4l16 16" />
+			{/if}
+		</svg>
+	</button>
+{/snippet}
+
 <!-- The width handle, side by side only: drag it, or ← / → when focused; a double click goes
      back to the default width. A column of no width just before the panel, so the grip sits
      on the line between chat and map (the panel itself clips what sticks out of it). -->
@@ -1471,8 +1505,19 @@
 						transition:smoothSlide
 						class="flex flex-col gap-1.5 rounded-lg bg-fuchsia-50/70 p-2 text-xs ring-1 ring-fuchsia-200/80 ring-inset"
 					>
-						<div class="flex items-center gap-2">
-							<span class="flex-1 font-semibold text-stone-800">Mõõtmine</span>
+						<div class="flex items-center gap-1.5">
+							<span class="font-semibold text-stone-800">Mõõtmine</span>
+							<!-- All at once, like "Eemalda kõik": only with several. -->
+							{#if totalMeasured > 1}
+								{@const all = map.allHidden}
+								{@render eyeButton(
+									all,
+									'Peida kõik mõõtmised kaardil',
+									all ? 'Näita kõiki mõõtmisi kaardil' : 'Peida kõik mõõtmised kaardil',
+									() => map.setAllHidden(!all)
+								)}
+							{/if}
+							<span class="flex-1"></span>
 							<SegmentedControl
 								label="Mõõtühik"
 								size="sm"
@@ -1485,13 +1530,28 @@
 							{@const several = map.sketch.measurements.length > 1}
 							<ol class="flex flex-col" aria-label="Mõõtmised">
 								{#each map.sketch.measurements as line, index (line.id)}
-									<li transition:smoothSlide class="flex items-center gap-2">
-										{#if several}
-											<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
-										{/if}
-										<span class="flex-1 font-semibold text-stone-900 tabular-nums">
-											{formatDistance(line.meters, map.measureUnit)}
+									{@const hidden = map.hidden.has(line.id)}
+									{@const name = several ? `mõõtmine ${index + 1}` : 'mõõtmine'}
+									<li transition:smoothSlide class="flex items-center gap-1">
+										<span
+											class={[
+												'flex flex-1 items-center gap-2 transition-opacity',
+												hidden && 'opacity-50'
+											]}
+										>
+											{#if several}
+												<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
+											{/if}
+											<span class="font-semibold text-stone-900 tabular-nums">
+												{formatDistance(line.meters, map.measureUnit)}
+											</span>
 										</span>
+										{@render eyeButton(
+											hidden,
+											`Peida ${name} kaardil`,
+											hidden ? 'Näita kaardil' : 'Peida kaardil',
+											() => map.toggleHidden(line.id)
+										)}
 										<button
 											type="button"
 											onclick={() => map.removeMeasurement(line.id)}
@@ -1509,21 +1569,36 @@
 							{@const several = map.sketch.areas.length > 1}
 							<ol class="flex flex-col" aria-label="Pindalad">
 								{#each map.sketch.areas as area, index (area.id)}
+									{@const hidden = map.hidden.has(area.id)}
+									{@const name = several ? `pindala ${index + 1}` : 'pindala'}
 									<li
 										transition:smoothSlide
-										class="flex items-center gap-2"
+										class="flex items-center gap-1"
 										title={area.border ? `Suletud piiri mööda: ${area.border.name}` : undefined}
 									>
 										<span
-											class="size-3 shrink-0 rounded-sm border-2 border-fuchsia-600 bg-fuchsia-200"
-											aria-hidden="true"
-										></span>
-										{#if several}
-											<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
-										{/if}
-										<span class="flex-1 font-semibold text-stone-900 tabular-nums">
-											{formatArea(area.squareMeters, map.measureUnit)}
+											class={[
+												'flex flex-1 items-center gap-2 transition-opacity',
+												hidden && 'opacity-50'
+											]}
+										>
+											<span
+												class="size-3 shrink-0 rounded-sm border-2 border-fuchsia-600 bg-fuchsia-200"
+												aria-hidden="true"
+											></span>
+											{#if several}
+												<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
+											{/if}
+											<span class="font-semibold text-stone-900 tabular-nums">
+												{formatArea(area.squareMeters, map.measureUnit)}
+											</span>
 										</span>
+										{@render eyeButton(
+											hidden,
+											`Peida ${name} kaardil`,
+											hidden ? 'Näita kaardil' : 'Peida kaardil',
+											() => map.toggleHidden(area.id)
+										)}
 										<button
 											type="button"
 											onclick={() => map.removeArea(area.id)}

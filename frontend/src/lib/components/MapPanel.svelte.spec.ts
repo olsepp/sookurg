@@ -117,6 +117,51 @@ describe('MapPanel', () => {
 		}
 	});
 
+	it('hides each line on the map with its own eye, or all at once', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		for (const lat of [58.0005, 58.001]) {
+			map.addMeasurePoint([26.0005, lat]);
+			map.addMeasurePoint([26.0015, lat]);
+		}
+		await panel(map);
+		const [first, second] = map.measurements;
+
+		const one = page.getByRole('button', { name: 'Peida mõõtmine 1 kaardil' });
+		const two = page.getByRole('button', { name: 'Peida mõõtmine 2 kaardil' });
+		const all = page.getByRole('button', { name: 'Peida kõik mõõtmised kaardil' });
+		await one.click();
+		expect([...map.hidden]).toEqual([first.id]);
+		await expect.element(one).toHaveAttribute('aria-pressed', 'true');
+		await expect.element(two).toHaveAttribute('aria-pressed', 'false');
+		await expect.element(all).toHaveAttribute('aria-pressed', 'false');
+		// Still listed.
+		const rows = page.getByRole('list', { name: 'Mõõtmised' }).getByRole('listitem');
+		expect(rows.elements()).toHaveLength(2);
+
+		await all.click();
+		expect([...map.hidden].sort()).toEqual([first.id, second.id].sort());
+		await expect.element(two).toHaveAttribute('aria-pressed', 'true');
+		await expect.element(all).toHaveAttribute('aria-pressed', 'true');
+
+		await all.click();
+		expect(map.hidden.size).toBe(0);
+		await expect.element(one).toHaveAttribute('aria-pressed', 'false');
+	});
+
+	it('has one eye for a single measurement, no "all" eye', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		map.addMeasurePoint([26.0005, 58.0005]);
+		map.addMeasurePoint([26.0015, 58.0015]);
+		await panel(map);
+
+		await page.getByRole('button', { name: 'Peida mõõtmine kaardil' }).click();
+		expect(map.allHidden).toBe(true);
+		const all = page.getByRole('button', { name: 'Peida kõik mõõtmised kaardil' });
+		expect(all.elements()).toHaveLength(0);
+	});
+
 	it('has no width handle without a split (full screen)', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));

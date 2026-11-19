@@ -698,6 +698,61 @@ describe('MapState measuring tool', () => {
 		}
 	}
 
+	it('hides lines one by one, and keeps them listed, saved and hidden through the tools', () => {
+		const changes: number[] = [];
+		const { map } = withParcel(A, () => changes.push(1));
+		map.setTool('measure');
+		measured(map, 2);
+		const [first, second] = map.measurements;
+		changes.length = 0;
+
+		map.toggleHidden(first.id);
+		expect([...map.hidden]).toEqual([first.id]);
+		expect(map.measurements).toHaveLength(2); // still listed
+		expect(changes).toEqual([]); // nothing to save: hiding is only the view
+		expect(map.allHidden).toBe(false);
+
+		map.setTool('area');
+		map.setTool('measure');
+		measured(map, 1); // a new line shows
+		expect([...map.hidden]).toEqual([first.id]);
+
+		map.toggleHidden(first.id);
+		expect(map.hidden.size).toBe(0);
+		map.toggleHidden(second.id);
+		map.removeMeasurement(second.id);
+		expect(map.hidden.size).toBe(0);
+	});
+
+	it('hides every line and area at once, and shows them all again', () => {
+		const { map } = withParcel();
+		map.setTool('measure');
+		measured(map, 2);
+		expect(map.allHidden).toBe(false);
+
+		map.setAllHidden(true);
+		expect(map.allHidden).toBe(true);
+		expect(map.hidden.size).toBe(2);
+		map.setAllHidden(false);
+		expect(map.hidden.size).toBe(0);
+	});
+
+	it('shows hidden measurements again when the scope switches or the chat is new', () => {
+		const { map } = withParcel();
+		map.setTool('measure');
+		measured(map, 1);
+		map.setAllHidden(true);
+		map.apply(event('parcel', B));
+		expect(map.hidden.size).toBe(0);
+		expect(map.allHidden).toBe(false); // nothing to hide
+
+		map.setTool('measure');
+		measured(map, 1);
+		map.setAllHidden(true);
+		map.clear();
+		expect(map.hidden.size).toBe(0);
+	});
+
 	it('starts in the select tool, in metres, without lines', () => {
 		const map = new MapState(fakeFetchStands().fetchStands);
 		expect(map.tool).toBe('select');

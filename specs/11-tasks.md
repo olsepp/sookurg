@@ -41,7 +41,12 @@
 
 ## Backend
 
-### T1: The column and the repo (§5.1, §5.2) · *needs nothing*
+### T1: The column and the repo (§5.1, §5.2) · *needs nothing* · ✅ done (`1fdabdc`)
+> Migration `bed367873ff2` only adds the column. `get_conversation` reads it in the same
+> query as the summary; list and search still use the summary columns, so their records have
+> no `measurements` at all. The fake stores a deep copy, as a database would. The
+> many-digit coordinates come back equal through Postgres JSONB too. 3 new contract tests
+> (×2 with Postgres).
 - `db/models.py`: `Conversation.measurements` (`JSONB`, nullable). A migration with `uv run
   alembic revision --autogenerate -m "add conversations.measurements"`. Check the generated
   file: it should only add the column.

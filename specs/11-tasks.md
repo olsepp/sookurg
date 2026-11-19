@@ -97,8 +97,8 @@
   - `fromSaved(raw: unknown)`: parses defensively. Null for a wrong shape or version. Drops a
     bad entry and keeps the rest. Rebuilds lines with `distanceMeters`, ordinary areas with
     `makeArea` (dropped if `selfCrosses`) and border areas with `makeBorderArea` (dropped if
-    the rebuilt shape crosses itself). Caps at `MAX_MEASUREMENTS` / `MAX_AREAS`, and gives new
-    ids from a counter the caller passes in.
+    the rebuilt shape crosses itself). Caps at `MAX_MEASUREMENTS` / `MAX_AREAS`. Signature
+    as in spec §6.1: `fromSaved(raw, nextId)` → `{ measurements, areas } | null`.
 - **Tests (node):** a round trip through `JSON.stringify`/`parse` rebuilds the same `meters`,
   `sides`, `squareMeters` and border-area `points`; bad entries are dropped one at a time
   (non-finite, too few points, a crossing area, a bad border position); version 2 → null; not
@@ -111,8 +111,9 @@
   - split `clearMeasurements` into a private `#dropMeasurements()` (used by `#startScope`) and
     the public method (the user's "Eemalda kõik"; calls the callback only if anything was
     there);
-  - `endDrag` calls it only when a finished line or area moved, not a point of the line or
-    area being drawn, and not when the move was refused;
+  - `endDrag` calls it only when it returns true after a move, for a handle of kind `line`,
+    `area` or `border` (`PointHandle` in `measure.ts`); never for `start` or `drawing`, a drop
+    without a move, or a refused move;
   - `savedMeasurements()`, `restoreMeasurements(raw)` (only in the same scope; doesn't touch
     `fitTarget`, `unseen` or the tool) and `measurementsSaveError`.
 - **Tests (`state.spec.ts`):** the callback fires once for each action in §6.1 and never for
@@ -129,8 +130,11 @@
     `conversationId`;
   - the save queue per conversation id: one `PUT` in flight; a newer set replaces a waiting
     one; it keeps running after another chat is opened;
-  - `#latestMeasurements` per id; `open(id)` restores from it, else from the server's field,
-    after replaying `map_events`;
+  - `#latestMeasurements` per id; `open(id)` restores from it when `has(id)` (an empty or
+    null entry wins too, so not `??`), else from the server's field, after replaying
+    `map_events`;
+  - the `history` option's type gains `saveMeasurements`; give the existing test fakes a
+    no-op one;
   - in `send()`, a live scope switch that dropped finished measurements saves the empty set;
   - errors: set `map.measurementsSaveError` (only while that conversation is still open),
     clear it on the next success, on `open()` and `reset()`; ignore 404 and 401.
@@ -139,7 +143,8 @@
   most two `PUT`s, the last with the final set; a failed `PUT` sets the error and the next
   success clears it; 404 sets no error; an anonymous chat never saves; a live scope switch
   saves the empty set; replaying a reopened chat saves nothing; a fresh store (a reload) uses
-  the server's `measurements`.
+  the server's `measurements`; "Eemalda kõik", open B, open A while that `PUT` is still in
+  flight → A shows nothing (the empty entry wins over the server's older copy).
 
 ### T7: The error line in the panel (§6.4) · *needs T5*
 - `MapPanel.svelte`: `map.measurementsSaveError` in red at the bottom of the "Mõõtmine" box,

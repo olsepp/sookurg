@@ -144,8 +144,9 @@ Add the two `MAX_*` pairs to the "Cross-app constants" list in CLAUDE.md.
 ### 6.1 Saving and restoring in `MapState`
 A new module `lib/map/saved.ts` holds the pure parts, tested in node:
 - `toSaved(scope, measurements, areas): SavedMeasurements`: §4.1 from the state.
-- `fromSaved(raw: unknown): { lines: Measurement-like[], areas: AreaMeasurement[] } | null`:
-  parses defensively. It returns null for a wrong shape or version. It drops a single bad
+- `fromSaved(raw: unknown, nextId: () => number): { measurements: Measurement[]; areas:
+  AreaMeasurement[] } | null`: `nextId` gives the new `id`s (`MapState` passes its own
+  counters, so ids stay unique). Parses defensively. It returns null for a wrong shape or version. It drops a single bad
   entry and keeps the rest: non-finite coordinates, an ordinary area that `selfCrosses`, or a
   border area whose rebuilt side isn't valid. It keeps at most `MAX_MEASUREMENTS` lines and
   `MAX_AREAS` areas.
@@ -153,8 +154,9 @@ A new module `lib/map/saved.ts` holds the pure parts, tested in node:
 `MapState` gets:
 - a fourth constructor argument `onMeasurementsChange: () => void` (default: nothing). It is
   called after a **user action** changed the finished lines or areas: a line finished
-  (`addMeasurePoint`'s second click), `closeArea`, `chooseSide`, an `endDrag` that moved a
-  finished line's end or a finished area's point, `removeMeasurement`, `removeArea`, and
+  (`addMeasurePoint`'s second click), `closeArea`, `chooseSide`, an `endDrag` that was taken
+  (returns true after a move) for a handle of kind `line`, `area` or `border` (not `start` or
+  `drawing`: those are work in progress), `removeMeasurement`, `removeArea`, and
   "Eemalda kõik" (`clearMeasurements`, when called by the user, only if anything was there).
   It is never called by `apply()`, `clear()`, `#startScope` or `restoreMeasurements`. So
   replaying a chat never saves.
@@ -180,9 +182,13 @@ and then the callback.
   `open(id)` restores from it when it has an entry, else from the server's `measurements`.
   This covers coming back before the `PUT` has landed, and a failed save, without waiting on
   the network. A reload uses the server's copy.
-- `open(id)`: after replaying `map_events`, `this.map.restoreMeasurements(latest ?? fetched)`.
+- `open(id)`: after replaying `map_events`, restore from `#latestMeasurements.get(id)` if
+  `#latestMeasurements.has(id)`, else from the server's field. Check with `has()`, not `??`:
+  an entry that is the empty set or `null` (the user removed everything) must win over an
+  older server copy.
 - `history/api.ts`: `saveMeasurements(id, body)` (`PUT`), and `measurements: unknown` on
-  `Conversation`. `ChatStore`'s `history` option type includes `saveMeasurements`.
+  `Conversation`. `ChatStore`'s `history` option type includes `saveMeasurements`; the
+  existing test fakes that pass `history` get a no-op one.
 
 ### 6.3 Scope switches
 In `send()`, when `map.apply(event)` switches the scope (`map.scope` differs before and

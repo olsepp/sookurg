@@ -1,4 +1,5 @@
-"""The user's saved conversations: list and search, open, rename, delete (spec 06 §6).
+"""The user's saved conversations: list and search, open, rename, delete (spec 06 §6), and
+the measurements saved with them (spec 11 §5.2).
 
 Every endpoint needs a session. Another user's conversation is answered exactly like a
 missing one (404), so IDs can't be probed.
@@ -8,19 +9,21 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ValidationError
 
 from app.api.deps import check_origin, get_conversation_repo, get_current_user
 from app.config import Settings, get_settings
 from app.db.repo import ConversationRepo, ConversationSummary, LastTurnNotRetryable, User
-from app.history.rules import collapse_whitespace, final_map_events
+from app.history.measurements import Measurements
+from app.history.rules import collapse_whitespace, final_map_events, final_scope
 
 router = APIRouter(prefix="/api/conversations")
 
 NOT_FOUND = "Vestlust ei leitud."
 NOT_RETRYABLE = "Viimast vastust ei saa uuesti küsida."
 INVALID_TITLE = "Pealkiri peab olema 1–100 märki pikk."
+INVALID_MEASUREMENTS = "Mõõtmised on vigased."
 QUERY_TOO_LONG = "Otsingusõna võib olla kuni 200 märki pikk."
 TITLE_MAX_CHARS = 100
 QUERY_MAX_CHARS = 200
@@ -55,6 +58,9 @@ class ConversationDetail(ConversationOut):
     messages: list[MessageOut]
     # The map state at the end of the conversation (at most one event per layer).
     map_events: list[dict[str, Any]]
+    # The saved lines and areas (spec 11 §4.1), only while the map ends in the scope they
+    # were measured in; else null.
+    measurements: dict[str, Any] | None
 
 
 class RenameBody(BaseModel):
@@ -114,7 +120,51 @@ async def get_conversation(
             for m in found.messages
         ],
         map_events=final_map_events(found.messages),
+        measurements=measurements_in_scope(found.measurements, final_scope(found.messages)),
     )
+
+
+def measurements_in_scope(
+    measurements: dict[str, Any] | None, scope: str | None
+) -> dict[str, Any] | None:
+    """The stored measurements if they belong to ``scope`` (spec 11 §4.3), else None."""
+    if measurements is None or scope is None or measurements.get("scope") != scope:
+        return None
+    return measurements
+
+
+async def read_body(request: Request, max_bytes: int) -> bytes:
+    """The request body, refused with 422 as soon as it is over ``max_bytes``."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > max_bytes:
+            raise HTTPException(status_code=422, detail=INVALID_MEASUREMENTS)
+    return bytes(body)
+
+
+@router.put(
+    "/{conversation_id}/measurements", status_code=204, dependencies=[Depends(check_origin)]
+)
+async def set_measurements(
+    request: Request,
+    user: CurrentUser,
+    conversations: Conversations,
+    conversation_id: ConversationId,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    """Replace the saved measurements with the body (spec 11 §4.1); no lines and no areas
+    store none. Doesn't change ``updated_at``. The body is read raw, so its size is checked
+    before parsing and every refusal has the same Estonian detail."""
+    raw = await read_body(request, settings.measurements_max_bytes)
+    try:
+        parsed = Measurements.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail=INVALID_MEASUREMENTS) from None
+    stored = None if parsed.empty else parsed.stored()
+    if not await conversations.set_measurements(user.id, conversation_id, stored):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return Response(status_code=204)
 
 
 @router.patch("/{conversation_id}", dependencies=[Depends(check_origin)])

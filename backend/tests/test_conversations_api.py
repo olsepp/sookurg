@@ -1,5 +1,6 @@
 """The /api/conversations endpoints, over the in-memory repositories (spec 06 §6)."""
 
+import json
 import uuid
 from datetime import datetime
 
@@ -115,6 +116,7 @@ def test_open_returns_messages_and_the_final_map(api: TestClient, fake_db: FakeD
     # No row IDs, no per-message map events; the final map state at the top level.
     assert all(set(m) == set(body["messages"][3]) for m in body["messages"])
     assert body["map_events"] == [parcel_event(), stands_event()]
+    assert body["measurements"] is None
 
 
 def test_open_unknown_or_malformed_id_is_404(api: TestClient, fake_db: FakeDb) -> None:
@@ -222,6 +224,7 @@ def every_endpoint(conversation_id: object) -> list[tuple[str, str, dict | None]
         ("PATCH", f"/api/conversations/{conversation_id}", {"title": "Võõras"}),
         ("DELETE", f"/api/conversations/{conversation_id}", None),
         ("DELETE", f"/api/conversations/{conversation_id}/last-turn", None),
+        ("PUT", f"/api/conversations/{conversation_id}/measurements", measured()),
     ]
 
 
@@ -270,3 +273,208 @@ def test_database_down_is_503(api: TestClient, fake_db: FakeDb) -> None:
         503,
         {"detail": "Andmebaas pole kättesaadav."},
     )
+
+
+# --- Measurements (spec 11 §5.2) ------------------------------------------------------------
+
+
+def measured(scope: str = "ky:21401:001:0123") -> dict:
+    return {
+        "version": 1,
+        "scope": scope,
+        "lines": [{"from": [24.123456789012345, 58.06], "to": [24.52, 58.07]}],
+        "areas": [{"points": [[24.51, 58.06], [24.52, 58.06], [24.52, 58.07]]}],
+    }
+
+
+def measurements_url(conversation_id: object) -> str:
+    return f"/api/conversations/{conversation_id}/measurements"
+
+
+INVALID_MEASUREMENTS = {"detail": "Mõõtmised on vigased."}
+JSON_TYPE = {"Content-Type": "application/json"}
+
+
+def test_put_measurements_then_open(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id, "Katastriüksus", saved_turns())
+    response = api.put(measurements_url(conv.id), json=measured())
+    assert (response.status_code, response.content) == (204, b"")
+    body = api.get(f"/api/conversations/{conv.id}").json()
+    assert body["measurements"] == measured()
+    assert body["measurements"]["lines"][0]["from"][0] == 24.123456789012345
+
+    # Overwritten by the next set; the empty set stores none.
+    api.put(measurements_url(conv.id), json={**measured(), "lines": []})
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"]["lines"] == []
+    empty = {**measured(), "lines": [], "areas": []}
+    assert api.put(measurements_url(conv.id), json=empty).status_code == 204
+    assert fake_db.conversations[conv.id].measurements is None
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] is None
+
+
+def test_put_measurements_keeps_updated_at_and_the_order(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    old = fake_db.add_conversation(user.id, "Vana", saved_turns())
+    new = fake_db.add_conversation(user.id, "Uus")
+    before = api.get(f"/api/conversations/{old.id}").json()["updated_at"]
+    assert api.put(measurements_url(old.id), json=measured()).status_code == 204
+    assert api.get(f"/api/conversations/{old.id}").json()["updated_at"] == before
+    listed = api.get("/api/conversations").json()
+    assert [c["id"] for c in listed] == [str(new.id), str(old.id)]
+    assert set(listed[0]) == {"id", "title", "created_at", "updated_at"}
+
+
+def test_put_measurements_missing_or_malformed_id_is_404(api: TestClient, fake_db: FakeDb) -> None:
+    log_in(api, fake_db)
+    for conversation_id in (uuid.uuid4(), "not-a-uuid"):
+        response = api.put(measurements_url(conversation_id), json=measured())
+        assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"not json",
+        b"[]",
+        b'{"version": 2, "scope": "ky:A", "lines": [], "areas": []}',
+        b'{"version": 1, "scope": "ky:A", "lines": [{"from": [NaN, 58], "to": [24, 58]}], '
+        b'"areas": []}',
+    ],
+    ids=["empty", "not json", "array", "version 2", "NaN"],
+)
+def test_put_bad_measurements_is_422(api: TestClient, fake_db: FakeDb, body: bytes) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id)
+    response = api.put(measurements_url(conv.id), content=body, headers=JSON_TYPE)
+    assert (response.status_code, response.json()) == (422, INVALID_MEASUREMENTS)
+    assert fake_db.conversations[conv.id].measurements is None
+
+
+BORDER_AREA = {
+    "drawn": [[24.5, 58.0], [24.6, 58.1]],
+    "border": {
+        "name": "kinnistu",
+        "ring": [[1, 1], [2, 1], [2, 2], [1, 1]],
+        "direction": "forward",
+        "start": {"key": "property#0.0", "edge": 0, "fraction": 0},
+        "end": {"key": "property#0.0", "edge": 1, "fraction": 0.5},
+    },
+}
+
+
+def border_with(**changes: object) -> dict:
+    return {"areas": [{**BORDER_AREA, "border": {**BORDER_AREA["border"], **changes}}]}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"lines": [{"from": [24.5, 58.0], "to": [24.6, 58.1]}] * 6},
+        {"areas": [{"points": [[24.5, 58.0], [24.6, 58.0], [24.6, 58.1]]}] * 4},
+        {"areas": [{"points": [[24.5, 58.0], [24.6, 58.0]]}]},
+        border_with(direction="around"),
+        border_with(end={"key": "property#0.0", "edge": 3, "fraction": 0}),
+        border_with(end={"key": "property#0.0", "edge": 1, "fraction": 1}),
+        {"scope": "kuskil"},
+        {"meters": 12},
+    ],
+    ids=["lines", "areas", "points", "direction", "edge", "fraction", "scope", "extra key"],
+)
+def test_put_measurements_outside_the_shape_is_422(
+    api: TestClient, fake_db: FakeDb, change: dict
+) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id)
+    assert api.put(measurements_url(conv.id), json={**measured(), **border_with()}).is_success
+    response = api.put(measurements_url(conv.id), json={**measured(), **change})
+    assert (response.status_code, response.json()) == (422, INVALID_MEASUREMENTS)
+
+
+def test_put_oversize_measurements_is_422(
+    api: TestClient, fake_db: FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id)
+    body = json.dumps(measured()).encode()
+    monkeypatch.setattr(get_settings(), "measurements_max_bytes", len(body))
+    assert api.put(measurements_url(conv.id), content=body, headers=JSON_TYPE).status_code == 204
+    padded = body[:-1] + b" " + body[-1:]  # one byte over, still valid JSON
+    response = api.put(measurements_url(conv.id), content=padded, headers=JSON_TYPE)
+    assert (response.status_code, response.json()) == (422, INVALID_MEASUREMENTS)
+
+
+def test_put_measurements_default_size_limit_is_2_mb(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id)
+    body = json.dumps(measured()).encode()
+    padded = body[:-1] + b" " * (2 * 1024 * 1024) + body[-1:]
+    response = api.put(measurements_url(conv.id), content=padded, headers=JSON_TYPE)
+    assert (response.status_code, response.json()) == (422, INVALID_MEASUREMENTS)
+
+
+def test_put_measurements_database_down_is_503(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id)
+    fake_db.down = True
+    response = api.put(measurements_url(conv.id), json=measured())
+    assert (response.status_code, response.json()) == (
+        503,
+        {"detail": "Andmebaas pole kättesaadav."},
+    )
+
+
+def test_measurements_of_another_scope_are_not_returned(api: TestClient, fake_db: FakeDb) -> None:
+    """Measured in ky:A; the last answer switched the map to ky:B (spec 11 §4.3)."""
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id, "Vestlus", saved_turns())
+    api.put(measurements_url(conv.id), json=measured("ky:21401:001:0123"))
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] is not None
+    fake_db.messages(conv.id).extend(
+        [
+            StoredMessage(6, "user", "Aga 21401:001:0999?"),
+            StoredMessage(7, "assistant", "Seal…", map_events=[parcel_event("21401:001:0999")]),
+        ]
+    )
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] is None
+    # Still stored: only the answer leaves them out.
+    assert fake_db.conversations[conv.id].measurements == measured("ky:21401:001:0123")
+
+
+def test_measurements_without_a_map_are_not_returned(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id)
+    api.put(measurements_url(conv.id), json=measured())
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] is None
+
+
+def test_measurements_stay_while_a_stand_highlight_keeps_the_property(
+    api: TestClient, fake_db: FakeDb
+) -> None:
+    user = log_in(api, fake_db)
+    unit = {"type": "Feature", "properties": {"cadastral_id": "20301:002:0962"}}
+    parcel = {
+        "layer": "parcel",
+        "scope": "kinnistu:641740",
+        "cadastral_id": None,
+        "geojson": {"type": "FeatureCollection", "features": [unit]},
+        "highlight": None,
+    }
+    stand = {
+        "layer": "stand",
+        "scope": "ky:20301:002:0962",
+        "cadastral_id": "20301:002:0962",
+        "geojson": {"type": "FeatureCollection", "features": []},
+        "highlight": "4",
+    }
+    messages = [
+        StoredMessage(0, "user", "Kinnistu 641740"),
+        StoredMessage(1, "assistant", "Kinnistul on 1 üksus.", map_events=[parcel]),
+        StoredMessage(2, "user", "Näita eraldist 4"),
+        StoredMessage(3, "assistant", "Eraldis 4.", map_events=[stand]),
+    ]
+    conv = fake_db.add_conversation(user.id, "Kinnistu", messages)
+    api.put(measurements_url(conv.id), json=measured("kinnistu:641740"))
+    body = api.get(f"/api/conversations/{conv.id}").json()
+    assert body["measurements"] == measured("kinnistu:641740")

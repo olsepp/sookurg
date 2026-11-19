@@ -1330,7 +1330,8 @@
 					{/each}
 				</div>
 
-				{#if map.tool !== 'select' || totalMeasured > 0}
+				<!-- Also with only the save error: it can follow "Eemalda kõik" in the select tool. -->
+				{#if map.tool !== 'select' || totalMeasured > 0 || map.measurementsSaveError}
 					<div
 						class="flex flex-col gap-1.5 rounded-md border border-fuchsia-200 bg-fuchsia-50/60 p-1.5 text-xs"
 					>
@@ -1534,6 +1535,9 @@
 							>
 								Eemalda kõik
 							</button>
+						{/if}
+						{#if map.measurementsSaveError}
+							<p class="max-w-52 text-red-700" aria-live="polite">{map.measurementsSaveError}</p>
 						{/if}
 					</div>
 				{/if}

@@ -221,6 +221,26 @@ describe('MapPanel', () => {
 		expect(map.measurements).toEqual([]);
 	});
 
+	it('shows why the measurements could not be saved until it is cleared', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		const error = page.getByText('Mõõtmisi ei õnnestunud salvestada.');
+
+		map.measurementsSaveError = 'Mõõtmisi ei õnnestunud salvestada.';
+		await expect.element(error).toBeVisible(); // in the select tool, with nothing measured
+		await expect.element(error).toHaveClass(/text-red-700/);
+
+		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+		map.addMeasurePoint([26, 58]);
+		map.addMeasurePoint([26, 58.01]);
+		await expect.element(error).toBeVisible();
+
+		map.measurementsSaveError = null;
+		await expect.element(error).not.toBeInTheDocument();
+		await expect.element(page.getByText('Mõõtmine', { exact: true })).toBeVisible();
+	});
+
 	it('Escape drops the line being drawn before it closes anything', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));

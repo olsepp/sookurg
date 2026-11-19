@@ -86,6 +86,8 @@ class StoredMessage:
 @dataclass(frozen=True)
 class Conversation(ConversationSummary):
     messages: list[StoredMessage]
+    # The saved lines and areas (spec 11 §4.1), or None. Small, so always loaded.
+    measurements: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -140,8 +142,16 @@ class ConversationRepo(Protocol):
     async def get_conversation(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, *, map_events: bool = True
     ) -> Conversation | None:
-        """With all messages in position order. Their ``map_events`` (large) are loaded only
-        when ``map_events`` is true, otherwise left empty."""
+        """With all messages in position order and the saved ``measurements``. The messages'
+        ``map_events`` (large) are loaded only when ``map_events`` is true, otherwise left
+        empty."""
+        ...
+
+    async def set_measurements(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, measurements: dict[str, Any] | None
+    ) -> bool:
+        """Replace the saved measurements (None: none). Doesn't touch ``updated_at``, so
+        measuring doesn't reorder the list. False if there is no such conversation."""
         ...
 
     async def rename_conversation(
@@ -358,7 +368,9 @@ class PgConversationRepo(_PgRepo):
         async with self._tx() as s:
             head = (
                 await s.execute(
-                    select(*_SUMMARY_COLUMNS).where(self._owned(user_id, conversation_id))
+                    select(*_SUMMARY_COLUMNS, m.Conversation.measurements).where(
+                        self._owned(user_id, conversation_id)
+                    )
                 )
             ).first()
             if head is None:
@@ -375,7 +387,20 @@ class PgConversationRepo(_PgRepo):
             created_at=head.created_at,
             updated_at=head.updated_at,
             messages=messages,
+            measurements=head.measurements,
         )
+
+    async def set_measurements(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, measurements: dict[str, Any] | None
+    ) -> bool:
+        async with self._tx() as s:
+            updated = await s.scalar(
+                update(m.Conversation)
+                .where(self._owned(user_id, conversation_id))
+                .values(measurements=measurements)
+                .returning(m.Conversation.id)
+            )
+        return updated is not None
 
     async def rename_conversation(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, title: str

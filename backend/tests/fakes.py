@@ -6,6 +6,7 @@ Both repos share one ``FakeDb``. Set ``db.down = True`` to make every call raise
 """
 
 import asyncio
+import copy
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -54,6 +55,7 @@ class _Conversation:
     summary: ConversationSummary
     user_id: uuid.UUID
     messages: list[StoredMessage] = field(default_factory=list)
+    measurements: dict | None = None
 
 
 @dataclass
@@ -190,7 +192,19 @@ class FakeConversationRepo:
             return None
         s = found.summary
         messages = [m if map_events else replace(m, map_events=[]) for m in found.messages]
-        return Conversation(s.id, s.title, s.created_at, s.updated_at, messages)
+        measurements = copy.deepcopy(found.measurements)
+        return Conversation(s.id, s.title, s.created_at, s.updated_at, messages, measurements)
+
+    async def set_measurements(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, measurements: dict | None
+    ) -> bool:
+        await self.db.io()
+        found = self._owned(user_id, conversation_id)
+        if found is None:
+            return False
+        # A copy, as a database would keep: later changes to the caller's dict don't leak in.
+        found.measurements = copy.deepcopy(measurements)
+        return True
 
     async def rename_conversation(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, title: str

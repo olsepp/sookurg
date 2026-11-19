@@ -333,6 +333,94 @@ async def test_delete_last_turn_rules(repos: Repos) -> None:
     assert await convs.delete_last_turn(user.id, conv.id) is True
 
 
+# --- Measurements (spec 11) -----------------------------------------------------------------
+
+
+def measurements(scope: str = "ky:21401:001:0123") -> dict:
+    """A stored set with many-digit coordinates, to check they come back exactly."""
+    return {
+        "version": 1,
+        "scope": scope,
+        "lines": [{"from": [24.123456789012345, 58.06], "to": [24.52, 58.987654321098765]}],
+        "areas": [
+            {"points": [[24.51, 58.06], [24.52, 58.06], [24.52, 58.07]]},
+            {
+                "drawn": [[24.51, 58.06], [24.515, 58.065]],
+                "border": {
+                    "name": "eraldis 14",
+                    "ring": [
+                        [2728551.2345678901, 7962913.4],
+                        [2728600.1, 7962913.4],
+                        [2728600.1, 7963000.25],
+                        [2728551.2345678901, 7962913.4],
+                    ],
+                    "direction": "forward",
+                    "start": {"key": "stand:21401:001:0123/14#0.0", "edge": 0, "fraction": 0.42},
+                    "end": {"key": "stand:21401:001:0123/14#0.0", "edge": 2, "fraction": 0.07},
+                },
+            },
+        ],
+    }
+
+
+async def test_measurements_set_overwrite_and_clear(repos: Repos) -> None:
+    user = await make_user(repos)
+    convs = repos.conversations
+    conv = await convs.create_conversation(user.id, "Vestlus")
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None and loaded.measurements is None
+
+    assert await convs.set_measurements(user.id, conv.id, measurements()) is True
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None
+    # Equal, floats included: JSON and JSONB keep the shortest round-trip form.
+    assert loaded.measurements == measurements()
+    assert loaded.measurements["lines"][0]["from"][0] == 24.123456789012345
+    ring = loaded.measurements["areas"][1]["border"]["ring"]
+    assert ring[0][0] == 2728551.2345678901
+    # Loaded without the map events too.
+    light = await convs.get_conversation(user.id, conv.id, map_events=False)
+    assert light is not None and light.measurements == measurements()
+
+    assert await convs.set_measurements(user.id, conv.id, measurements("kinnistu:641740"))
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None and loaded.measurements == measurements("kinnistu:641740")
+
+    assert await convs.set_measurements(user.id, conv.id, None) is True
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None and loaded.measurements is None
+
+
+async def test_measurements_keep_updated_at_and_the_list_order(repos: Repos) -> None:
+    user = await make_user(repos)
+    convs = repos.conversations
+    first = await convs.create_conversation(user.id, "Esimene")
+    second = await convs.create_conversation(user.id, "Teine")
+
+    assert await convs.set_measurements(user.id, first.id, measurements())
+    loaded = await convs.get_conversation(user.id, first.id)
+    assert loaded is not None and loaded.updated_at == first.updated_at
+    listed = await convs.list_conversations(user.id, limit=10)
+    assert [c.id for c in listed] == [second.id, first.id]
+    # List and search results are summaries: they don't carry the measurements.
+    found = await convs.list_conversations(user.id, limit=10, query="Esimene")
+    assert [c.id for c in found] == [first.id]
+    assert all(not hasattr(c, "measurements") for c in [*listed, *found])
+
+
+async def test_measurements_of_other_users_or_missing_conversations(repos: Repos) -> None:
+    owner = await make_user(repos)
+    other = await make_user(repos, "teine@example.ee")
+    convs = repos.conversations
+    conv = await convs.create_conversation(owner.id, "Minu vestlus")
+    assert await convs.set_measurements(owner.id, conv.id, measurements())
+
+    assert await convs.set_measurements(other.id, conv.id, None) is False
+    assert await convs.set_measurements(owner.id, uuid.uuid4(), measurements()) is False
+    kept = await convs.get_conversation(owner.id, conv.id)
+    assert kept is not None and kept.measurements == measurements()
+
+
 # --- Migrations (Postgres only) -------------------------------------------------------------
 
 

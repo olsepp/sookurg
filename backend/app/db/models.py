@@ -83,6 +83,9 @@ class Conversation(Base):
     created_at: Mapped[datetime] = timestamp()
     # Changes on every turn and on rename; the list is ordered by it.
     updated_at: Mapped[datetime] = timestamp()
+    # The finished lines and areas measured on the map (spec 11 §4.1), or NULL for none.
+    # Never selected in list or search queries.
+    measurements: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class Message(Base):

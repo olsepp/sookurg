@@ -147,7 +147,15 @@
   nothing. A restored border area's end still slides along its ring (`startDrag`/`dragTo`/
   `endDrag`). Restoring leaves `unseen` and `fitTarget` alone.
 
-### T6: Saving in `ChatStore` (§6.2–6.4) · *needs T3, T5*
+### T6: Saving in `ChatStore` (§6.2–6.4) · *needs T3, T5* · ✅ done (`5fc7894`)
+> The queue is two plain maps and a set per conversation id (waiting set, in flight); a
+> failed or ignored save moves on to the waiting one. The error is set or cleared only while
+> that conversation is open; 404 and 401 neither set nor clear it. The error text is
+> exported as `MSG_MEASUREMENTS_NOT_SAVED`. The `history` option's type is now
+> `ChatHistoryApi`. A scope switch while replaying in `open()` saves nothing, since the
+> check sits only in `send()`. In practice a stored entry is never null (there is always a
+> scope while something can be measured), so `has()` and `??` behave the same today; `has()`
+> is kept as the spec says. 14 new tests.
 - `history/api.ts`: `saveMeasurements(id, body)` (`PUT`), and `measurements: unknown` on
   `Conversation`.
 - `chat/store.svelte.ts`:

@@ -179,7 +179,11 @@
   the server's `measurements`; "Eemalda kõik", open B, open A while that `PUT` is still in
   flight → A shows nothing (the empty entry wins over the server's older copy).
 
-### T7: The error line in the panel (§6.4) · *needs T5*
+### T7: The error line in the panel (§6.4) · *needs T5* · ✅ done (`c78c566`)
+> Not in the spec: the "Mõõtmine" box also shows while there is only the error, since a
+> failed "Eemalda kõik" in the select tool leaves nothing else in it. The Svelte MCP wasn't
+> loaded in this session; `svelte-autofixer` was run through its CLI
+> (`npx @sveltejs/mcp svelte-autofixer`): no issues. 1 new test.
 - `MapPanel.svelte`: `map.measurementsSaveError` in red at the bottom of the "Mõõtmine" box,
   styled like the refused-crossing text, `aria-live="polite"`.
 - **Tests (`MapPanel.svelte.spec.ts`):** shown when set, gone when cleared.

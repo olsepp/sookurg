@@ -1,5 +1,6 @@
 import { requestJson } from '../http';
 import type { MessageSource } from '../chat/types';
+import type { SavedMeasurements } from '../map/saved';
 
 /** A saved conversation in the list. Timestamps are ISO 8601 with a timezone. */
 export interface ConversationSummary {
@@ -27,6 +28,11 @@ export interface Conversation extends ConversationSummary {
 	 * as the `map` SSE events sent it. Unchecked: validate each one before use.
 	 */
 	map_events: unknown[];
+	/**
+	 * The lines and areas measured in the chat (spec 11 §4.1), or null when there are none or
+	 * they belong to another scope than the map's at the end. Unchecked: parse before use.
+	 */
+	measurements: unknown;
 }
 
 export interface HistoryApi {
@@ -37,6 +43,8 @@ export interface HistoryApi {
 	deleteAllConversations(): Promise<void>;
 	/** Drop a failed last question and answer, before "Proovi uuesti" sends it again. */
 	deleteLastTurn(id: string): Promise<void>;
+	/** Store the chat's measurements in place of the earlier ones (empty: none). */
+	saveMeasurements(id: string, measurements: SavedMeasurements): Promise<void>;
 }
 
 /** The `/api/conversations` endpoints. Errors are `ApiError`s with the backend's `detail`. */
@@ -62,6 +70,12 @@ export function createHistoryApi(fetchFn: typeof fetch = fetch): HistoryApi {
 		},
 		deleteLastTurn(id) {
 			return requestJson(fetchFn, `${url(id)}/last-turn`, { method: 'DELETE' });
+		},
+		saveMeasurements(id, measurements) {
+			return requestJson(fetchFn, `${url(id)}/measurements`, {
+				method: 'PUT',
+				body: measurements
+			});
 		}
 	};
 }

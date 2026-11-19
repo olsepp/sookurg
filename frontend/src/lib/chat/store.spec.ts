@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Conversation, StoredMessage } from '../history/api';
-import { ApiError } from '../http';
+import { ApiError, MSG_UNREACHABLE } from '../http';
+import { toSaved, type SavedMeasurements } from '../map/saved';
 import { ChatRequestError } from './api';
 import {
 	addSource,
 	ChatStore,
 	formatSources,
+	MSG_MEASUREMENTS_NOT_SAVED,
 	type ConversationUpdate,
 	type StreamChat
 } from './store.svelte';
@@ -274,10 +276,11 @@ function conversation(id = ID, title = TITLE): ChatEvent {
 	return { type: 'conversation', id, title };
 }
 
-/** A fake history API for `open()` and the saved retry; records the calls. */
+/** A fake history API for `open()`, the saved retry and saving measurements; records the calls. */
 function fakeHistory(
 	conversations: Record<string, Conversation> = {},
-	deleteLastTurn: () => Promise<void> = async () => {}
+	deleteLastTurn: () => Promise<void> = async () => {},
+	saveMeasurements: (id: string, measurements: SavedMeasurements) => Promise<void> = async () => {}
 ) {
 	const calls: string[] = [];
 	const history = {
@@ -290,6 +293,10 @@ function fakeHistory(
 		async deleteLastTurn(id: string) {
 			calls.push(`deleteLastTurn ${id}`);
 			await deleteLastTurn();
+		},
+		async saveMeasurements(id: string, measurements: SavedMeasurements) {
+			calls.push(`saveMeasurements ${id}`);
+			await saveMeasurements(id, measurements);
 		}
 	};
 	return { calls, history };
@@ -298,7 +305,8 @@ function fakeHistory(
 function stored(
 	messages: Partial<StoredMessage>[],
 	map_events: unknown[] = [],
-	id = ID
+	id = ID,
+	measurements: unknown = null
 ): Conversation {
 	return {
 		id,
@@ -314,7 +322,8 @@ function stored(
 			stands_scope: null,
 			...m
 		})),
-		map_events
+		map_events,
+		measurements
 	};
 }
 
@@ -556,7 +565,8 @@ describe('ChatStore.open', () => {
 				if (id === ID) await new Promise<void>((resolve) => (releaseFirst = resolve));
 				return stored([{ content: `Q ${id}` }, { content: 'A' }], [], id);
 			},
-			async deleteLastTurn() {}
+			async deleteLastTurn() {},
+			async saveMeasurements() {}
 		};
 		const chat = new ChatStore({ history });
 
@@ -576,7 +586,8 @@ describe('ChatStore.open', () => {
 				await new Promise<void>((resolve) => (release = resolve));
 				return stored([{ content: 'Q' }, { content: 'A' }], [], id);
 			},
-			async deleteLastTurn() {}
+			async deleteLastTurn() {},
+			async saveMeasurements() {}
 		};
 		const chat = new ChatStore({ history });
 		const opening = chat.open(ID);
@@ -674,5 +685,295 @@ describe('ChatStore saved retry', () => {
 		await chat.retry();
 		expect(calls).toEqual([`deleteLastTurn ${ID}`]);
 		expect(chat.messages.map((m) => m.content)).toEqual(['Q', 'Vastus.']);
+	});
+});
+
+describe('ChatStore measurements (spec 11)', () => {
+	const OTHER = '3f0c2b9e-0000-4000-8000-000000000002';
+	const UNIT_B = '10501:001:0003';
+	const P1: [number, number] = [26, 58];
+	const P2: [number, number] = [26, 58.01];
+	const P3: [number, number] = [26.01, 58];
+
+	function parcelEvent(cadastral_id = PARCEL) {
+		return { layer: 'parcel', cadastral_id, geojson: features(), highlight: null };
+	}
+
+	/** A live `map` event of unit `cadastral_id`. */
+	function liveMap(layer: 'parcel' | 'stands', cadastral_id: string): ChatEvent {
+		const scope = `ky:${cadastral_id}`;
+		return {
+			type: 'map',
+			layer,
+			scope,
+			cadastral_id,
+			geojson: features(),
+			highlight: null,
+			outline: null
+		};
+	}
+
+	/** Two saved chats: A (`ID`) about `PARCEL`, B (`OTHER`) about `UNIT_B`. */
+	function chats(measurements: unknown = null) {
+		return {
+			[ID]: stored([{ content: 'Q' }, { content: 'A' }], [parcelEvent()], ID, measurements),
+			[OTHER]: stored([{ content: 'Q' }, { content: 'B' }], [parcelEvent(UNIT_B)], OTHER)
+		};
+	}
+
+	/** A save the test answers by hand. */
+	interface Save {
+		id: string;
+		measurements: SavedMeasurements;
+		resolve: () => void;
+		reject: (error: Error) => void;
+	}
+
+	/** Saves the test answers by hand, in the order they were made. */
+	function manualSaves() {
+		const saves: Save[] = [];
+		const saveMeasurements = (id: string, measurements: SavedMeasurements) =>
+			new Promise<void>((resolve, reject) => saves.push({ id, measurements, resolve, reject }));
+		return { saves, saveMeasurements };
+	}
+
+	/** A store in saved mode over `chats()` whose saves the test answers. */
+	function savedChat(measurements: unknown = null, streamChat?: StreamChat) {
+		const { saves, saveMeasurements } = manualSaves();
+		const { calls, history } = fakeHistory(chats(measurements), undefined, saveMeasurements);
+		const chat = new ChatStore({ history, streamChat, saving: () => true });
+		return { chat, calls, saves };
+	}
+
+	/** Draw a line from P1 to `to`. */
+	function measure(chat: ChatStore, to = P2) {
+		chat.map.setTool('measure');
+		chat.map.addMeasurePoint(P1);
+		chat.map.addMeasurePoint(to);
+	}
+
+	const lines = (chat: ChatStore) => chat.map.measurements.map(({ from, to }) => ({ from, to }));
+	const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+	it('saves a change with the open chat, and shows it again when the chat is reopened', async () => {
+		const { calls, history } = fakeHistory(chats());
+		const chat = new ChatStore({ history });
+		await chat.open(ID);
+		measure(chat);
+		expect(calls).toEqual([`get ${ID}`, `saveMeasurements ${ID}`]);
+
+		await chat.open(OTHER);
+		expect(chat.map.measurements).toEqual([]);
+		await chat.open(ID); // the server's copy is still null here
+		expect(lines(chat)).toEqual([{ from: P1, to: P2 }]);
+		expect(chat.map.measurements[0].meters).toBeGreaterThan(1000);
+		expect(calls.filter((call) => call.startsWith('save'))).toHaveLength(1); // none on open
+	});
+
+	it('shows the latest set on reopening while its save is still on its way', async () => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		measure(chat);
+		chat.map.startDrag({ kind: 'line', id: chat.map.measurements[0].id, end: 'to' });
+		chat.map.dragTo(P3);
+		chat.map.endDrag(); // waits for the first save
+		await chat.open(OTHER);
+		await chat.open(ID);
+		expect(lines(chat)).toEqual([{ from: P1, to: P3 }]);
+
+		// The queue went on meanwhile: the waiting set goes out for A when the first is done.
+		expect(saves).toHaveLength(1);
+		saves[0].resolve();
+		await settle();
+		expect(saves.map((save) => save.id)).toEqual([ID, ID]);
+		expect(saves[1].measurements.lines).toEqual([{ from: P1, to: P3 }]);
+	});
+
+	it('sends a burst of changes in at most two saves, the last with the final set', async () => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		measure(chat);
+		measure(chat, P3);
+		measure(chat);
+		chat.map.removeMeasurement(chat.map.measurements[0].id);
+		expect(saves).toHaveLength(1);
+		expect(saves[0].measurements.lines).toHaveLength(1);
+
+		saves[0].resolve();
+		await settle();
+		expect(saves).toHaveLength(2);
+		expect(saves[1].measurements).toEqual(chat.map.savedMeasurements());
+		expect(saves[1].measurements).toEqual({
+			version: 1,
+			scope: `ky:${PARCEL}`,
+			lines: [
+				{ from: P1, to: P3 },
+				{ from: P1, to: P2 }
+			],
+			areas: []
+		});
+		saves[1].resolve();
+		await settle();
+		expect(saves).toHaveLength(2);
+	});
+
+	it('shows an error when a save fails, until a save succeeds', async () => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		measure(chat);
+		saves[0].reject(new ApiError(MSG_UNREACHABLE));
+		await settle();
+		expect(chat.map.measurementsSaveError).toBe(MSG_MEASUREMENTS_NOT_SAVED);
+		expect(lines(chat)).toHaveLength(1); // kept on the map
+
+		measure(chat, P3); // the whole set again
+		expect(saves[1].measurements.lines).toHaveLength(2);
+		saves[1].resolve();
+		await settle();
+		expect(chat.map.measurementsSaveError).toBeNull();
+	});
+
+	it('clears the error on opening a chat and on "Uus vestlus"', async () => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		measure(chat);
+		saves[0].reject(new ApiError('Server vastas veaga (500). Proovi uuesti.', 500));
+		await settle();
+		expect(chat.map.measurementsSaveError).toBe(MSG_MEASUREMENTS_NOT_SAVED);
+		await chat.open(OTHER);
+		expect(chat.map.measurementsSaveError).toBeNull();
+
+		await chat.open(ID);
+		expect(lines(chat)).toEqual([{ from: P1, to: P2 }]); // the failed set, from this page
+		measure(chat, P3);
+		saves[1].reject(new ApiError(MSG_UNREACHABLE));
+		await settle();
+		chat.reset();
+		expect(chat.map.measurementsSaveError).toBeNull();
+	});
+
+	it("doesn't show another chat's failed save", async () => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		measure(chat);
+		await chat.open(OTHER);
+		saves[0].reject(new ApiError(MSG_UNREACHABLE));
+		await settle();
+		expect(chat.map.measurementsSaveError).toBeNull();
+	});
+
+	it.each([
+		['the chat was deleted', new ApiError('Vestlust ei leitud.', 404)],
+		['the user logged out', new ApiError('Palun logi sisse.', 401)]
+	])('shows no error when %s', async (_, error) => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		measure(chat);
+		saves[0].reject(error);
+		await settle();
+		expect(chat.map.measurementsSaveError).toBeNull();
+	});
+
+	it('never saves in an anonymous chat', async () => {
+		const { calls, history } = fakeHistory();
+		const { streamChat } = fakeStreamChat([
+			liveMap('parcel', PARCEL),
+			{ type: 'text', delta: 'A.' }
+		]);
+		const chat = new ChatStore({ history, streamChat, saving: () => false });
+		await chat.send('Räägi katastriüksusest');
+		measure(chat);
+		chat.map.clearMeasurements();
+		expect(chat.map.scope).toBe(`ky:${PARCEL}`);
+		expect(calls).toEqual([]);
+	});
+
+	it('saves the empty set when a live answer switches the scope', async () => {
+		const { streamChat } = fakeStreamChat(
+			[conversation(), liveMap('stands', PARCEL), { type: 'text', delta: 'A.' }],
+			[conversation(), liveMap('parcel', UNIT_B), { type: 'text', delta: 'B.' }],
+			[conversation(), liveMap('parcel', PARCEL), { type: 'text', delta: 'A.' }]
+		);
+		const { chat, saves } = savedChat(null, streamChat);
+		await chat.open(ID);
+		measure(chat);
+		saves[0].resolve();
+
+		await chat.send('Millised eraldised seal on?'); // same scope: nothing to save
+		await settle();
+		expect(saves).toHaveLength(1);
+		expect(lines(chat)).toHaveLength(1);
+
+		await chat.send('Räägi katastriüksusest 10501:001:0003');
+		expect(chat.map.measurements).toEqual([]);
+		expect(saves).toHaveLength(2);
+		expect(saves[1].measurements).toEqual({
+			version: 1,
+			scope: `ky:${UNIT_B}`,
+			lines: [],
+			areas: []
+		});
+		saves[1].resolve();
+
+		await chat.send('Ja 21401:001:0123?'); // nothing was measured: nothing to save
+		await settle();
+		expect(saves).toHaveLength(2);
+		await chat.open(OTHER);
+		await chat.open(ID);
+		expect(chat.map.measurements).toEqual([]); // the empty set wins
+	});
+
+	it('restores from the server in a fresh store, and saves nothing on opening', async () => {
+		const line = { id: 1, from: P1, to: P2, meters: 0 };
+		const server = toSaved(`ky:${PARCEL}`, [line], []);
+		const { chat, saves } = savedChat(JSON.parse(JSON.stringify(server)));
+		await chat.open(ID);
+		expect(lines(chat)).toEqual([{ from: P1, to: P2 }]);
+		expect(chat.map.measurements[0].meters).toBeGreaterThan(1000); // measured again
+		expect(saves).toEqual([]);
+	});
+
+	it('restores nothing from the server for another scope than the map shows', async () => {
+		const server = toSaved(`ky:${UNIT_B}`, [{ id: 1, from: P1, to: P2, meters: 0 }], []);
+		const { chat, saves } = savedChat(server);
+		await chat.open(ID);
+		expect(chat.map.scope).toBe(`ky:${PARCEL}`);
+		expect(chat.map.measurements).toEqual([]);
+		expect(saves).toEqual([]);
+	});
+
+	it('saves nothing while replaying a chat whose map switched scope', async () => {
+		const { saves, saveMeasurements } = manualSaves();
+		const { history } = fakeHistory(
+			{
+				[ID]: stored(
+					[{ content: 'Q' }, { content: 'A' }],
+					[parcelEvent(UNIT_B), parcelEvent()],
+					ID,
+					toSaved(`ky:${PARCEL}`, [{ id: 1, from: P1, to: P2, meters: 0 }], [])
+				)
+			},
+			undefined,
+			saveMeasurements
+		);
+		const chat = new ChatStore({ history, saving: () => true });
+		measure(chat); // no scope, no chat: nothing to save
+		await chat.open(ID);
+		expect(lines(chat)).toHaveLength(1);
+		expect(saves).toEqual([]);
+	});
+
+	it('shows nothing after "Eemalda kõik" while that save is on its way', async () => {
+		const server = toSaved(`ky:${PARCEL}`, [{ id: 1, from: P1, to: P2, meters: 0 }], []);
+		const { chat, saves } = savedChat(server);
+		await chat.open(ID);
+		expect(lines(chat)).toHaveLength(1);
+		chat.map.clearMeasurements();
+		expect(saves).toHaveLength(1);
+		expect(saves[0].measurements).toMatchObject({ lines: [], areas: [] });
+
+		await chat.open(OTHER);
+		await chat.open(ID); // the server still has the line
+		expect(chat.map.measurements).toEqual([]);
 	});
 });

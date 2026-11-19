@@ -40,6 +40,7 @@ function setup(
 		deleteConversation: vi.fn(async () => {}),
 		deleteAllConversations: vi.fn(async () => {}),
 		deleteLastTurn: async () => {},
+		saveMeasurements: async () => {},
 		...api
 	};
 	const history = new HistoryStore(fullApi);

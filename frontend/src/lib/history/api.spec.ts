@@ -26,11 +26,18 @@ describe('history api', () => {
 		expect(requests[0].signal).toBe(signal);
 	});
 
-	it('gets, renames and deletes with the right methods and paths', async () => {
-		const detail = { ...SUMMARY, messages: [], map_events: [] };
+	it('gets, renames, deletes and saves measurements with the right methods and paths', async () => {
+		const detail = { ...SUMMARY, messages: [], map_events: [], measurements: null };
+		const measurements = {
+			version: 1 as const,
+			scope: 'ky:21401:001:0123',
+			lines: [{ from: [24.51, 58.06] as [number, number], to: [24.52, 58.07] as [number, number] }],
+			areas: []
+		};
 		const { requests, fetchFn } = fakeFetch(
 			json(200, detail),
 			json(200, { ...SUMMARY, title: 'Uus nimi' }),
+			json(204),
 			json(204),
 			json(204),
 			json(204)
@@ -43,13 +50,15 @@ describe('history api', () => {
 		await api.deleteConversation(id);
 		await api.deleteAllConversations();
 		await api.deleteLastTurn(id);
+		await api.saveMeasurements(id, measurements);
 
 		expect(requests.map((r) => [r.method, r.url, r.body])).toEqual([
 			['GET', `/api/conversations/${id}`, undefined],
 			['PATCH', `/api/conversations/${id}`, { title: 'Uus nimi' }],
 			['DELETE', `/api/conversations/${id}`, undefined],
 			['DELETE', '/api/conversations', undefined],
-			['DELETE', `/api/conversations/${id}/last-turn`, undefined]
+			['DELETE', `/api/conversations/${id}/last-turn`, undefined],
+			['PUT', `/api/conversations/${id}/measurements`, measurements]
 		]);
 	});
 

@@ -23,6 +23,7 @@ function fakeApi(overrides: Partial<HistoryApi> = {}) {
 		deleteConversation: async () => {},
 		deleteAllConversations: async () => {},
 		deleteLastTurn: async () => {},
+		saveMeasurements: async () => {},
 		...overrides
 	};
 	return { api, queries };

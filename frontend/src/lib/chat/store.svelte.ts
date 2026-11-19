@@ -1,3 +1,4 @@
+import type { SavedMeasurements } from '../map/saved';
 import { MapState } from '../map/state.svelte';
 import { createHistoryApi, type HistoryApi, type StoredMessage } from '../history/api';
 import { ApiError, errorMessage, MSG_UNEXPECTED } from '../http';
@@ -35,10 +36,19 @@ export interface ConversationUpdate {
 	updated_at: string;
 }
 
+/** What the chat store needs of the history API. */
+export type ChatHistoryApi = Pick<
+	HistoryApi,
+	'getConversation' | 'deleteLastTurn' | 'saveMeasurements'
+>;
+
+/** Shown in the map panel when the measurements couldn't be saved (spec 11 §6.4). */
+export const MSG_MEASUREMENTS_NOT_SAVED = 'Mõõtmisi ei õnnestunud salvestada.';
+
 export interface ChatStoreOptions {
 	streamChat?: StreamChat;
-	/** For opening saved conversations and the saved retry. */
-	history?: Pick<HistoryApi, 'getConversation' | 'deleteLastTurn'>;
+	/** For opening saved conversations, the saved retry and saving the measurements. */
+	history?: ChatHistoryApi;
 	/** True while the chat should be saved (a user is logged in). */
 	saving?: () => boolean;
 	/** Called on every saved turn, when the server says which conversation it is stored in. */
@@ -91,11 +101,14 @@ export class ChatStore {
 	loading = $state(false);
 	/** A short note for the empty chat area, e.g. "Vestlust ei leitud.". Cleared by the next action. */
 	notice = $state<string | null>(null);
-	/** What the map panel shows: fed by the `map` events of this conversation. */
-	readonly map = new MapState();
+	/**
+	 * What the map panel shows: fed by the `map` events of this conversation. The lines and
+	 * areas the user measures in a saved chat are saved with it.
+	 */
+	readonly map = new MapState(undefined, undefined, undefined, () => this.#saveMeasurements());
 
 	readonly #streamChat: StreamChat;
-	readonly #history: Pick<HistoryApi, 'getConversation' | 'deleteLastTurn'>;
+	readonly #history: ChatHistoryApi;
 	readonly #saving: () => boolean;
 	readonly #onConversation: (update: ConversationUpdate) => void;
 
@@ -107,6 +120,20 @@ export class ChatStore {
 	#openToken = 0;
 	/** The saved retry is deleting the failed turn on the server. */
 	#retrying = $state(false);
+	// The next three are bookkeeping for the saves, never shown, so not reactive.
+	/**
+	 * Per conversation ID, the measurements last saved or tried to save in this page (null:
+	 * none to save). `open()` restores these rather than the server's copy, which may be
+	 * older: a save still on its way, or one that failed (spec 11 §6.2).
+	 */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	readonly #latestMeasurements = new Map<string, SavedMeasurements | null>();
+	/** Per conversation ID, the set waiting to be saved while an earlier save runs. */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	readonly #waitingMeasurements = new Map<string, SavedMeasurements>();
+	/** The conversation IDs whose measurements are being saved. */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	readonly #savingMeasurements = new Set<string>();
 
 	constructor({
 		streamChat = streamChatFromBackend,
@@ -157,7 +184,11 @@ export class ChatStore {
 					if (current) this.#conversation(event.id, event.title);
 				} else if (event.type === 'map') {
 					if (current) {
+						const scope = this.map.scope;
+						const measured = this.map.measurements.length > 0 || this.map.areas.length > 0;
 						this.map.apply(event);
+						// The answer switched the scope, which dropped the measurements: none now.
+						if (measured && this.map.scope !== scope) this.#saveMeasurements();
 						if (event.layer === 'stands') reply.standsScope = event.scope;
 					}
 				} else if (event.type === 'source') {
@@ -261,6 +292,9 @@ export class ChatStore {
 				const event = toMapEvent(raw);
 				if (event) this.map.apply(event);
 			}
+			// The set last saved in this page, even an empty one, wins over the server's copy.
+			const latest = this.#latestMeasurements;
+			this.map.restoreMeasurements(latest.has(id) ? latest.get(id) : conversation.measurements);
 		} catch (error) {
 			if (token !== this.#openToken) return;
 			this.conversationId = null;
@@ -286,6 +320,52 @@ export class ChatStore {
 		this.#savedTitle = null;
 		this.messages = [];
 		this.map.clear();
+		this.map.measurementsSaveError = null;
+	}
+
+	/**
+	 * The user changed the measurements, or an answer dropped them: save the map's set with
+	 * the conversation shown, if it is a saved one.
+	 */
+	#saveMeasurements(): void {
+		const id = this.conversationId;
+		if (this.#mode !== 'saved' || id === null) return;
+		const measurements = this.map.savedMeasurements();
+		this.#latestMeasurements.set(id, measurements);
+		if (measurements === null) return; // no scope: nothing was measured
+		this.#waitingMeasurements.set(id, measurements); // in place of an older waiting one
+		if (!this.#savingMeasurements.has(id)) void this.#sendMeasurements(id);
+	}
+
+	/**
+	 * Save conversation `id`'s waiting sets one at a time, until none is waiting: one request
+	 * at a time per conversation, and the last set goes last. Keeps going when another chat is
+	 * opened. No retry: the next change saves the whole set again.
+	 */
+	async #sendMeasurements(id: string): Promise<void> {
+		this.#savingMeasurements.add(id);
+		try {
+			for (
+				let measurements = this.#waitingMeasurements.get(id);
+				measurements !== undefined;
+				measurements = this.#waitingMeasurements.get(id)
+			) {
+				this.#waitingMeasurements.delete(id);
+				let error: string | null = null;
+				try {
+					await this.#history.saveMeasurements(id, measurements);
+				} catch (failure) {
+					// The chat was deleted meanwhile (404), or the user logged out (401): the
+					// page moves on by itself.
+					const status = failure instanceof ApiError ? failure.status : null;
+					if (status === 404 || status === 401) continue;
+					error = MSG_MEASUREMENTS_NOT_SAVED;
+				}
+				if (this.conversationId === id) this.map.measurementsSaveError = error;
+			}
+		} finally {
+			this.#savingMeasurements.delete(id);
+		}
 	}
 
 	#toDisplay(row: StoredMessage): DisplayMessage {

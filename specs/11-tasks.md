@@ -63,7 +63,12 @@
   unchanged; a list or search result doesn't carry it; coordinates with many digits (e.g.
   `24.123456789012345`, `2728551.2345678901`) come back equal.
 
-### T2: Validation and the final scope (§4.1–4.3) · *needs nothing*
+### T2: Validation and the final scope (§4.1–4.3) · *needs nothing* · ✅ done (`a2da7a0`)
+> `Measurements.stored()` gives the object back as received (`from` is aliased). JSON
+> integers count as numbers; booleans and strings don't. Not in the spec: an outline `key`
+> must be 1–200 chars, and a scope must have something after its prefix (`ky:` alone is
+> refused). The line cap is named `MAX_LINES` here (mirrors `MAX_MEASUREMENTS`). 61 new
+> validation tests, 4 for `final_scope`.
 - `history/measurements.py` (new): Pydantic models for §4.1 (`version: Literal[1]`, `scope`,
   `lines`, `areas` as ordinary or border areas). Use the limits of §4.2 as named constants
   that mirror the frontend's `MAX_MEASUREMENTS` and `MAX_AREAS`, with a comment saying so.

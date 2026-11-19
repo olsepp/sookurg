@@ -28,6 +28,7 @@ import {
 	type ViewCoordinate
 } from './measure';
 import { anyOverlaps, type ProtectionCollection } from './protection';
+import { fromSaved, toSaved, type SavedMeasurements } from './saved';
 
 /** A measuring point being dragged; `to` is null until the pointer has moved. */
 export interface PointDrag {
@@ -216,6 +217,12 @@ export class MapState {
 	#drawnFreelyFrom = $state<number | null>(null);
 	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
 	drag = $state.raw<PointDrag | null>(null);
+	/**
+	 * Why the finished lines and areas couldn't be saved with the chat (spec 11 §6.4), e.g.
+	 * "Mõõtmisi ei õnnestunud salvestada."; null when they could, or nothing was saved. Set
+	 * by the chat store.
+	 */
+	measurementsSaveError = $state<string | null>(null);
 
 	/** The panel is open. */
 	open = $state(false);
@@ -234,8 +241,9 @@ export class MapState {
 	#protectionRequest: AbortController | null = null;
 	/** This scope's protection was asked for (it loads once per scope). */
 	#protectionAsked = false;
-	#nextMeasurementId = 1;
-	#nextAreaId = 1;
+	/** The next id of a line or an area (one counter for both, so restoring can share it). */
+	#nextId = 1;
+	readonly #onMeasurementsChange: () => void;
 
 	constructor(
 		fetchStands: FetchStands = fetchStandsFromBackend,
@@ -243,8 +251,14 @@ export class MapState {
 		{
 			unit = fetchProtectionFromBackend,
 			property = fetchPropertyProtectionFromBackend
-		}: ProtectionFetchers = {}
+		}: ProtectionFetchers = {},
+		/**
+		 * Called after the user changed the finished lines or areas (spec 11 §6.1), so they can
+		 * be saved; never by `apply()`, `clear()`, a scope switch or `restoreMeasurements()`.
+		 */
+		onMeasurementsChange: () => void = () => {}
 	) {
+		this.#onMeasurementsChange = onMeasurementsChange;
 		this.#fetchStands = fetchStands;
 		this.#fetchPropertyStands = fetchPropertyStands;
 		this.#fetchProtection = unit;
@@ -443,10 +457,11 @@ export class MapState {
 			if (this.canStartMeasurement) this.measureStart = point;
 			return;
 		}
-		const id = this.#nextMeasurementId++;
+		const id = this.#nextId++;
 		const line = { id, from, to: point, meters: distanceMeters(from, point) };
 		this.measurements = [...this.measurements, line];
 		this.measureStart = null;
+		this.#onMeasurementsChange();
 	}
 
 	/** Escape while a line is being drawn: drop its first point. */
@@ -456,7 +471,10 @@ export class MapState {
 
 	/** A line's ✕. */
 	removeMeasurement(id: number): void {
-		this.measurements = this.measurements.filter((line) => line.id !== id);
+		const measurements = this.measurements.filter((line) => line.id !== id);
+		if (measurements.length === this.measurements.length) return;
+		this.measurements = measurements;
+		this.#onMeasurementsChange();
 	}
 
 	/** Another area can be started: fewer than `MAX_AREAS` are finished. */
@@ -564,8 +582,9 @@ export class MapState {
 		if (!choice || !side?.valid || !this.canStartArea) return false;
 		const { name, ring, start, end } = choice.chosen;
 		const border = { name, ring, direction: side.direction, start, end };
-		this.areas = [...this.areas, makeBorderArea(this.#nextAreaId++, choice.points, border)];
+		this.areas = [...this.areas, makeBorderArea(this.#nextId++, choice.points, border)];
 		this.#resetArea();
+		this.#onMeasurementsChange();
 		return true;
 	}
 
@@ -590,8 +609,9 @@ export class MapState {
 	closeArea(): boolean {
 		const points = this.areaPoints;
 		if (!this.canCloseArea || crossesOutline(points, points[0])) return false;
-		this.areas = [...this.areas, makeArea(this.#nextAreaId++, points)];
+		this.areas = [...this.areas, makeArea(this.#nextId++, points)];
 		this.#resetArea();
+		this.#onMeasurementsChange();
 		return true;
 	}
 
@@ -611,7 +631,8 @@ export class MapState {
 
 	/**
 	 * The grabbed point was dropped: it stays where it is, unless that makes an area's sides
-	 * cross; then it goes back (returns false).
+	 * cross; then it goes back (returns false). A moved point of a finished line or area is a
+	 * change to save.
 	 */
 	endDrag(): boolean {
 		const moved = this.#dragged;
@@ -627,6 +648,9 @@ export class MapState {
 		} = moved.sketch);
 		// The first corner of the area being drawn: where it lies now.
 		if (drag.handle.kind === 'drawing' && drag.handle.index === 0) this.areaStartOn = drag.on;
+		// Not `start` or `drawing`: the line or area being drawn isn't saved.
+		const { kind } = drag.handle;
+		if (kind === 'line' || kind === 'area' || kind === 'border') this.#onMeasurementsChange();
 		return true;
 	}
 
@@ -658,11 +682,43 @@ export class MapState {
 
 	/** An area's ✕. */
 	removeArea(id: number): void {
-		this.areas = this.areas.filter((area) => area.id !== id);
+		const areas = this.areas.filter((area) => area.id !== id);
+		if (areas.length === this.areas.length) return;
+		this.areas = areas;
+		this.#onMeasurementsChange();
 	}
 
 	/** "Eemalda kõik": every line and area, and the one being drawn. */
 	clearMeasurements(): void {
+		const had = this.measurements.length > 0 || this.areas.length > 0;
+		this.#dropMeasurements();
+		if (had) this.#onMeasurementsChange();
+	}
+
+	/**
+	 * The finished lines and areas as stored with the chat (spec 11 §4.1); null without a
+	 * scope.
+	 */
+	savedMeasurements(): SavedMeasurements | null {
+		if (this.scope === null) return null;
+		return toSaved(this.scope, this.measurements, this.areas);
+	}
+
+	/**
+	 * Show the stored lines and areas `raw` (unchecked), measured again, in place of the
+	 * finished ones; only when they were measured in the scope the map shows. Leaves the zoom,
+	 * `unseen`, the tool and the work in progress alone, and saves nothing.
+	 */
+	restoreMeasurements(raw: unknown): void {
+		if (this.scope === null || (raw as SavedMeasurements | null)?.scope !== this.scope) return;
+		const restored = fromSaved(raw, () => this.#nextId++);
+		if (restored === null) return;
+		this.measurements = restored.measurements;
+		this.areas = restored.areas;
+	}
+
+	/** Every line and area, and the one being drawn, without saving. */
+	#dropMeasurements(): void {
 		this.measurements = [];
 		this.measureStart = null;
 		this.areas = [];
@@ -730,7 +786,7 @@ export class MapState {
 		this.standsStatus = 'idle';
 		this.unitsVisible = true;
 		this.propertyVisible = true;
-		this.clearMeasurements();
+		this.#dropMeasurements();
 	}
 
 	/** The unit the map shows, in a unit scope. */

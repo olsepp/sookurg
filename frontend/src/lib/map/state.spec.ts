@@ -88,9 +88,10 @@ const quiet = { unit: fakeFetchProtection().fetchProtection };
 /** Let the awaiting `#loadStands` continue. */
 const settle = () => new Promise((resolve) => setTimeout(resolve));
 
-function withParcel(id = A) {
+/** A map with unit `id`'s outline; `onMeasurementsChange` is told of measurement changes. */
+function withParcel(id = A, onMeasurementsChange?: () => void) {
 	const fake = fakeFetchStands();
-	const map = new MapState(fake.fetchStands, undefined, quiet);
+	const map = new MapState(fake.fetchStands, undefined, quiet, onMeasurementsChange);
 	map.apply(event('parcel', id));
 	return { map, calls: fake.calls };
 }
@@ -1155,8 +1156,8 @@ describe('MapState closing an area along an outline', () => {
 	}
 
 	/** A map in the area tool with a line from S to N ended on `outlines`. */
-	function choosing(outlines: Outline[] = both) {
-		const { map } = withParcel();
+	function choosing(outlines: Outline[] = both, onMeasurementsChange?: () => void) {
+		const { map } = withParcel(A, onMeasurementsChange);
 		map.setTool('area');
 		map.addAreaPoint(S, at(S, outlines));
 		expect(map.addAreaPoint(N, at(N, outlines), outlines)).toBe(true);
@@ -1329,6 +1330,47 @@ describe('MapState closing an area along an outline', () => {
 		expect(map.areas).toEqual([]);
 	});
 
+	it('tells of a chosen side and a moved drawn point, not of the choosing', () => {
+		let calls = 0;
+		const map = choosing(both, () => calls++);
+		map.setChoiceOutline(unit[0].key);
+		map.continueDrawing();
+		map.undoAreaPoint();
+		map.addAreaPoint(N, at(N, both), both);
+		expect(calls).toBe(0);
+		expect(map.chooseSide(0)).toBe(true);
+		expect(calls).toBe(1);
+
+		map.startDrag({ kind: 'border', id: map.areas[0].id, index: 1 });
+		map.dragTo([26.004, 58.02]); // slides along the outline
+		expect(map.endDrag()).toBe(true);
+		expect(calls).toBe(2);
+	});
+
+	it("restores a border area whose end still slides along its outline's ring", () => {
+		const map = choosing();
+		map.chooseSide(1);
+		const saved = JSON.parse(JSON.stringify(map.savedMeasurements()));
+		// Without the stands (as after a reload): the ring is the area's own copy.
+		const { map: restored } = withParcel();
+		restored.restoreMeasurements(saved);
+		const strip = (m: MapState) => m.areas.map((area) => ({ ...area, id: undefined }));
+		expect(strip(restored)).toEqual(strip(map));
+		const endBefore = restored.areas[0].border!.end;
+
+		const end: [number, number] = [26.0063, 58.03]; // above the north edge
+		for (const m of [map, restored]) {
+			m.startDrag({ kind: 'border', id: m.areas[0].id, index: 1 });
+			m.dragTo(end);
+			expect(m.endDrag()).toBe(true);
+		}
+		const [area] = restored.areas;
+		expect(area.points[1][0]).toBeCloseTo(26.0063, 9);
+		expect(area.points[1][1]).toBeCloseTo(58.01, 9); // on the ring, not where dropped
+		expect(area.border!.end).not.toEqual(endBefore);
+		expect(strip(restored)).toEqual(strip(map));
+	});
+
 	it('drops the choice with another tool or scope', () => {
 		const map = choosing();
 		map.setTool('measure');
@@ -1338,6 +1380,233 @@ describe('MapState closing an area along an outline', () => {
 		const other = choosing();
 		other.apply(event('parcel', B));
 		expect(other.areaChoice).toBeNull();
+	});
+});
+
+describe('MapState saving measurements (spec 11)', () => {
+	// A square of about 589 m × 1112 m, corners counter-clockwise.
+	const SW: [number, number] = [26, 58];
+	const SE: [number, number] = [26.01, 58];
+	const NE: [number, number] = [26.01, 58.01];
+	const NW: [number, number] = [26, 58.01];
+
+	/** A map with unit A that counts the calls of its callback. */
+	function counting() {
+		let calls = 0;
+		const { map } = withParcel(A, () => calls++);
+		return { map, calls: () => calls };
+	}
+
+	function square(map: MapState) {
+		map.setTool('area');
+		for (const p of [SW, SE, NE, NW]) map.addAreaPoint(p);
+		map.closeArea();
+	}
+
+	function line(map: MapState) {
+		map.setTool('measure');
+		map.addMeasurePoint(SW);
+		map.addMeasurePoint(NE);
+	}
+
+	/** Everything but the ids. */
+	function withoutIds<T extends { id: number }>(items: readonly T[]) {
+		return items.map((item) => ({ ...item, id: undefined }));
+	}
+
+	it('tells of a finished line, not of its first point', () => {
+		const { map, calls } = counting();
+		map.setTool('measure');
+		map.addMeasurePoint(SW);
+		expect(calls()).toBe(0);
+		map.addMeasurePoint(NE);
+		expect(calls()).toBe(1);
+	});
+
+	it('tells of a closed area, not of its corners, however it is closed', () => {
+		const { map, calls } = counting();
+		map.setTool('area');
+		for (const p of [SW, SE, NE, NW]) map.addAreaPoint(p);
+		map.undoAreaPoint();
+		map.addAreaPoint(NW);
+		expect(calls()).toBe(0);
+		expect(map.closeArea()).toBe(true);
+		expect(calls()).toBe(1);
+
+		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
+		expect(map.addAreaPoint(SW)).toBe(true); // a click on the first corner
+		expect(calls()).toBe(2);
+		map.addAreaPoint(SW);
+		map.cancelArea();
+		expect(calls()).toBe(2);
+	});
+
+	it('tells of a moved point of a finished line or area, once per drop', () => {
+		const { map, calls } = counting();
+		line(map);
+		square(map);
+		const before = calls();
+
+		map.startDrag({ kind: 'line', id: map.measurements[0].id, end: 'to' });
+		map.dragTo(SE);
+		map.dragTo(NW);
+		expect(calls()).toBe(before); // nothing until the drop
+		expect(map.endDrag()).toBe(true);
+		expect(calls()).toBe(before + 1);
+
+		map.startDrag({ kind: 'area', id: map.areas[0].id, index: 2 });
+		map.dragTo([26.02, 58.02]);
+		expect(map.endDrag()).toBe(true);
+		expect(calls()).toBe(before + 2);
+	});
+
+	it('does not tell of a drop without a move, a refused one, or work in progress', () => {
+		const { map, calls } = counting();
+		square(map);
+		const [area] = map.areas;
+		const before = calls();
+
+		map.startDrag({ kind: 'area', id: area.id, index: 0 });
+		expect(map.endDrag()).toBe(true); // a click
+		map.startDrag({ kind: 'area', id: area.id, index: 0 });
+		map.dragTo([26.005, 58.02]); // the sides would cross
+		expect(map.endDrag()).toBe(false);
+		map.startDrag({ kind: 'area', id: area.id, index: 0 });
+		map.dragTo([26.02, 58.02]);
+		map.cancelDrag(); // Escape
+		expect(map.endDrag()).toBe(true);
+
+		map.setTool('measure');
+		map.addMeasurePoint(SW);
+		map.startDrag({ kind: 'start' });
+		map.dragTo(SE);
+		map.endDrag();
+		map.setTool('area');
+		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
+		map.startDrag({ kind: 'drawing', index: 1 });
+		map.dragTo(NW);
+		expect(map.endDrag()).toBe(true);
+
+		expect(calls()).toBe(before);
+	});
+
+	it('tells of a removed line or area, not of a missing one', () => {
+		const { map, calls } = counting();
+		line(map);
+		square(map);
+		const before = calls();
+		map.removeMeasurement(999);
+		map.removeArea(999);
+		expect(calls()).toBe(before);
+		map.removeMeasurement(map.measurements[0].id);
+		map.removeArea(map.areas[0].id);
+		expect(calls()).toBe(before + 2);
+	});
+
+	it('tells of "Eemalda kõik" only when something finished was there', () => {
+		const { map, calls } = counting();
+		map.setTool('measure');
+		map.addMeasurePoint(SW); // only work in progress
+		map.clearMeasurements();
+		expect(calls()).toBe(0);
+		expect(map.measureStart).toBeNull();
+
+		line(map);
+		map.clearMeasurements();
+		expect(calls()).toBe(2);
+		expect(map.measurements).toEqual([]);
+	});
+
+	it('never tells of map events, a new conversation, a scope switch or a restore', () => {
+		const { map, calls } = counting();
+		line(map);
+		square(map);
+		const saved = map.savedMeasurements();
+		const before = calls();
+
+		map.apply(event('stands'));
+		map.restoreMeasurements(saved);
+		map.apply(event('parcel', B)); // drops them
+		expect(map.areas).toEqual([]);
+		map.apply(event('parcel', A));
+		map.restoreMeasurements(saved);
+		expect(map.areas).toHaveLength(1);
+		map.clear();
+		expect(calls()).toBe(before);
+	});
+
+	it('gives the finished lines and areas of the scope, null without one', () => {
+		const map = new MapState(fakeFetchStands().fetchStands, undefined, quiet);
+		expect(map.savedMeasurements()).toBeNull();
+
+		const { map: measuring } = withParcel();
+		line(measuring);
+		square(measuring);
+		measuring.setTool('measure');
+		measuring.addMeasurePoint(SE); // work in progress isn't saved
+		expect(measuring.savedMeasurements()).toEqual({
+			version: 1,
+			scope: `ky:${A}`,
+			lines: [{ from: SW, to: NE }],
+			areas: [{ points: [SW, SE, NE, NW] }]
+		});
+	});
+
+	it('restores them in the same scope, with ids of its own', () => {
+		const { map: before } = withParcel();
+		line(before);
+		square(before);
+		const saved = JSON.parse(JSON.stringify(before.savedMeasurements()));
+
+		const { map } = withParcel();
+		line(map);
+		map.restoreMeasurements(saved);
+		expect(withoutIds(map.measurements)).toEqual(withoutIds(before.measurements));
+		expect(withoutIds(map.areas)).toEqual(withoutIds(before.areas));
+		// Replaced, not added; new lines and areas still get unique ids.
+		expect(map.measurements).toHaveLength(1);
+		line(map);
+		square(map);
+		const ids = [...map.measurements, ...map.areas].map((item) => item.id);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	it('restores nothing in another scope, without a scope, or from a bad set', () => {
+		const { map: before } = withParcel();
+		line(before);
+		const saved = before.savedMeasurements()!;
+
+		const { map } = withParcel(B);
+		square(map);
+		const areas = map.areas;
+		map.restoreMeasurements(saved);
+		map.restoreMeasurements({ ...saved, scope: `ky:${B}`, version: 2 });
+		map.restoreMeasurements(null);
+		map.restoreMeasurements('x');
+		expect(map.measurements).toEqual([]);
+		expect(map.areas).toBe(areas);
+
+		const empty = new MapState(fakeFetchStands().fetchStands, undefined, quiet);
+		empty.restoreMeasurements({ ...saved, scope: null });
+		expect(empty.measurements).toEqual([]);
+	});
+
+	it('leaves the zoom, the unseen mark, the tool and a line being drawn alone', () => {
+		const { map: before } = withParcel();
+		line(before);
+		const saved = before.savedMeasurements();
+
+		const { map } = withParcel();
+		map.setTool('measure');
+		map.addMeasurePoint(SE);
+		expect(map.unseen).toBe(true);
+		expect(map.fitTarget).toBe('parcel');
+		map.restoreMeasurements(saved);
+		expect(map.measurements).toHaveLength(1);
+		expect(map.unseen).toBe(true);
+		expect(map.fitTarget).toBe('parcel');
+		expect(map.tool).toBe('measure');
+		expect(map.measureStart).toEqual(SE);
 	});
 });
 

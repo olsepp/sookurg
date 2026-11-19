@@ -12,6 +12,7 @@ import {
 	type OutlineOwner
 } from '#lib/map/measure.js';
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
+import { MapSplit } from '#lib/map/split.svelte.js';
 import { MapState } from '#lib/map/state.svelte.js';
 import MapPanel from './MapPanel.svelte';
 // The app's styles: the map only gets a size from them (and the measuring test clicks it).
@@ -47,8 +48,8 @@ function event(layer: MapLayer, scope: string, geojson: FeatureCollection): MapE
  * Renders the panel and waits until it has slid in: a click while it still moves can miss
  * (the target is measured, then the panel moves on).
  */
-async function panel(map: MapState, onclose: () => void = () => {}) {
-	const result = render(MapPanel, { props: { map, onclose } });
+async function panel(map: MapState, onclose: () => void = () => {}, split?: MapSplit) {
+	const result = render(MapPanel, { props: { map, onclose, split } });
 	const aside = document.querySelector('aside')!;
 	await new Promise(requestAnimationFrame); // the intro has started by now
 	await expect.poll(() => aside.getAnimations().length).toBe(0);
@@ -86,6 +87,58 @@ const UNIT = 'ky:21401:001:0123';
 const protectionBox = () => page.getByRole('checkbox', { name: /^Looduskaitse/ });
 
 describe('MapPanel', () => {
+	it('has a width handle beside the chat: arrow keys resize, a double click resets', async () => {
+		await page.viewport(1200, 800); // side by side (`lg`)
+		try {
+			const saved: (string | null)[] = [];
+			const split = new MapSplit({ read: () => null, write: (value) => saved.push(value) });
+			split.rowWidth = 1000;
+			const map = new MapState(noStands, noStands, nothingNear);
+			map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+			await panel(map, () => {}, split);
+
+			const aside = document.querySelector('aside')!;
+			const handle = page.getByRole('separator', { name: 'Kaardi laius' });
+			await expect.element(handle).toHaveAttribute('aria-valuenow', '55');
+			expect(aside.getBoundingClientRect().width).toBeCloseTo(550, 0);
+
+			handle.element().focus();
+			await userEvent.keyboard('{ArrowLeft}');
+			expect(split.width).toBe(582);
+			expect(saved).toEqual(['0.582']);
+			await expect.poll(() => aside.getBoundingClientRect().width).toBeCloseTo(582, 0);
+
+			// Sent directly: the handle is a few pixels wide.
+			handle.element().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+			expect(split.share).toBeNull();
+			await expect.element(handle).toHaveAttribute('aria-valuenow', '55');
+		} finally {
+			await page.viewport(414, 896);
+		}
+	});
+
+	it('has no width handle without a split (full screen)', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+		expect(page.getByRole('separator').elements()).toHaveLength(0);
+	});
+
+	it('zooms with its own + / − buttons, and disables + at the closest zoom', async () => {
+		const map = new MapState(noStands, noStands, nothingNear);
+		// A small unit: opening zooms to it at level 17, one below the closest.
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map);
+
+		const zoom = page.getByRole('group', { name: 'Suumimine' });
+		const zoomIn = zoom.getByRole('button', { name: 'Suurenda' });
+		await expect.element(zoomIn).toBeEnabled();
+		await zoomIn.click();
+		await expect.element(zoomIn).toBeDisabled();
+		await expect.element(zoom.getByRole('button', { name: 'Vähenda' })).toBeEnabled();
+		expect(document.querySelector('.ol-zoom')).toBeNull(); // OpenLayers' own is gone
+	});
+
 	it('shows one unit with its checkboxes', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
@@ -170,7 +223,7 @@ describe('MapPanel', () => {
 		await expect.element(rows.nth(0)).toBeVisible();
 		await page.getByRole('button', { name: 'Eemalda mõõtmine' }).click();
 		expect(map.measurements).toEqual([]);
-		expect(page.getByRole('list', { name: 'Mõõtmised' }).elements()).toHaveLength(0);
+		await expect.element(page.getByRole('list', { name: 'Mõõtmised' })).not.toBeInTheDocument();
 	});
 
 	it('has a ticked "Haaku piiridele" checkbox in the measuring tools that turns snapping off', async () => {
@@ -193,7 +246,7 @@ describe('MapPanel', () => {
 		await page.getByRole('button', { name: 'Mõõda pindala' }).click();
 		await expect.element(snapping).toBeChecked();
 		await page.getByRole('button', { name: 'Vali' }).click();
-		expect(snapping.elements()).toHaveLength(0);
+		await expect.element(snapping).not.toBeInTheDocument();
 	});
 
 	it('numbers several lines, removes one or all, and says when it is full', async () => {
@@ -607,7 +660,7 @@ describe('MapPanel', () => {
 		await panel(map);
 
 		await expect.element(protectionBox()).toBeDisabled();
-		await expect.element(page.getByText('Looduskaitse (laen…)')).toBeVisible();
+		await expect.element(page.getByText('Laen looduskaitset…')).toBeInTheDocument();
 
 		fake.answers[0].resolve(
 			protection(
@@ -629,7 +682,7 @@ describe('MapPanel', () => {
 
 		await protectionBox().click();
 		expect(map.protectionVisible).toBe(false);
-		expect(page.getByRole('list', { name: 'Looduskaitse' }).elements()).toHaveLength(0);
+		await expect.element(page.getByRole('list', { name: 'Looduskaitse' })).not.toBeInTheDocument();
 	});
 
 	it("leaves a property's checkbox off with only nearby areas, and shows them on a tick", async () => {
@@ -702,7 +755,7 @@ describe('MapPanel', () => {
 		await expect.element(page.getByText('Laadimine ebaõnnestus')).toBeVisible();
 		await expect.element(protectionBox()).toBeEnabled();
 		await protectionBox().click();
-		await expect.element(page.getByText('Looduskaitse (laen…)')).toBeVisible();
+		await expect.element(page.getByText('Laen looduskaitset…')).toBeInTheDocument();
 		expect(fake.answers).toHaveLength(2);
 
 		fake.answers[1].resolve(protection(['key_habitat', 'vääriselupaik', 'nearby']));

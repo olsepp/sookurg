@@ -18,8 +18,11 @@
 	import XYZ from 'ol/source/XYZ';
 	import { Circle, Fill, RegularShape, Stroke, Style, Text } from 'ol/style';
 	import View from 'ol/View';
+	import { defaults as defaultControls } from 'ol/control/defaults';
+	import { easeOut } from 'ol/easing';
 	import { tick, untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
+	import { prefersReducedMotion } from 'svelte/motion';
 	import { fly, slide, type TransitionConfig } from 'svelte/transition';
 	import { on } from 'svelte/events';
 	import type { FeatureCollection, MapLayer, StandProperties } from '#lib/chat/types.js';
@@ -77,14 +80,64 @@
 		withAlpha,
 		type SpeciesGroupId
 	} from '#lib/map/species.js';
+	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
 	import type { MapState, MapTool } from '#lib/map/state.svelte.js';
+	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
+	import SegmentedControl from './SegmentedControl.svelte';
+	import Spinner from './Spinner.svelte';
 
 	interface Props {
 		map: MapState;
+		/** The width beside the chat; without it the panel has its default width, no handle. */
+		split?: MapSplit;
 		onclose: () => void;
 	}
 
-	let { map, onclose }: Props = $props();
+	let { map, split, onclose }: Props = $props();
+
+	let aside = $state<HTMLElement>();
+	/** The width handle is being dragged. */
+	let resizing = $state(false);
+
+	function startResize(event: PointerEvent) {
+		if (!split || event.button !== 0) return;
+		event.preventDefault(); // no text selection while dragging
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		resizing = true;
+	}
+
+	function moveResize(event: PointerEvent) {
+		if (!resizing || !split || !aside) return;
+		// The panel is the row's last column: its right edge is the row's.
+		split.resizeTo(aside.getBoundingClientRect().right - event.clientX);
+	}
+
+	function endResize() {
+		if (!resizing) return;
+		resizing = false;
+		split?.save();
+	}
+
+	/** Arrow keys on the handle: the map wider (←) or narrower (→); Shift for bigger steps. */
+	function resizeKey(event: KeyboardEvent) {
+		const step = event.shiftKey ? KEY_STEP * 4 : KEY_STEP;
+		if (event.key === 'ArrowLeft') split?.nudge(step);
+		else if (event.key === 'ArrowRight') split?.nudge(-step);
+		else return;
+		event.preventDefault();
+	}
+
+	// While dragging, the whole page shows the resize cursor and selects no text.
+	$effect(() => {
+		if (!resizing) return;
+		const { style } = document.documentElement;
+		style.cursor = 'col-resize';
+		style.userSelect = 'none';
+		return () => {
+			style.cursor = '';
+			style.userSelect = '';
+		};
+	});
 
 	let basemap = $state<BasemapId>(DEFAULT_BASEMAP);
 
@@ -124,6 +177,14 @@
 
 	/** Set once the map exists: zoom to a search match (its row or marker was clicked). */
 	let zoomToMatch: ((marker: MatchMarker) => void) | null = null;
+	/** Set once the map exists: the + / − buttons (ours, not OpenLayers' own control). */
+	let zoomBy: ((delta: number) => void) | null = null;
+	/** Whether the map can zoom further in or out, for disabling + / −. */
+	let zoomLimits = $state({ canIn: true, canOut: true });
+	const zoomButtons = $derived([
+		{ delta: 1, label: 'Suurenda', enabled: zoomLimits.canIn },
+		{ delta: -1, label: 'Vähenda', enabled: zoomLimits.canOut }
+	]);
 
 	/** The open stand popup: the clicked stand's properties, then its composition. */
 	interface Popup {
@@ -219,7 +280,18 @@
 	 */
 	const SNAP_PIXELS = 10;
 	const CHECKBOX_CLASS =
-		'rounded border-stone-400 text-emerald-700 focus:ring-emerald-700 disabled:border-stone-300';
+		'size-4 cursor-pointer rounded border-stone-400 text-emerald-700 transition-colors focus:ring-emerald-700 disabled:cursor-default disabled:border-stone-300';
+	/** The m / ha / km switch's segments. */
+	const UNIT_OPTIONS = MEASURE_UNITS.map((unit) => ({ id: unit, label: unit }));
+	const FOCUS_CLASS =
+		'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700';
+	/** A layer row: the checkbox's label, then its status (spinner, "Eraldisi pole"). */
+	const LAYER_ROW_CLASS =
+		'flex items-center gap-2 rounded-md px-1.5 py-1 transition-colors has-enabled:hover:bg-stone-100';
+	const LAYER_LABEL_CLASS =
+		'flex flex-1 cursor-pointer items-center gap-2 has-disabled:cursor-default has-disabled:text-stone-400';
+	/** The ✕ of a list row or chip. */
+	const REMOVE_CLASS = `rounded px-1.5 text-stone-400 transition-colors hover:bg-white hover:text-stone-800 ${FOCUS_CLASS}`;
 
 	/** An EPSG:4326 extent in the view's projection. */
 	function toView(extent: Extent): number[] {
@@ -770,6 +842,8 @@
 		const created = new OlMap({
 			target,
 			view,
+			// The zoom buttons are drawn by this component, to match its other controls.
+			controls: defaultControls({ zoom: false }),
 			layers: [
 				...basemapLayers.flatMap((b) => b.layers),
 				protectionAreasLayer,
@@ -1025,6 +1099,28 @@
 
 		zoomToMatch = (marker) => fitExtent(toView(marker.extent), 300);
 
+		// As OpenLayers' own zoom control: one level, to a level the view allows.
+		zoomBy = (delta) => {
+			const zoom = view.getZoom();
+			if (zoom === undefined) return;
+			if (view.getAnimating()) view.cancelAnimations();
+			view.animate({
+				zoom: view.getConstrainedZoom(zoom + delta),
+				duration: prefersReducedMotion.current ? 0 : 250,
+				easing: easeOut
+			});
+		};
+		function updateZoomLimits() {
+			const zoom = view.getZoom() ?? 0;
+			// Fractional while animating or after a fit: a hair from the limit counts as there.
+			zoomLimits = {
+				canIn: zoom < view.getMaxZoom() - 0.01,
+				canOut: zoom > view.getMinZoom() + 0.01
+			};
+		}
+		updateZoomLimits();
+		view.on('change:resolution', updateZoomLimits);
+
 		$effect(() => {
 			for (const { id, layers } of basemapLayers) {
 				for (const layer of layers) layer.setVisible(id === basemap);
@@ -1185,6 +1281,8 @@
 			stopAltUp();
 			olMap = null;
 			zoomToMatch = null;
+			zoomBy = null;
+			view.un('change:resolution', updateZoomLimits);
 			created.setTarget(undefined);
 		};
 	}
@@ -1220,8 +1318,7 @@
 		map.continueDrawing();
 	}
 
-	const BOX_BUTTON_CLASS =
-		'rounded border border-stone-300 bg-white px-2 py-0.5 font-medium text-stone-700 hover:bg-stone-100';
+	const BOX_BUTTON_CLASS = `rounded-md bg-white px-2 py-0.5 font-medium text-stone-700 shadow-xs ring-1 ring-stone-300 transition-colors ring-inset hover:bg-stone-50 hover:text-stone-900 ${FOCUS_CLASS}`;
 
 	/** The key goes to a text field (e.g. the chat input next to the map), not to the map. */
 	function typing(event: KeyboardEvent): boolean {
@@ -1265,16 +1362,63 @@
 
 <svelte:window {onkeydown} />
 
+<!-- The width handle, side by side only: drag it, or ← / → when focused; a double click goes
+     back to the default width. A column of no width just before the panel, so the grip sits
+     on the line between chat and map (the panel itself clips what sticks out of it). -->
+{#if split}
+	<div class="relative z-10 hidden w-0 shrink-0 lg:block">
+		<!-- A focusable separator with a value is an interactive widget (WAI-ARIA "separator"),
+		     which these checks don't know. -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+		<div
+			role="separator"
+			aria-orientation="vertical"
+			aria-label="Kaardi laius"
+			aria-valuemin={0}
+			aria-valuemax={100}
+			aria-valuenow={split.percent ?? undefined}
+			tabindex="0"
+			title="Lohista, et muuta kaardi laiust. Topeltklõps taastab vaikimisi laiuse."
+			onpointerdown={startResize}
+			onpointermove={moveResize}
+			onpointerup={endResize}
+			onpointercancel={endResize}
+			ondblclick={() => split?.reset()}
+			onkeydown={resizeKey}
+			class="peer absolute inset-y-0 -left-1.5 w-3 cursor-col-resize touch-none outline-none"
+		></div>
+		<!-- The line lights up and the grip turns green while hovered, focused or dragged. -->
+		<span
+			class={[
+				'pointer-events-none absolute inset-y-0 left-0 w-0.5 -translate-x-1/2 transition-colors peer-hover:bg-emerald-600 peer-focus-visible:bg-emerald-700',
+				resizing && 'bg-emerald-700'
+			]}
+			aria-hidden="true"
+		></span>
+		<span
+			class={[
+				'pointer-events-none absolute top-1/2 left-0 h-10 w-1.5 -translate-1/2 rounded-full ring-2 ring-white transition-colors peer-hover:bg-emerald-600 peer-focus-visible:bg-emerald-700',
+				resizing ? 'bg-emerald-700' : 'bg-stone-400'
+			]}
+			aria-hidden="true"
+		></span>
+	</div>
+{/if}
+
 <!-- `global`: the panel is shown by an {#if} in the parent, not in this component. -->
 <aside
+	bind:this={aside}
 	transition:panelTransition|global
-	class="fixed inset-0 z-20 bg-white lg:relative lg:inset-auto lg:z-auto lg:w-[min(56rem,55%)] lg:shrink-0 lg:overflow-hidden lg:border-l lg:border-stone-200"
+	class="fixed inset-0 z-20 bg-white lg:relative lg:inset-auto lg:z-auto lg:w-[var(--map-width,min(56rem,55%))] lg:shrink-0 lg:overflow-hidden lg:border-l lg:border-stone-200"
+	style:--map-width={split?.width != null ? `${split.width}px` : undefined}
 	aria-labelledby="map-panel-title"
 >
 	<!-- At its final width from the start, pinned to the right edge while the panel opens.
-	     `cqw`: 55% of the chat row (the container in ChatPanel), not of the window, which
-	     also holds the history sidebar. -->
-	<div class="flex h-full flex-col lg:absolute lg:inset-y-0 lg:right-0 lg:w-[min(56rem,55cqw)]">
+	     The dragged width, else the default; `cqw`: 55% of the chat row (the container in
+	     ChatPanel), not of the window, which also holds the history sidebar. -->
+	<div
+		class="flex h-full flex-col lg:absolute lg:inset-y-0 lg:right-0 lg:w-[var(--map-width,min(56rem,55cqw))]"
+	>
 		<!-- Like the chat header next to it: same surface, 60px with its hairline. -->
 		<header
 			class="flex h-15 shrink-0 items-center justify-between gap-4 border-b border-stone-200 bg-stone-50 pr-3 pl-4"
@@ -1310,55 +1454,38 @@
 		<div class="relative min-h-0 flex-1">
 			<div {@attach createMap} class="map h-full w-full" role="region" aria-label="Kaart"></div>
 
+			<!-- A fixed width, so the box doesn't jump as its content changes. -->
 			<div
-				class="absolute top-2 left-2 flex flex-col gap-2 rounded-lg border border-stone-200 bg-white/95 p-2 text-sm text-stone-700 shadow-sm"
+				class="absolute top-2 left-2 flex w-60 max-w-[calc(100%-4.5rem)] flex-col gap-2.5 rounded-xl bg-white/90 p-2 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
 			>
-				<div
-					class="flex overflow-hidden rounded-md border border-stone-300"
-					role="group"
-					aria-label="Aluskaart"
-				>
-					{#each BASEMAPS as { id, label } (id)}
-						<button
-							type="button"
-							onclick={() => (basemap = id)}
-							aria-pressed={basemap === id}
-							class="px-3 py-1 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
-						>
-							{label}
-						</button>
-					{/each}
-				</div>
+				<SegmentedControl
+					label="Aluskaart"
+					options={BASEMAPS}
+					value={basemap}
+					onselect={(id) => (basemap = id)}
+				/>
 
 				<!-- Also with only the save error: it can follow "Eemalda kõik" in the select tool. -->
 				{#if map.tool !== 'select' || totalMeasured > 0 || map.measurementsSaveError}
 					<div
-						class="flex flex-col gap-1.5 rounded-md border border-fuchsia-200 bg-fuchsia-50/60 p-1.5 text-xs"
+						transition:smoothSlide
+						class="flex flex-col gap-1.5 rounded-lg bg-fuchsia-50/70 p-2 text-xs ring-1 ring-fuchsia-200/80 ring-inset"
 					>
 						<div class="flex items-center gap-2">
-							<span class="flex-1 font-medium text-stone-800">Mõõtmine</span>
-							<div
-								class="flex overflow-hidden rounded border border-stone-300 bg-white"
-								role="group"
-								aria-label="Mõõtühik"
-							>
-								{#each MEASURE_UNITS as unit (unit)}
-									<button
-										type="button"
-										onclick={() => (map.measureUnit = unit)}
-										aria-pressed={map.measureUnit === unit}
-										class="px-2 py-0.5 font-medium hover:bg-stone-100 aria-pressed:bg-emerald-800 aria-pressed:text-white"
-									>
-										{unit}
-									</button>
-								{/each}
-							</div>
+							<span class="flex-1 font-semibold text-stone-800">Mõõtmine</span>
+							<SegmentedControl
+								label="Mõõtühik"
+								size="sm"
+								options={UNIT_OPTIONS}
+								value={map.measureUnit}
+								onselect={(unit) => (map.measureUnit = unit)}
+							/>
 						</div>
 						{#if map.sketch.measurements.length > 0}
 							{@const several = map.sketch.measurements.length > 1}
 							<ol class="flex flex-col" aria-label="Mõõtmised">
 								{#each map.sketch.measurements as line, index (line.id)}
-									<li class="flex items-center gap-2">
+									<li transition:smoothSlide class="flex items-center gap-2">
 										{#if several}
 											<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
 										{/if}
@@ -1370,7 +1497,7 @@
 											onclick={() => map.removeMeasurement(line.id)}
 											aria-label={several ? `Eemalda mõõtmine ${index + 1}` : 'Eemalda mõõtmine'}
 											title="Eemalda mõõtmine"
-											class="rounded px-1.5 text-stone-500 hover:bg-white hover:text-stone-800"
+											class={REMOVE_CLASS}
 										>
 											✕
 										</button>
@@ -1383,6 +1510,7 @@
 							<ol class="flex flex-col" aria-label="Pindalad">
 								{#each map.sketch.areas as area, index (area.id)}
 									<li
+										transition:smoothSlide
 										class="flex items-center gap-2"
 										title={area.border ? `Suletud piiri mööda: ${area.border.name}` : undefined}
 									>
@@ -1401,7 +1529,7 @@
 											onclick={() => map.removeArea(area.id)}
 											aria-label={several ? `Eemalda pindala ${index + 1}` : 'Eemalda pindala'}
 											title="Eemalda pindala"
-											class="rounded px-1.5 text-stone-500 hover:bg-white hover:text-stone-800"
+											class={REMOVE_CLASS}
 										>
 											✕
 										</button>
@@ -1433,7 +1561,7 @@
 									<select
 										value={choice.chosen.key}
 										onchange={(event) => map.setChoiceOutline(event.currentTarget.value)}
-										class="min-w-0 flex-1 rounded border-stone-300 py-0 pr-7 pl-1.5 text-xs"
+										class="min-w-0 flex-1 rounded-md border-stone-300 py-0 pr-7 pl-1.5 text-xs focus:border-emerald-700 focus:ring-emerald-700"
 									>
 										{#each choice.options as option (option.key)}
 											<option value={option.key}>{option.name}</option>
@@ -1441,7 +1569,7 @@
 									</select>
 								</label>
 							{/if}
-							<div class="flex gap-1.5">
+							<div class="flex flex-wrap gap-1.5">
 								{#each choice.chosen.sides as side, i (i)}
 									<button
 										type="button"
@@ -1531,7 +1659,7 @@
 							<button
 								type="button"
 								onclick={() => map.clearMeasurements()}
-								class="self-start rounded px-1 text-stone-600 underline hover:bg-white hover:text-stone-900"
+								class={`self-start rounded px-1 text-stone-600 underline transition-colors hover:bg-white hover:text-stone-900 ${FOCUS_CLASS}`}
 							>
 								Eemalda kõik
 							</button>
@@ -1552,7 +1680,7 @@
 									type="button"
 									onclick={() => zoomToMatch?.(marker)}
 									title="Näita kaardil"
-									class="flex w-full items-center gap-2 rounded px-0.5 py-0.5 text-left hover:bg-stone-100"
+									class={`flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-stone-100 ${FOCUS_CLASS}`}
 								>
 									<span
 										class="grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold text-white"
@@ -1569,76 +1697,91 @@
 					</ol>
 				{:else}
 					{@const ofProperty = map.kind === 'property'}
-					{#if ofProperty}
-						<label class="flex items-center gap-2 px-0.5 has-disabled:text-stone-400">
-							<input
-								type="checkbox"
-								bind:checked={map.propertyVisible}
-								disabled={!map.property}
-								class={CHECKBOX_CLASS}
-							/>
-							Kinnistu
-						</label>
-					{/if}
-					{#if map.kind !== null}
-						<label class="flex items-center gap-2 px-0.5 has-disabled:text-stone-400">
-							<input
-								type="checkbox"
-								bind:checked={map.unitsVisible}
-								disabled={!map.parcel}
-								class={CHECKBOX_CLASS}
-							/>
-							{ofProperty ? 'Katastriüksused' : 'Katastriüksus'}
-						</label>
-					{/if}
-					<div class="flex items-center gap-2 px-0.5">
-						<label class="flex items-center gap-2 has-disabled:text-stone-400">
-							<input
-								type="checkbox"
-								checked={map.standsVisible}
-								disabled={!map.canLoadStands || map.standsStatus === 'empty'}
-								onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
-								class={CHECKBOX_CLASS}
-							/>
-							{map.standsStatus === 'loading' ? 'Eraldised (laen…)' : 'Eraldised'}
-						</label>
-						<span class="text-xs" aria-live="polite">
-							{#if map.standsStatus === 'empty'}
-								<span class="text-stone-500">Eraldisi pole</span>
-							{:else if map.standsStatus === 'error'}
-								<span class="text-red-700">Laadimine ebaõnnestus</span>
-							{/if}
-						</span>
-					</div>
-				{/if}
-
-				{#if map.kind === 'unit' || map.kind === 'property'}
-					<div class="flex items-center gap-2 px-0.5">
-						<label class="flex items-center gap-2 has-disabled:text-stone-400">
-							<input
-								type="checkbox"
-								checked={map.protectionVisible}
-								disabled={map.protectionStatus === 'loading' ||
-									map.protectionStatus === 'empty' ||
-									(map.protectionStatus === 'idle' && !map.protection)}
-								onchange={(event) => map.setProtectionVisible(event.currentTarget.checked)}
-								class={CHECKBOX_CLASS}
-							/>
-							{map.protectionStatus === 'loading' ? 'Looduskaitse (laen…)' : 'Looduskaitse'}
-						</label>
-						<span class="text-xs" aria-live="polite">
-							{#if map.protectionStatus === 'empty'}
-								<span class="text-stone-500">Lähedal pole</span>
-							{:else if map.protectionStatus === 'error'}
-								<span class="text-red-700">Laadimine ebaõnnestus</span>
-							{/if}
-						</span>
+					<div class="-mx-0.5 flex flex-col">
+						<p
+							class="px-1.5 pb-0.5 text-[0.6875rem] font-semibold tracking-wide text-stone-500 uppercase"
+						>
+							Kihid
+						</p>
+						{#if ofProperty}
+							<div class={LAYER_ROW_CLASS}>
+								<label class={LAYER_LABEL_CLASS}>
+									<input
+										type="checkbox"
+										bind:checked={map.propertyVisible}
+										disabled={!map.property}
+										class={CHECKBOX_CLASS}
+									/>
+									Kinnistu
+								</label>
+							</div>
+						{/if}
+						{#if map.kind !== null}
+							<div class={LAYER_ROW_CLASS}>
+								<label class={LAYER_LABEL_CLASS}>
+									<input
+										type="checkbox"
+										bind:checked={map.unitsVisible}
+										disabled={!map.parcel}
+										class={CHECKBOX_CLASS}
+									/>
+									{ofProperty ? 'Katastriüksused' : 'Katastriüksus'}
+								</label>
+							</div>
+						{/if}
+						<div class={LAYER_ROW_CLASS}>
+							<label class={LAYER_LABEL_CLASS}>
+								<input
+									type="checkbox"
+									checked={map.standsVisible}
+									disabled={!map.canLoadStands || map.standsStatus === 'empty'}
+									onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
+									class={CHECKBOX_CLASS}
+								/>
+								Eraldised
+							</label>
+							<span class="text-xs" aria-live="polite">
+								{#if map.standsStatus === 'loading'}
+									<span in:smoothFade class="flex"><Spinner label="Laen eraldisi…" /></span>
+								{:else if map.standsStatus === 'empty'}
+									<span in:smoothFade class="text-stone-500">Eraldisi pole</span>
+								{:else if map.standsStatus === 'error'}
+									<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
+								{/if}
+							</span>
+						</div>
+						{#if map.kind === 'unit' || map.kind === 'property'}
+							<div class={LAYER_ROW_CLASS}>
+								<label class={LAYER_LABEL_CLASS}>
+									<input
+										type="checkbox"
+										checked={map.protectionVisible}
+										disabled={map.protectionStatus === 'loading' ||
+											map.protectionStatus === 'empty' ||
+											(map.protectionStatus === 'idle' && !map.protection)}
+										onchange={(event) => map.setProtectionVisible(event.currentTarget.checked)}
+										class={CHECKBOX_CLASS}
+									/>
+									Looduskaitse
+								</label>
+								<span class="text-xs" aria-live="polite">
+									{#if map.protectionStatus === 'loading'}
+										<span in:smoothFade class="flex"><Spinner label="Laen looduskaitset…" /></span>
+									{:else if map.protectionStatus === 'empty'}
+										<span in:smoothFade class="text-stone-500">Lähedal pole</span>
+									{:else if map.protectionStatus === 'error'}
+										<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
+									{/if}
+								</span>
+							</div>
+						{/if}
 					</div>
 				{/if}
 
 				{#if map.standsVisible && legend.length > 0}
 					<ul
-						class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
+						transition:smoothSlide
+						class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
 						aria-label="Peapuuliigid"
 					>
 						{#each legend as row (row.group.id)}
@@ -1657,7 +1800,8 @@
 
 				{#if map.protectionVisible && protectionLegendRows.length > 0}
 					<ul
-						class="flex flex-col gap-1 border-t border-stone-200 px-0.5 pt-2 text-xs"
+						transition:smoothSlide
+						class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
 						aria-label="Looduskaitse"
 					>
 						{#each protectionLegendRows as row (row.kind)}
@@ -1683,7 +1827,10 @@
 				{/if}
 
 				{#if map.highlight}
-					<div class="flex items-center gap-2 border-t border-stone-200 px-0.5 pt-2 text-xs">
+					<div
+						transition:smoothSlide
+						class="flex items-center gap-2 border-t border-stone-200 px-1 pt-2 text-xs"
+					>
 						<span
 							class="size-3 shrink-0 rounded-sm border-2 border-red-600 bg-white"
 							aria-hidden="true"
@@ -1696,7 +1843,7 @@
 							onclick={() => map.clearHighlight()}
 							aria-label="Eemalda esiletõstmine"
 							title="Eemalda esiletõstmine"
-							class="rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+							class={`${REMOVE_CLASS} hover:bg-stone-100`}
 						>
 							✕
 						</button>
@@ -1704,21 +1851,46 @@
 				{/if}
 			</div>
 
-			<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->
+			<!-- Zooming: a floating bar like the tools, in the top-right corner. -->
 			<div
-				class="absolute bottom-2 left-2 flex overflow-hidden rounded-lg border border-stone-300 bg-white/95 text-stone-700 shadow-sm"
+				class="absolute top-2 right-2 flex flex-col gap-0.5 rounded-xl bg-white/90 p-1 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
 				role="group"
-				aria-label="Tööriist"
+				aria-label="Suumimine"
 			>
-				{#each TOOLS as { id, label, title } (id)}
+				{#each zoomButtons as { delta, label, enabled } (delta)}
 					<button
 						type="button"
-						onclick={() => chooseTool(id)}
-						aria-pressed={map.tool === id}
+						onclick={() => zoomBy?.(delta)}
+						disabled={!enabled}
 						aria-label={label}
-						{title}
-						class="grid size-9 place-items-center hover:bg-stone-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700 aria-pressed:bg-emerald-800 aria-pressed:text-white"
+						title={label}
+						class={`grid size-9 place-items-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900 disabled:text-stone-300 disabled:hover:bg-transparent ${FOCUS_CLASS}`}
 					>
+						<svg
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							class="size-5"
+							aria-hidden="true"
+						>
+							<path d={delta > 0 ? 'M12 5v14M5 12h14' : 'M5 12h14'} />
+						</svg>
+					</button>
+				{/each}
+			</div>
+
+			<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->
+			<div class="absolute bottom-2 left-2">
+				<SegmentedControl
+					label="Tööriist"
+					size="icon"
+					options={TOOLS}
+					value={map.tool}
+					onselect={chooseTool}
+				>
+					{#snippet icon(id)}
 						<svg
 							viewBox="0 0 24 24"
 							fill="none"
@@ -1743,8 +1915,8 @@
 								<circle cx="7.5" cy="19" r="1.6" fill="currentColor" />
 							{/if}
 						</svg>
-					</button>
-				{/each}
+					{/snippet}
+				</SegmentedControl>
 			</div>
 
 			<!-- The stand or protection popup: an OpenLayers overlay, at the clicked point. -->
@@ -1752,6 +1924,7 @@
 				{#if popup}
 					{@const summary = standSummary(popup.props)}
 					<div
+						in:pop
 						class="relative w-64 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
 						role="dialog"
 						aria-label="Eraldis {popup.props.stand}"
@@ -1816,6 +1989,7 @@
 				{:else if protectionPopup}
 					<!-- The protection popup: everything protected at the clicked point. -->
 					<div
+						in:pop
 						class="relative w-72 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
 						role="dialog"
 						aria-label="Looduskaitse"
@@ -1850,11 +2024,3 @@
 		</div>
 	</div>
 </aside>
-
-<style>
-	/* Our controls sit in the top-left corner: move the zoom buttons to the right. */
-	.map :global(.ol-zoom) {
-		right: 0.5em;
-		left: auto;
-	}
-</style>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { getChat } from '#lib/context.js';
+	import { MapSplit } from '#lib/map/split.svelte.js';
 	import ChatInput from './ChatInput.svelte';
 	import MapPanel from './MapPanel.svelte';
 	import MessageList from './MessageList.svelte';
@@ -14,6 +15,8 @@
 	let { header }: Props = $props();
 
 	const chat = getChat();
+	/** How wide the map is beside the chat; the user drags it. */
+	const split = new MapSplit();
 
 	const examples = [
 		'Räägi katastriüksusest 21401:001:0123',
@@ -37,7 +40,7 @@
 </script>
 
 <!-- Chat on the left; the map panel, when open, on the right (full screen below `lg`). -->
-<div class="@container flex h-full min-h-0">
+<div class="@container flex h-full min-h-0" bind:clientWidth={split.rowWidth}>
 	<section class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-stone-50" aria-label="Vestlus">
 		{@render header?.()}
 
@@ -101,6 +104,6 @@
 	</section>
 
 	{#if chat.map.open}
-		<MapPanel map={chat.map} onclose={closeMap} />
+		<MapPanel map={chat.map} {split} onclose={closeMap} />
 	{/if}
 </div>

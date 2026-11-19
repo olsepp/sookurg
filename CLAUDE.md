@@ -135,7 +135,9 @@ on the side the user picks; the geometry is pure in `lib/map/measure.ts`, and th
 snaps the points, as only it has the features) that it feeds `map` events via `apply()`;
 `lib/auth/store.svelte.ts` (`AuthStore`:
 `user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
-sidebar list, search, optimistic rename/delete). The root `+layout.svelte` creates one of each and
+sidebar list, search, optimistic rename/delete). `ChatPanel` owns a `lib/map/split.svelte.ts`
+(`MapSplit`: the map's width beside the chat, dragged with the panel's left-edge handle, kept
+as a share of the row in `localStorage`). The root `+layout.svelte` creates one of each and
 provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHistory`), so they
 survive navigation. SSR is off (`routes/+layout.ts`). Components only render. Large GeoJSON uses
 `$state.raw`. `lib/chat/api.ts` + `sse.ts` read the SSE stream via `fetch` (not `EventSource`) and

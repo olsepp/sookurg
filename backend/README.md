@@ -197,7 +197,9 @@ curl -b jar "http://localhost:8000/api/conversations?q=boniteet"
 curl -b jar http://localhost:8000/api/conversations/<id>
 # 200 {"id", "title", "created_at", "updated_at",
 #      "messages": [{"role", "content", "error", "stopped", "sources", "stands_scope"}],
-#      "map_events": [...]}   # the final map state: at most one event per layer, in order
+#      "map_events": [...],   # the final map state: at most one event per layer, in order
+#      "measurements": {...} | null}   # null when none, or measured in another scope than
+#                                      # the chat's final map scope
 curl -b jar -X PATCH http://localhost:8000/api/conversations/<id> \
   -H "Content-Type: application/json" -d '{"title":"Minu mets"}'
 # 200 the summary; 422 "Pealkiri peab olema 1–100 märki pikk."
@@ -206,6 +208,13 @@ curl -b jar -X DELETE http://localhost:8000/api/conversations        # 204, dele
 curl -b jar -X DELETE http://localhost:8000/api/conversations/<id>/last-turn
 # 204, for "Proovi uuesti": only when the last answer has an error and was not stopped,
 # otherwise 409 "Viimast vastust ei saa uuesti küsida."
+curl -b jar -X PUT http://localhost:8000/api/conversations/<id>/measurements \
+  -H "Content-Type: application/json" \
+  -d '{"version":1,"scope":"ky:21401:001:0123","lines":[{"from":[24.51,58.06],"to":[24.52,58.07]}],"areas":[]}'
+# 204; replaces the chat's measurements (spec 11 §4.1); lines and areas both empty store NULL.
+# Doesn't change updated_at. 422 "Mõõtmised on vigased." for any bad shape, version != 1,
+# a non-finite number, more than MAX_LINES lines or MAX_AREAS areas, the other limits of
+# history/measurements.py, or a body over MEASUREMENTS_MAX_BYTES (2 MB)
 ```
 
 ### `POST /api/chat`: two shapes
@@ -367,7 +376,9 @@ in the fakes from `tests/fakes.py`. Every conversation lookup is scoped by `user
 - The repos take an injectable `clock=` (default `utc_now`), so tests are deterministic.
   `create_session(token_hash, user_id, ttl)` gets the lifetime and computes `expires_at` itself.
 - `get_conversation(..., map_events=False)` skips the large GeoJSON when only the text history
-  is needed (a saved turn). List and search never select `map_events`.
+  is needed (a saved turn). List and search never select `map_events` or `measurements`.
+- `set_measurements` returns False for a missing or another user's conversation and leaves
+  `updated_at` alone, so measuring doesn't reorder the sidebar.
 - A connection failure raises `DatabaseUnavailable`, which `api/errors.py` turns into the 503.
 - `append_turn` raises `TurnConflict` when two tabs store a turn at the same position.
 

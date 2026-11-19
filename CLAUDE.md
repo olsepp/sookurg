@@ -84,8 +84,9 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
 conversation lookup is scoped by `user_id` (another user's ID looks missing → 404). The engine is
 created in `lifespan` but connects lazily: the app starts with Postgres down, and a failed call
 raises `DatabaseUnavailable` → 503 "Andmebaas pole kättesaadav." (`api/errors.py`). Repos take an
-injectable `clock=`. List and search never select `messages.map_events` (large GeoJSON);
-`get_conversation(..., map_events=False)` skips it too.
+injectable `clock=`. List and search never select `messages.map_events` (large GeoJSON) or
+`conversations.measurements`; `get_conversation(..., map_events=False)` skips the map events but
+still reads the measurements (small).
 
 **Auth** (`app/auth.py`, `api/auth.py`): email + password (argon2id), an HttpOnly session cookie
 `sookurg_session` backed by the `sessions` table (SHA-256 of the token only). Dependencies
@@ -103,6 +104,19 @@ agent events through while collecting them, and overwrites the placeholder on `d
 state a reopened chat replays, following the scope rule). `messages.stands_scope` keeps the scope
 of an answer's `stands` event, so its stand names link to the map only while the map shows that
 scope. Conversations API: `api/conversations.py`.
+
+**Saved measurements** (spec 11): a saved chat's finished lines and areas live in
+`conversations.measurements` (JSONB, NULL for none), one versioned object tied to the map scope
+they were measured in (`lib/map/saved.ts`, validated by `history/measurements.py`). Only the
+geometry is stored; lengths and areas are measured again on restore. `PUT
+/api/conversations/{id}/measurements` replaces them (empty → NULL) and doesn't touch `updated_at`.
+`GET /api/conversations/{id}` returns them only when their scope equals the chat's final map scope
+(`rules.py:final_scope`), else `null`. Frontend: `MapState` calls its `onMeasurementsChange`
+callback after user actions only (never on `apply`, `clear`, a scope switch or restore);
+`ChatStore` then saves, one `PUT` in flight per chat with only the newest set waiting, and keeps
+the last set per chat id, which `open()` restores in preference to the server's copy (the latest
+set in the page wins). A live answer that switches the scope saves the empty set. A failed save
+sets `MapState.measurementsSaveError` (404 and 401 are ignored). Anonymous chats save nothing.
 
 **Map endpoints** (`api/map.py`) run the same tools directly, without a model call, sharing the WFS
 client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat.
@@ -138,7 +152,9 @@ include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Pl
 `/register`.
 
 **Cross-app constants** that must stay in sync: `MAX_HISTORY_MESSAGES`/`MAX_INPUT_CHARS` in
-`store.svelte.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`).
+`store.svelte.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`);
+`MAX_MEASUREMENTS`/`MAX_AREAS` in `lib/map/measure.ts` mirror `MAX_LINES`/`MAX_AREAS` in
+`history/measurements.py`.
 
 ## Testing
 

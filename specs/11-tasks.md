@@ -190,7 +190,13 @@
 
 ## Finish
 
-### T8: Docs and checks (§8)
+### T8: Docs and checks (§8) · ✅ done (`8c14de1`)
+> CLAUDE.md got its own "Saved measurements" paragraph after "Saved chats", rather than more
+> sentences in it. Not in the task: `MEASUREMENTS_MAX_BYTES` added to `backend/.env.example`.
+> "How to add a migration" is unchanged. Checks: backend 756 passed, 18 skipped; with
+> `TEST_DATABASE_URL` 774 passed; ruff clean. Frontend 396 passed, lint and svelte-check
+> clean. Manual run (Oliver): every step below as expected, including the drag followed
+> straight away by opening another chat.
 - CLAUDE.md:
   - "Saved chats": `conversations.measurements`, `PUT /api/conversations/{id}/measurements`,
     restored only in the scope they were measured in, and the latest set in the page wins;

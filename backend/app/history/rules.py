@@ -80,6 +80,24 @@ def stays_in_scope(event: dict[str, Any], scope: str | None, units: frozenset[st
     )
 
 
+def _assistant_events(messages: list[StoredMessage]) -> list[dict[str, Any]]:
+    return [e for m in messages if m.role == "assistant" for e in m.map_events]
+
+
+def _final_scope_start(events: list[dict[str, Any]]) -> tuple[str | None, int]:
+    """Walk ``events`` as ``MapState.apply`` does: the scope the map ends in (None without
+    events) and the index of the event that switched to it."""
+    scope: str | None = None
+    units: frozenset[str] = frozenset()
+    start = 0
+    for i, event in enumerate(events):
+        if not stays_in_scope(event, scope, units):
+            scope, units, start = event_scope(event), frozenset(), i
+        if event.get("layer") == "parcel" and event_scope(event) == scope:
+            units = parcel_units(event)
+    return scope, start
+
+
 def final_map_events(messages: list[StoredMessage]) -> list[dict[str, Any]]:
     """The map state at the end of a conversation, as at most one event per layer, for the
     frontend to replay with ``MapState.apply``.
@@ -89,14 +107,15 @@ def final_map_events(messages: list[StoredMessage]) -> list[dict[str, Any]]:
     layer counts. The kept events stay in their original order, so the last one is what the
     map zooms to, as after a live answer.
     """
-    events = [e for m in messages if m.role == "assistant" for e in m.map_events]
-    scope: str | None = None
-    units: frozenset[str] = frozenset()
-    start = 0
-    for i, event in enumerate(events):
-        if not stays_in_scope(event, scope, units):
-            scope, units, start = event_scope(event), frozenset(), i
-        if event.get("layer") == "parcel" and event_scope(event) == scope:
-            units = parcel_units(event)
+    events = _assistant_events(messages)
+    _, start = _final_scope_start(events)
     last_by_layer = {e.get("layer"): i for i, e in enumerate(events) if i >= start}
     return [events[i] for i in sorted(last_by_layer.values())]
+
+
+def final_scope(messages: list[StoredMessage]) -> str | None:
+    """The scope the map shows after replaying ``final_map_events`` (None: no map). Saved
+    measurements are returned only while it is the scope they were measured in (spec 11
+    §4.3)."""
+    scope, _ = _final_scope_start(_assistant_events(messages))
+    return scope

@@ -61,6 +61,8 @@ class Settings(BaseSettings):
 
     # Chat history: the conversation list holds at most this many (newest first)
     conversation_list_limit: int = 200
+    # The largest measurements body a saved chat accepts (spec 11 §4.2)
+    measurements_max_bytes: int = 2 * 1024 * 1024
 
     # Logging
     log_level: str = "INFO"

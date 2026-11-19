@@ -1,9 +1,9 @@
-"""The pure history functions: make_title, build_history and final_map_events."""
+"""The pure history functions: make_title, build_history, final_map_events and final_scope."""
 
 import pytest
 
 from app.db.repo import StoredMessage
-from app.history.rules import build_history, final_map_events, make_title
+from app.history.rules import build_history, final_map_events, final_scope, make_title
 
 # --- make_title -----------------------------------------------------------------------------
 
@@ -234,3 +234,28 @@ def test_switching_back_to_the_property_keeps_only_the_new_events() -> None:
     again = scoped("parcel", PROPERTY, UNITS)
     events = [parcel, boundary, unit, again]
     assert final_map_events([answer(*events)]) == [again]
+
+
+# --- final_scope (spec 11 §4.3) ---------------------------------------------------------------
+
+
+def test_final_scope_without_events_is_none() -> None:
+    assert final_scope([]) is None
+    assert final_scope([StoredMessage(0, "user", "Tere"), answer()]) is None
+
+
+def test_final_scope_of_one_scope() -> None:
+    assert final_scope([answer(*property_map())]) == PROPERTY
+    assert final_scope([answer(event("parcel", "21401:001:0123"))]) == "ky:21401:001:0123"
+
+
+def test_final_scope_follows_a_switch() -> None:
+    unit = scoped("parcel", "ky:20301:002:0962", ("20301:002:0962",))
+    assert final_scope([answer(*property_map()), answer(unit)]) == "ky:20301:002:0962"
+    other = scoped("parcel", "ky:B", ("B",))
+    assert final_scope([answer(scoped("parcel", "ky:A", ("A",))), answer(other)]) == "ky:B"
+
+
+def test_final_scope_keeps_the_property_for_a_stand_of_one_of_its_units() -> None:
+    stand = scoped("stand", "ky:20301:002:0962", highlight="4")
+    assert final_scope([answer(*property_map()), answer(stand)]) == PROPERTY

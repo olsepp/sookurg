@@ -1,0 +1,174 @@
+"""The shape and limits of saved measurements (spec 11 §4)."""
+
+import copy
+import json
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from app.history.measurements import (
+    MAX_AREA_POINTS,
+    MAX_AREAS,
+    MAX_LINES,
+    MAX_NAME_CHARS,
+    MAX_RING_CORNERS,
+    Measurements,
+)
+
+KEY = "stand:21401:001:0123/14#0.0"
+
+
+def ring(corners: int = 5) -> list[list[float]]:
+    """A closed ring with ``corners`` entries (the last repeats the first)."""
+    open_ = [[2728551.2 + i, 7962913.4 + (i % 2) * 10] for i in range(corners - 1)]
+    return [*open_, open_[0]]
+
+
+def border_area(**border: Any) -> dict:
+    return {
+        "drawn": [[24.51, 58.06], [24.515, 58.065], [24.52, 58.06]],
+        "border": {
+            "name": "eraldis 14",
+            "ring": ring(),
+            "direction": "forward",
+            "start": {"key": KEY, "edge": 3, "fraction": 0.42},
+            "end": {"key": KEY, "edge": 0, "fraction": 0.07},
+            **border,
+        },
+    }
+
+
+def line() -> dict:
+    return {"from": [24.51, 58.06], "to": [24.52, 58.07]}
+
+
+def ordinary(points: int = 3) -> dict:
+    return {"points": [[24.51 + i / 1000, 58.06 + (i % 2) / 1000] for i in range(points)]}
+
+
+def valid(scope: str = "ky:21401:001:0123") -> dict:
+    return {
+        "version": 1,
+        "scope": scope,
+        "lines": [line()],
+        "areas": [ordinary(), border_area()],
+    }
+
+
+def parse(body: dict) -> Measurements:
+    return Measurements.model_validate_json(json.dumps(body))
+
+
+def changed(change: Callable[[dict], object]) -> dict:
+    body = copy.deepcopy(valid())
+    change(body)
+    return body
+
+
+@pytest.mark.parametrize(
+    "scope", ["ky:21401:001:0123", "kinnistu:641740", "otsing:Kõnnu|Tõrva", "otsing:Kõnnu|"]
+)
+def test_valid_objects_are_stored_as_received(scope: str) -> None:
+    parsed = parse(valid(scope))
+    assert parsed.stored() == valid(scope)
+    assert not parsed.empty
+
+
+def test_integer_coordinates_are_numbers_too() -> None:
+    body = changed(lambda b: b["lines"].__setitem__(0, {"from": [24, 58], "to": [25, 59]}))
+    assert parse(body).stored()["lines"] == [{"from": [24, 58], "to": [25, 59]}]
+
+
+def test_the_empty_set() -> None:
+    assert parse({"version": 1, "scope": "ky:A", "lines": [], "areas": []}).empty
+
+
+def set_border(**changes: Any) -> Callable[[dict], object]:
+    return lambda b: b["areas"][1]["border"].update(changes)
+
+
+INSIDE = [
+    lambda b: b.update(lines=[line()] * MAX_LINES),
+    lambda b: b.update(areas=[ordinary()] * MAX_AREAS),
+    lambda b: b["areas"].__setitem__(0, ordinary(MAX_AREA_POINTS)),
+    lambda b: b["areas"][1].update(drawn=b["areas"][1]["drawn"][:2]),
+    lambda b: b["areas"][1].update(drawn=[[24.5, 58.0]] * MAX_AREA_POINTS),
+    set_border(ring=ring(4), start={"key": KEY, "edge": 2, "fraction": 0}),
+    set_border(ring=ring(MAX_RING_CORNERS)),
+    set_border(name="x"),
+    set_border(name="x" * MAX_NAME_CHARS),
+    set_border(direction="backward"),
+    set_border(end={"key": KEY, "edge": 3, "fraction": 0.9999999}),
+]
+
+OUTSIDE = {
+    "too many lines": lambda b: b.update(lines=[line()] * (MAX_LINES + 1)),
+    "too many areas": lambda b: b.update(areas=[ordinary()] * (MAX_AREAS + 1)),
+    "2 points": lambda b: b["areas"].__setitem__(0, ordinary(2)),
+    "too many points": lambda b: b["areas"].__setitem__(0, ordinary(MAX_AREA_POINTS + 1)),
+    "1 drawn": lambda b: b["areas"][1].update(drawn=b["areas"][1]["drawn"][:1]),
+    "too many drawn": lambda b: b["areas"][1].update(drawn=[[24.5, 58.0]] * (MAX_AREA_POINTS + 1)),
+    "ring of 3": set_border(ring=ring(3), start={"key": KEY, "edge": 0, "fraction": 0}),
+    "ring too long": set_border(ring=ring(MAX_RING_CORNERS + 1)),
+    "empty name": set_border(name=""),
+    "long name": set_border(name="x" * (MAX_NAME_CHARS + 1)),
+    "direction": set_border(direction="sideways"),
+    "edge past the ring": set_border(start={"key": KEY, "edge": 4, "fraction": 0}),
+    "negative edge": set_border(end={"key": KEY, "edge": -1, "fraction": 0}),
+    "fractional edge": set_border(end={"key": KEY, "edge": 1.5, "fraction": 0}),
+    "fraction 1": set_border(end={"key": KEY, "edge": 0, "fraction": 1}),
+    "negative fraction": set_border(end={"key": KEY, "edge": 0, "fraction": -0.1}),
+    "empty key": set_border(end={"key": "", "edge": 0, "fraction": 0}),
+    "version 2": lambda b: b.update(version=2),
+    "no version": lambda b: b.pop("version"),
+    "unknown scope": lambda b: b.update(scope="vald:Tõrva"),
+    "bare prefix": lambda b: b.update(scope="ky:"),
+    "scope not a string": lambda b: b.update(scope=1),
+    "extra key": lambda b: b.update(colour="red"),
+    "extra line key": lambda b: b["lines"][0].update(meters=1414.2),
+    "extra area key": lambda b: b["areas"][0].update(squareMeters=12.0),
+    "points and drawn": lambda b: b["areas"][1].update(points=b["areas"][0]["points"]),
+    "extra border key": set_border(drawn=3),
+    "extra position key": set_border(end={"key": KEY, "edge": 0, "fraction": 0, "x": 1}),
+    "three numbers": lambda b: b["lines"][0].update(to=[24.5, 58.0, 0]),
+    "one number": lambda b: b["lines"][0].update(to=[24.5]),
+    "string number": lambda b: b["lines"][0].update(to=["24.5", 58.0]),
+    "boolean number": lambda b: b["lines"][0].update(to=[True, 58.0]),
+    "no lines": lambda b: b.pop("lines"),
+    "lines not a list": lambda b: b.update(lines={}),
+}
+
+
+@pytest.mark.parametrize("change", INSIDE)
+def test_just_inside_the_limits(change: Callable[[dict], object]) -> None:
+    parse(changed(change))
+
+
+@pytest.mark.parametrize("change", OUTSIDE.values(), ids=OUTSIDE.keys())
+def test_outside_the_limits_or_shape(change: Callable[[dict], object]) -> None:
+    with pytest.raises(ValidationError):
+        parse(changed(change))
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_non_finite_numbers_are_refused(literal: str) -> None:
+    text = json.dumps(valid()).replace("24.52", literal, 1)
+    assert literal in text
+    with pytest.raises(ValidationError):
+        Measurements.model_validate_json(text)
+
+
+def test_non_finite_ring_corner_and_fraction() -> None:
+    for path in ('"fraction": 0.42', "2728551.2"):
+        replacement = '"fraction": NaN' if path.startswith('"') else "Infinity"
+        text = json.dumps(valid()).replace(path, replacement, 1)
+        with pytest.raises(ValidationError):
+            Measurements.model_validate_json(text)
+
+
+@pytest.mark.parametrize("body", ["[]", "null", '"x"', "{", ""])
+def test_not_an_object(body: str) -> None:
+    with pytest.raises(ValidationError):
+        Measurements.model_validate_json(body)

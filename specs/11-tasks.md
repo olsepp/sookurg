@@ -103,7 +103,13 @@
 
 ## Frontend
 
-### T4: `saved.ts` (§4.1, §6.1) · *needs nothing*
+### T4: `saved.ts` (§4.1, §6.1) · *needs nothing* · ✅ done (`bb917f7`)
+> A border area is checked by closing its drawn line along the stored ring again
+> (`closeAlong`) and keeping it only if the side going its stored `direction` is valid, the
+> same test as when it was made or dragged. Also refused, not in the spec: an open ring, a
+> ring of fewer than 3 corners, an empty name. The caps keep the oldest entries, counted
+> after bad ones are dropped. The round trip includes a border area whose end was dragged
+> along the ring. 35 new tests.
 - `lib/map/saved.ts` (new):
   - `SavedMeasurements`, the §4.1 type;
   - `toSaved(scope, measurements, areas)`: lines as `from`/`to`; ordinary areas as `points`;

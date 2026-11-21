@@ -178,13 +178,16 @@
 		{ id: 'path', name: 'Murdjoon', hint: 'Mitme punkti kaudu' }
 	];
 
-	/** The pressed tool button: the distance button while either line tool is on. */
-	const toolButton = $derived<ToolButton>(
-		map.tool === 'measure' || map.tool === 'path' ? 'line' : map.tool
-	);
-
 	/** The distance button's menu is open. */
 	let lineMenuOpen = $state(false);
+
+	/**
+	 * The pressed tool button: the distance button while either line tool is on or its menu
+	 * is open, so the green block moves on opening. Closing without a pick moves it back.
+	 */
+	const toolButton = $derived<ToolButton>(
+		lineMenuOpen || map.tool === 'measure' || map.tool === 'path' ? 'line' : map.tool
+	);
 	/** The tool bar, for finding the distance button to give it the focus back. */
 	let toolBar: HTMLElement | null = null;
 

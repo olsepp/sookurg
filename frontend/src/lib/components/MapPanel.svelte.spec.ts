@@ -407,14 +407,20 @@ describe('MapPanel', () => {
 			await expect.element(row('Murdjoon')).toHaveTextContent('Mitme punkti kaudu');
 			await expect.element(row('Sirgjoon')).toHaveFocus();
 			expect(map.tool).toBe('select'); // opening chooses nothing
+			// The green block is on the distance button as soon as the menu opens.
+			const select = page.getByRole('button', { name: 'Vali' });
+			await expect.element(button()).toHaveAttribute('aria-pressed', 'true');
+			await expect.element(select).toHaveAttribute('aria-pressed', 'false');
 
 			// Above the button: the tool bar is at the map's bottom.
 			const menuBox = menu().element().getBoundingClientRect();
 			expect(menuBox.bottom).toBeLessThanOrEqual(button().element().getBoundingClientRect().top);
 
-			await button().click(); // again: closed, the tool unchanged
+			await button().click(); // again: closed, the tool unchanged, the block back
 			await expect.element(menu()).not.toBeInTheDocument();
 			await expect.element(button()).toHaveAttribute('aria-expanded', 'false');
+			await expect.element(button()).toHaveAttribute('aria-pressed', 'false');
+			await expect.element(select).toHaveAttribute('aria-pressed', 'true');
 			expect(map.tool).toBe('select');
 		});
 

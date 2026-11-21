@@ -116,9 +116,10 @@ The tool bar keeps three buttons: "Vali", the distance button, "Mõõda pindala"
   pressed (the green block) while either line tool is on, and while its menu is open
   (decided 2026-11-21: the block moves when the menu opens; closing it without a pick moves
   it back).
-- **Clicking it opens the menu**, whether or not a line tool is on. Clicking it again, or
-  outside the menu, or pressing Escape closes the menu without changing the tool. Picking a
-  tool in the menu turns it on and closes the menu.
+- **Clicking it opens the menu**, whether or not a line tool is on. Clicking it again keeps
+  the menu open (decided 2026-11-21: like a second click on a chosen tool, it changes
+  nothing). A click outside the menu or Escape closes it without changing the tool. Picking
+  a tool in the menu turns it on and closes the menu.
 - **Remembered:** `MapState.lineTool: 'measure' | 'path'`, by default `'measure'`. It is set
   when the user picks a tool in the menu and kept while the page is open, through scope
   switches and new conversations, like `snapping`. It isn't stored.

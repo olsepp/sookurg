@@ -416,7 +416,16 @@ describe('MapPanel', () => {
 			const menuBox = menu().element().getBoundingClientRect();
 			expect(menuBox.bottom).toBeLessThanOrEqual(button().element().getBoundingClientRect().top);
 
-			await button().click(); // again: closed, the tool unchanged, the block back
+			// Again: nothing changes, as for a chosen tool. The menu stays, its row focused.
+			await button().click();
+			await expect.element(menu()).toBeVisible();
+			await expect.element(button()).toHaveAttribute('aria-expanded', 'true');
+			await expect.element(button()).toHaveAttribute('aria-pressed', 'true');
+			await expect.element(row('Sirgjoon')).toHaveFocus();
+			expect(map.tool).toBe('select');
+
+			// Closed without a pick (Escape): the tool unchanged, the block back.
+			await userEvent.keyboard('{Escape}');
 			await expect.element(menu()).not.toBeInTheDocument();
 			await expect.element(button()).toHaveAttribute('aria-expanded', 'false');
 			await expect.element(button()).toHaveAttribute('aria-pressed', 'false');

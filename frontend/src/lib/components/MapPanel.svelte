@@ -198,11 +198,14 @@
 		map.setTool(tool);
 	}
 
-	/** A tool bar button: the distance button opens or closes its menu, the others choose. */
+	/**
+	 * A tool bar button: the distance button opens its menu, the others choose. Clicking the
+	 * distance button again keeps the menu open (the focus back on its checked row), as a
+	 * second click on a chosen tool changes nothing.
+	 */
 	function selectToolButton(id: ToolButton) {
 		if (id === 'line') {
-			if (lineMenuOpen) closeLineMenu(false);
-			else void openLineMenu();
+			void openLineMenu();
 			return;
 		}
 		lineMenuOpen = false;

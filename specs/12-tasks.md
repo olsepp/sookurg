@@ -179,7 +179,9 @@
 > the menu opens, and back when it closes without a pick (spec §5.1 updated).
 > A press on another tool button no longer closes the menu itself: its click does, in the
 > same step as the tool switch, so the block slides straight there (it went back to the
-> start tool first).
+> start tool first). A second click on the distance button keeps the menu open and puts the
+> focus back on its checked row (it closed the menu, which moved the block back; spec §5.1
+> updated).
 - `SegmentedControl`: an option `popup?: boolean` (`aria-haspopup="menu"`) and a prop
   `expanded?: T | null` (`aria-expanded` on that option). Other uses don't change.
 - `MapPanel`:

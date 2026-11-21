@@ -759,11 +759,11 @@
 			} else if (
 				at &&
 				map.tool === 'measure' &&
-				(map.measureStart !== null || map.canStartMeasurement)
+				(map.linePoints.length > 0 || map.canStartMeasurement)
 			) {
 				snapped = snapAt(at, altHeld);
 				const end = snapped?.point ?? at;
-				const from = map.measureStart;
+				const [from] = map.linePoints;
 				if (from) {
 					draftSource.addFeature(
 						new Feature({
@@ -991,7 +991,7 @@
 			// No crosshair once the lines or areas are full: a click would do nothing.
 			const placing =
 				map.tool === 'measure'
-					? map.measureStart !== null || map.canStartMeasurement
+					? map.linePoints.length > 0 || map.canStartMeasurement
 					: map.areaPoints.length > 0 || map.canStartArea;
 			return placing ? 'crosshair' : '';
 		}
@@ -1155,7 +1155,7 @@
 		$effect(() => propertyLayer.setVisible(map.propertyVisible));
 		$effect(() => {
 			measureSource.clear();
-			const { measureStart, areaPoints } = map.sketch;
+			const { linePoints, areaPoints } = map.sketch;
 			// Hidden by their eye buttons: left off the map (the one being drawn has no id).
 			const hidden = map.hidden;
 			const measurements = map.sketch.measurements.filter(({ id }) => !hidden.has(id));
@@ -1164,18 +1164,17 @@
 			const crossing = map.dragBlocked ? map.drag?.handle : undefined;
 
 			const severalLines = measurements.length > 1;
-			measurements.forEach(({ id, from, to, meters }, index) => {
-				const ends = [fromLonLat(from), fromLonLat(to)];
+			measurements.forEach(({ id, points, meters }, index) => {
+				const view = points.map((p) => fromLonLat(p));
 				const n = severalLines ? index + 1 : null;
-				measureSource.addFeature(new Feature({ geometry: new LineString(ends), meters, n }));
-				measureSource.addFeatures([
-					point(ends[0], { kind: 'line', id, end: 'from' }),
-					point(ends[1], { kind: 'line', id, end: 'to' })
-				]);
+				measureSource.addFeature(new Feature({ geometry: new LineString(view), meters, n }));
+				measureSource.addFeatures(
+					view.map((corner, i) => point(corner, { kind: 'line', id, index: i }))
+				);
 			});
-			if (measureStart) {
-				measureSource.addFeature(point(fromLonLat(measureStart), { kind: 'start' }));
-			}
+			measureSource.addFeatures(
+				linePoints.map((p, i) => point(fromLonLat(p), { kind: 'lineDrawing', index: i }))
+			);
 
 			const severalAreas = areas.length > 1;
 			areas.forEach(({ id, points, sides, squareMeters, border }, index) => {
@@ -1222,7 +1221,7 @@
 		// What follows the pointer changes with the tool and the points too.
 		$effect(() => {
 			void map.tool;
-			void map.measureStart;
+			void map.linePoints;
 			void map.areaPoints;
 			void map.areaChoice;
 			void map.drag;
@@ -1344,7 +1343,7 @@
 		// A dragged point first (back where it was), then a line or area being drawn, then the
 		// popup, the panel on the next Escape.
 		if (map.drag) map.cancelDrag();
-		else if (map.tool === 'measure' && map.measureStart) map.cancelMeasureStart();
+		else if (map.tool === 'measure' && map.linePoints.length > 0) map.cancelMeasureStart();
 		else if (drawingArea) cancelArea();
 		else if (popup || protectionPopup) closePopup();
 		else onclose();
@@ -1619,7 +1618,7 @@
 						{/if}
 						{#if map.tool === 'measure'}
 							<p class="text-stone-600" aria-live="polite">
-								{#if map.measureStart}
+								{#if map.linePoints.length > 0}
 									Klõpsa lõpp-punkti.
 								{:else if map.canStartMeasurement}
 									Klõpsa kaardil alguspunkti.

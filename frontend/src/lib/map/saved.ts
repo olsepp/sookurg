@@ -1,16 +1,17 @@
 /**
  * The finished lines and areas of a saved chat, as stored with the conversation (spec 11
- * §4.1), and how they are rebuilt from it. Only the geometry is stored: lengths, areas and a
+ * §4.1, spec 12 §7.1), and how they are rebuilt from it. Only the geometry is stored: lengths, areas and a
  * border area's full outline are measured again on restore, so a stored value can't disagree
  * with the geometry.
  */
 import type { MapScope } from '../chat/types';
 import {
 	closeAlong,
-	distanceMeters,
 	makeArea,
 	makeBorderArea,
+	makeLine,
 	MAX_AREAS,
+	MAX_LINE_POINTS,
 	MAX_MEASUREMENTS,
 	selfCrosses,
 	type AreaBorder,
@@ -21,13 +22,15 @@ import {
 	type Measurement
 } from './measure';
 
-/** The stored shape's version; anything else restores nothing. */
-export const SAVED_VERSION = 1;
+/**
+ * The stored shape's version, written by `toSaved`. `fromSaved` also reads version 1 (lines
+ * as `{ from, to }`, from chats saved before spec 12); anything else restores nothing.
+ */
+export const SAVED_VERSION = 2;
 
-/** A finished line: its ends, `[lon, lat]`. */
+/** A finished line: its points, `[lon, lat]`, 2 to `MAX_LINE_POINTS`. */
 export interface SavedLine {
-	from: LonLat;
-	to: LonLat;
+	points: LonLat[];
 }
 
 /** An ordinary area: its corners, `[lon, lat]`. */
@@ -64,7 +67,7 @@ export function toSaved(
 	return {
 		version: SAVED_VERSION,
 		scope,
-		lines: measurements.map(({ from, to }) => ({ from: [...from], to: [...to] })),
+		lines: measurements.map(({ points }) => ({ points: points.map(pair) })),
 		areas: areas.map((area): SavedArea => {
 			const { border } = area;
 			if (!border) return { points: area.points.map(pair) };
@@ -85,8 +88,9 @@ export function toSaved(
 
 /**
  * The lines and areas of a stored object, measured again, with new ids from `nextId`. Null
- * for anything but an object of the known version with a scope and both lists. A single
- * bad entry is dropped and the rest kept: a malformed one, an ordinary area whose sides
+ * for anything but an object of version 1 or 2 with a scope and both lists. A single bad
+ * entry is dropped and the rest kept: a malformed one, a line of fewer than 2 or more than
+ * `MAX_LINE_POINTS` points (version 2), an ordinary area whose sides
  * cross, or a border area whose side, closed along its ring again, isn't valid. At most
  * `MAX_MEASUREMENTS` lines and `MAX_AREAS` areas are kept, the oldest.
  */
@@ -94,18 +98,16 @@ export function fromSaved(
 	raw: unknown,
 	nextId: () => number
 ): { measurements: Measurement[]; areas: AreaMeasurement[] } | null {
-	if (!isRecord(raw) || raw.version !== SAVED_VERSION || typeof raw.scope !== 'string') {
-		return null;
-	}
+	if (!isRecord(raw) || typeof raw.scope !== 'string') return null;
+	const { version } = raw;
+	if (version !== 1 && version !== SAVED_VERSION) return null;
 	if (!Array.isArray(raw.lines) || !Array.isArray(raw.areas)) return null;
 
 	const measurements: Measurement[] = [];
 	for (const entry of raw.lines) {
 		if (measurements.length === MAX_MEASUREMENTS) break;
-		if (!isRecord(entry)) continue;
-		const { from, to } = entry;
-		if (!isLonLat(from) || !isLonLat(to)) continue;
-		measurements.push({ id: nextId(), from, to, meters: distanceMeters(from, to) });
+		const points = version === 1 ? linePointsV1(entry) : linePoints(entry);
+		if (points !== null) measurements.push(makeLine(nextId(), points));
 	}
 
 	const areas: AreaMeasurement[] = [];
@@ -115,6 +117,21 @@ export function fromSaved(
 		if (area !== null) areas.push(area);
 	}
 	return { measurements, areas };
+}
+
+/** A version 1 line's points: `{ from, to }`. */
+function linePointsV1(entry: unknown): LonLat[] | null {
+	if (!isRecord(entry)) return null;
+	const { from, to } = entry;
+	return isLonLat(from) && isLonLat(to) ? [pair(from), pair(to)] : null;
+}
+
+/** A version 2 line's points: `{ points }`, 2 to `MAX_LINE_POINTS` of them. */
+function linePoints(entry: unknown): LonLat[] | null {
+	if (!isRecord(entry)) return null;
+	const { points } = entry;
+	if (!isLonLats(points, 2) || points.length > MAX_LINE_POINTS) return null;
+	return points.map(pair);
 }
 
 function restoreArea(entry: unknown, nextId: () => number): AreaMeasurement | null {

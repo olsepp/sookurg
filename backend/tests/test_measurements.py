@@ -1,4 +1,4 @@
-"""The shape and limits of saved measurements (spec 11 §4)."""
+"""The shape and limits of saved measurements (spec 11 §4, spec 12 §7)."""
 
 import copy
 import json
@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from app.history.measurements import (
     MAX_AREA_POINTS,
     MAX_AREAS,
+    MAX_LINE_POINTS,
     MAX_LINES,
     MAX_NAME_CHARS,
     MAX_RING_CORNERS,
@@ -40,8 +41,11 @@ def border_area(**border: Any) -> dict:
     }
 
 
-def line() -> dict:
-    return {"from": [24.51, 58.06], "to": [24.52, 58.07]}
+def line(points: int = 2) -> dict:
+    return {
+        "points": [[24.51 + i / 1000, 58.06 + i / 500] for i in range(points - 1)]
+        + [[24.52, 58.07]]
+    }
 
 
 def ordinary(points: int = 3) -> dict:
@@ -50,9 +54,9 @@ def ordinary(points: int = 3) -> dict:
 
 def valid(scope: str = "ky:21401:001:0123") -> dict:
     return {
-        "version": 1,
+        "version": 2,
         "scope": scope,
-        "lines": [line()],
+        "lines": [line(), line(4)],
         "areas": [ordinary(), border_area()],
     }
 
@@ -77,12 +81,12 @@ def test_valid_objects_are_stored_as_received(scope: str) -> None:
 
 
 def test_integer_coordinates_are_numbers_too() -> None:
-    body = changed(lambda b: b["lines"].__setitem__(0, {"from": [24, 58], "to": [25, 59]}))
-    assert parse(body).stored()["lines"] == [{"from": [24, 58], "to": [25, 59]}]
+    body = changed(lambda b: b.update(lines=[{"points": [[24, 58], [25, 59]]}]))
+    assert parse(body).stored()["lines"] == [{"points": [[24, 58], [25, 59]]}]
 
 
 def test_the_empty_set() -> None:
-    assert parse({"version": 1, "scope": "ky:A", "lines": [], "areas": []}).empty
+    assert parse({"version": 2, "scope": "ky:A", "lines": [], "areas": []}).empty
 
 
 def set_border(**changes: Any) -> Callable[[dict], object]:
@@ -91,6 +95,7 @@ def set_border(**changes: Any) -> Callable[[dict], object]:
 
 INSIDE = [
     lambda b: b.update(lines=[line()] * MAX_LINES),
+    lambda b: b.update(lines=[line(MAX_LINE_POINTS)]),
     lambda b: b.update(areas=[ordinary()] * MAX_AREAS),
     lambda b: b["areas"].__setitem__(0, ordinary(MAX_AREA_POINTS)),
     lambda b: b["areas"][1].update(drawn=b["areas"][1]["drawn"][:2]),
@@ -105,6 +110,10 @@ INSIDE = [
 
 OUTSIDE = {
     "too many lines": lambda b: b.update(lines=[line()] * (MAX_LINES + 1)),
+    "line of 1 point": lambda b: b.update(lines=[line(1)]),
+    "line of no points": lambda b: b.update(lines=[{"points": []}]),
+    "too many line points": lambda b: b.update(lines=[line(MAX_LINE_POINTS + 1)]),
+    "version 1 line": lambda b: b.update(lines=[{"from": [24.5, 58.0], "to": [24.6, 58.1]}]),
     "too many areas": lambda b: b.update(areas=[ordinary()] * (MAX_AREAS + 1)),
     "2 points": lambda b: b["areas"].__setitem__(0, ordinary(2)),
     "too many points": lambda b: b["areas"].__setitem__(0, ordinary(MAX_AREA_POINTS + 1)),
@@ -121,7 +130,11 @@ OUTSIDE = {
     "fraction 1": set_border(end={"key": KEY, "edge": 0, "fraction": 1}),
     "negative fraction": set_border(end={"key": KEY, "edge": 0, "fraction": -0.1}),
     "empty key": set_border(end={"key": "", "edge": 0, "fraction": 0}),
-    "version 2": lambda b: b.update(version=2),
+    "version 1": lambda b: b.update(version=1),
+    "version 1 whole": lambda b: b.update(
+        version=1, lines=[{"from": [24.5, 58.0], "to": [24.6, 58.1]}]
+    ),
+    "version 3": lambda b: b.update(version=3),
     "no version": lambda b: b.pop("version"),
     "unknown scope": lambda b: b.update(scope="vald:Tõrva"),
     "bare prefix": lambda b: b.update(scope="ky:"),
@@ -132,10 +145,10 @@ OUTSIDE = {
     "points and drawn": lambda b: b["areas"][1].update(points=b["areas"][0]["points"]),
     "extra border key": set_border(drawn=3),
     "extra position key": set_border(end={"key": KEY, "edge": 0, "fraction": 0, "x": 1}),
-    "three numbers": lambda b: b["lines"][0].update(to=[24.5, 58.0, 0]),
-    "one number": lambda b: b["lines"][0].update(to=[24.5]),
-    "string number": lambda b: b["lines"][0].update(to=["24.5", 58.0]),
-    "boolean number": lambda b: b["lines"][0].update(to=[True, 58.0]),
+    "three numbers": lambda b: b["lines"][0]["points"].__setitem__(1, [24.5, 58.0, 0]),
+    "one number": lambda b: b["lines"][0]["points"].__setitem__(1, [24.5]),
+    "string number": lambda b: b["lines"][0]["points"].__setitem__(1, ["24.5", 58.0]),
+    "boolean number": lambda b: b["lines"][0]["points"].__setitem__(1, [True, 58.0]),
     "no lines": lambda b: b.pop("lines"),
     "lines not a list": lambda b: b.update(lines={}),
 }
@@ -156,6 +169,15 @@ def test_outside_the_limits_or_shape(change: Callable[[dict], object]) -> None:
 def test_non_finite_numbers_are_refused(literal: str) -> None:
     text = json.dumps(valid()).replace("24.52", literal, 1)
     assert literal in text
+    with pytest.raises(ValidationError):
+        Measurements.model_validate_json(text)
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity"])
+def test_a_non_finite_point_in_a_multi_point_line_is_refused(literal: str) -> None:
+    body = changed(lambda b: b.update(lines=[line(4)]))
+    body["lines"][0]["points"][2][0] = 1.25  # a marker to replace
+    text = json.dumps(body).replace("1.25", literal, 1)
     with pytest.raises(ValidationError):
         Measurements.model_validate_json(text)
 

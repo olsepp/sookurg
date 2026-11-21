@@ -758,21 +758,21 @@ describe('MapState measuring tool', () => {
 		expect(map.tool).toBe('select');
 		expect(map.measureUnit).toBe('m');
 		expect(map.measurements).toEqual([]);
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 	});
 
 	it('finishes a line with every second click and keeps the earlier ones', () => {
 		const { map } = withParcel();
 		map.setTool('measure');
 		map.addMeasurePoint(P1);
-		expect(map.measureStart).toEqual(P1);
+		expect(map.linePoints).toEqual([P1]);
 		expect(map.measurements).toEqual([]);
 
 		map.addMeasurePoint(P2);
 		map.addMeasurePoint(P1);
 		map.addMeasurePoint(P3);
-		expect(map.measureStart).toBeNull();
-		expect(map.measurements.map(({ from, to }) => [from, to])).toEqual([
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements.map(({ points }) => points)).toEqual([
 			[P1, P2],
 			[P1, P3]
 		]);
@@ -787,14 +787,14 @@ describe('MapState measuring tool', () => {
 		expect(map.canStartMeasurement).toBe(false);
 
 		map.addMeasurePoint(P3);
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 		expect(map.measurements).toHaveLength(5);
 
 		map.removeMeasurement(map.measurements[2].id);
 		expect(map.measurements).toHaveLength(4);
 		expect(map.canStartMeasurement).toBe(true);
 		map.addMeasurePoint(P3);
-		expect(map.measureStart).toEqual(P3);
+		expect(map.linePoints).toEqual([P3]);
 	});
 
 	it('finishes the line being drawn as the fifth', () => {
@@ -819,7 +819,7 @@ describe('MapState measuring tool', () => {
 		map.addMeasurePoint(P3);
 		map.clearMeasurements();
 		expect(map.measurements).toEqual([]);
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 	});
 
 	it('cancels only the line being drawn', () => {
@@ -827,7 +827,7 @@ describe('MapState measuring tool', () => {
 		measured(map, 1);
 		map.addMeasurePoint(P3);
 		map.cancelMeasureStart();
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 		expect(map.measurements).toHaveLength(1);
 	});
 
@@ -838,7 +838,7 @@ describe('MapState measuring tool', () => {
 		map.addMeasurePoint(P3);
 		map.setTool('select');
 		expect(map.measurements).toHaveLength(2);
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 	});
 
 	it('keeps the lines, the tool and the unit while the panel is closed', () => {
@@ -874,11 +874,11 @@ describe('MapState measuring tool', () => {
 
 		map.apply(event('stands'));
 		expect(map.measurements).toHaveLength(2);
-		expect(map.measureStart).toEqual(P3);
+		expect(map.linePoints).toEqual([P3]);
 
 		map.apply(event('parcel', B));
 		expect(map.measurements).toEqual([]);
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 	});
 
 	it('a new conversation drops the lines and goes back to the select tool', () => {
@@ -1133,11 +1133,11 @@ describe('MapState area tool', () => {
 		map.addMeasurePoint(SW);
 		map.addMeasurePoint(SE);
 		const [line] = map.measurements;
-		map.startDrag({ kind: 'line', id: line.id, end: 'to' });
+		map.startDrag({ kind: 'line', id: line.id, index: 1 });
 		map.dragTo(NE);
 		expect(map.sketch.measurements[0].meters).toBeCloseTo(distance(SW, NE), 6);
 		map.endDrag();
-		expect(map.measurements[0].to).toEqual(NE);
+		expect(map.measurements[0].points).toEqual([SW, NE]);
 
 		map.setTool('area');
 		for (const p of [SW, SE, NE]) map.addAreaPoint(p);
@@ -1502,7 +1502,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		square(map);
 		const before = calls();
 
-		map.startDrag({ kind: 'line', id: map.measurements[0].id, end: 'to' });
+		map.startDrag({ kind: 'line', id: map.measurements[0].id, index: 1 });
 		map.dragTo(SE);
 		map.dragTo(NW);
 		expect(calls()).toBe(before); // nothing until the drop
@@ -1533,7 +1533,7 @@ describe('MapState saving measurements (spec 11)', () => {
 
 		map.setTool('measure');
 		map.addMeasurePoint(SW);
-		map.startDrag({ kind: 'start' });
+		map.startDrag({ kind: 'lineDrawing', index: 0 });
 		map.dragTo(SE);
 		map.endDrag();
 		map.setTool('area');
@@ -1564,7 +1564,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		map.addMeasurePoint(SW); // only work in progress
 		map.clearMeasurements();
 		expect(calls()).toBe(0);
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 
 		line(map);
 		map.clearMeasurements();
@@ -1600,9 +1600,9 @@ describe('MapState saving measurements (spec 11)', () => {
 		measuring.setTool('measure');
 		measuring.addMeasurePoint(SE); // work in progress isn't saved
 		expect(measuring.savedMeasurements()).toEqual({
-			version: 1,
+			version: 2,
 			scope: `ky:${A}`,
-			lines: [{ from: SW, to: NE }],
+			lines: [{ points: [SW, NE] }],
 			areas: [{ points: [SW, SE, NE, NW] }]
 		});
 	});
@@ -1635,7 +1635,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		square(map);
 		const areas = map.areas;
 		map.restoreMeasurements(saved);
-		map.restoreMeasurements({ ...saved, scope: `ky:${B}`, version: 2 });
+		map.restoreMeasurements({ ...saved, scope: `ky:${B}`, version: 3 });
 		map.restoreMeasurements(null);
 		map.restoreMeasurements('x');
 		expect(map.measurements).toEqual([]);
@@ -1661,7 +1661,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		expect(map.unseen).toBe(true);
 		expect(map.fitTarget).toBe('parcel');
 		expect(map.tool).toBe('measure');
-		expect(map.measureStart).toEqual(SE);
+		expect(map.linePoints).toEqual([SE]);
 	});
 });
 

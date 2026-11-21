@@ -29,9 +29,17 @@ describe('history api', () => {
 	it('gets, renames, deletes and saves measurements with the right methods and paths', async () => {
 		const detail = { ...SUMMARY, messages: [], map_events: [], measurements: null };
 		const measurements = {
-			version: 1 as const,
+			version: 2 as const,
 			scope: 'ky:21401:001:0123',
-			lines: [{ from: [24.51, 58.06] as [number, number], to: [24.52, 58.07] as [number, number] }],
+			lines: [
+				{
+					points: [
+						[24.51, 58.06],
+						[24.515, 58.063],
+						[24.52, 58.07]
+					] as [number, number][]
+				}
+			],
 			areas: []
 		};
 		const { requests, fetchFn } = fakeFetch(

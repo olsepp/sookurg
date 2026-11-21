@@ -9,6 +9,7 @@ import {
 	formatDistance,
 	makeArea,
 	makeBorderArea,
+	makeLine,
 	movePoint,
 	outlinesOf,
 	selfCrosses,
@@ -146,32 +147,67 @@ describe('makeArea', () => {
 	});
 });
 
+describe('makeLine', () => {
+	it('measures a straight line: one segment, which is the total', () => {
+		const line = makeLine(3, [SW, SE]);
+		expect(line).toEqual({
+			id: 3,
+			points: [SW, SE],
+			segments: [distanceMeters(SW, SE)],
+			meters: distanceMeters(SW, SE)
+		});
+	});
+
+	it('measures a line through 4 points: each segment and their sum', () => {
+		const points = [SW, SE, NE, NW];
+		const line = makeLine(4, points);
+		const segments = [distanceMeters(SW, SE), distanceMeters(SE, NE), distanceMeters(NE, NW)];
+		expect(line.points).toEqual(points);
+		expect(line.points).not.toBe(points);
+		expect(line.segments).toEqual(segments);
+		expect(line.meters).toBeCloseTo(segments[0] + segments[1] + segments[2], 9);
+	});
+});
+
 describe('movePoint', () => {
-	const line = { id: 1, from: SW, to: SE, meters: distanceMeters(SW, SE) };
+	const line = makeLine(1, [SW, SE]);
+	const path = makeLine(5, [SW, SE, NE, NW]);
 	const square = makeArea(2, [SW, SE, NE, NW]);
 	const sketch: Sketch = {
-		measurements: [line],
-		measureStart: NW,
+		measurements: [line, path],
+		linePoints: [NW, NE],
 		areas: [square],
 		areaPoints: [SW, SE, NE]
 	};
 
-	it("moves a line's end and measures it again", () => {
-		const moved = movePoint(sketch, { kind: 'line', id: 1, end: 'to' }, NW);
+	it("moves a straight line's end and measures it again", () => {
+		const moved = movePoint(sketch, { kind: 'line', id: 1, index: 1 }, NW);
 		expect(moved?.valid).toBe(true);
-		expect(moved?.sketch.measurements[0]).toEqual({
-			id: 1,
-			from: SW,
-			to: NW,
-			meters: distanceMeters(SW, NW)
-		});
+		expect(moved?.sketch.measurements[0]).toEqual(makeLine(1, [SW, NW]));
+		expect(moved?.sketch.measurements[1]).toBe(path);
 		expect(moved?.sketch.areas).toBe(sketch.areas);
 	});
 
-	it('moves the first point of the line being drawn', () => {
-		const moved = movePoint(sketch, { kind: 'start' }, SE);
-		expect(moved?.sketch.measureStart).toEqual(SE);
-		expect(movePoint({ ...sketch, measureStart: null }, { kind: 'start' }, SE)).toBeNull();
+	it.each([
+		['the first', 0, [NE, SE, NE, NW]],
+		['a middle', 2, [SW, SE, SW, NW]],
+		['the last', 3, [SW, SE, NE, SE]]
+	] as const)('moves %s point of a line through 4 points, always valid', (_, index, points) => {
+		// Moved onto other points: the line then crosses or touches itself, which is allowed.
+		const moved = movePoint(sketch, { kind: 'line', id: 5, index }, points[index]);
+		expect(moved?.valid).toBe(true);
+		expect(moved?.sketch.measurements[1]).toEqual(makeLine(5, [...points]));
+		expect(moved?.sketch.measurements[0]).toBe(line);
+	});
+
+	it('moves a point of the line being drawn, always valid', () => {
+		const moved = movePoint(sketch, { kind: 'lineDrawing', index: 1 }, SE);
+		expect(moved?.valid).toBe(true);
+		expect(moved?.sketch.linePoints).toEqual([NW, SE]);
+		expect(moved?.sketch.measurements).toBe(sketch.measurements);
+		expect(
+			movePoint({ ...sketch, linePoints: [] }, { kind: 'lineDrawing', index: 0 }, SE)
+		).toBeNull();
 	});
 
 	it("moves an area's corner and measures the area again", () => {
@@ -199,7 +235,9 @@ describe('movePoint', () => {
 	});
 
 	it('is null for a point that is not there', () => {
-		expect(movePoint(sketch, { kind: 'line', id: 9, end: 'from' }, NW)).toBeNull();
+		expect(movePoint(sketch, { kind: 'line', id: 9, index: 0 }, NW)).toBeNull();
+		expect(movePoint(sketch, { kind: 'line', id: 1, index: 2 }, NW)).toBeNull();
+		expect(movePoint(sketch, { kind: 'lineDrawing', index: 2 }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'area', id: 2, index: 4 }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'drawing', index: 3 }, NW)).toBeNull();
 	});
@@ -514,7 +552,7 @@ describe('makeBorderArea', () => {
 describe('movePoint on border areas', () => {
 	const border = { name: 'eraldis 1', ring: RING, start: on(S), end: on(N) };
 	const area = makeBorderArea(4, [S, M, N], { ...border, direction: 'forward' });
-	const sketch: Sketch = { measurements: [], measureStart: null, areas: [area], areaPoints: [] };
+	const sketch: Sketch = { measurements: [], linePoints: [], areas: [area], areaPoints: [] };
 
 	it('slides an end along the ring, however far from it it is dragged', () => {
 		// Far east of the ring: the end goes onto the east side, at the same latitude.

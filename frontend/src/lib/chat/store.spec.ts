@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Conversation, StoredMessage } from '../history/api';
 import { ApiError, MSG_UNREACHABLE } from '../http';
+import { makeLine } from '../map/measure';
 import { toSaved, type SavedMeasurements } from '../map/saved';
 import { ChatRequestError } from './api';
 import {
@@ -752,7 +753,7 @@ describe('ChatStore measurements (spec 11)', () => {
 		chat.map.addMeasurePoint(to);
 	}
 
-	const lines = (chat: ChatStore) => chat.map.measurements.map(({ from, to }) => ({ from, to }));
+	const lines = (chat: ChatStore) => chat.map.measurements.map(({ points }) => points);
 	const settle = () => new Promise((resolve) => setTimeout(resolve));
 
 	it('saves a change with the open chat, and shows it again when the chat is reopened', async () => {
@@ -765,7 +766,7 @@ describe('ChatStore measurements (spec 11)', () => {
 		await chat.open(OTHER);
 		expect(chat.map.measurements).toEqual([]);
 		await chat.open(ID); // the server's copy is still null here
-		expect(lines(chat)).toEqual([{ from: P1, to: P2 }]);
+		expect(lines(chat)).toEqual([[P1, P2]]);
 		expect(chat.map.measurements[0].meters).toBeGreaterThan(1000);
 		expect(calls.filter((call) => call.startsWith('save'))).toHaveLength(1); // none on open
 	});
@@ -774,19 +775,19 @@ describe('ChatStore measurements (spec 11)', () => {
 		const { chat, saves } = savedChat();
 		await chat.open(ID);
 		measure(chat);
-		chat.map.startDrag({ kind: 'line', id: chat.map.measurements[0].id, end: 'to' });
+		chat.map.startDrag({ kind: 'line', id: chat.map.measurements[0].id, index: 1 });
 		chat.map.dragTo(P3);
 		chat.map.endDrag(); // waits for the first save
 		await chat.open(OTHER);
 		await chat.open(ID);
-		expect(lines(chat)).toEqual([{ from: P1, to: P3 }]);
+		expect(lines(chat)).toEqual([[P1, P3]]);
 
 		// The queue went on meanwhile: the waiting set goes out for A when the first is done.
 		expect(saves).toHaveLength(1);
 		saves[0].resolve();
 		await settle();
 		expect(saves.map((save) => save.id)).toEqual([ID, ID]);
-		expect(saves[1].measurements.lines).toEqual([{ from: P1, to: P3 }]);
+		expect(saves[1].measurements.lines).toEqual([{ points: [P1, P3] }]);
 	});
 
 	it('sends a burst of changes in at most two saves, the last with the final set', async () => {
@@ -804,12 +805,9 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(saves).toHaveLength(2);
 		expect(saves[1].measurements).toEqual(chat.map.savedMeasurements());
 		expect(saves[1].measurements).toEqual({
-			version: 1,
+			version: 2,
 			scope: `ky:${PARCEL}`,
-			lines: [
-				{ from: P1, to: P3 },
-				{ from: P1, to: P2 }
-			],
+			lines: [{ points: [P1, P3] }, { points: [P1, P2] }],
 			areas: []
 		});
 		saves[1].resolve();
@@ -844,7 +842,7 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(chat.map.measurementsSaveError).toBeNull();
 
 		await chat.open(ID);
-		expect(lines(chat)).toEqual([{ from: P1, to: P2 }]); // the failed set, from this page
+		expect(lines(chat)).toEqual([[P1, P2]]); // the failed set, from this page
 		measure(chat, P3);
 		saves[1].reject(new ApiError(MSG_UNREACHABLE));
 		await settle();
@@ -908,7 +906,7 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(chat.map.measurements).toEqual([]);
 		expect(saves).toHaveLength(2);
 		expect(saves[1].measurements).toEqual({
-			version: 1,
+			version: 2,
 			scope: `ky:${UNIT_B}`,
 			lines: [],
 			areas: []
@@ -924,17 +922,26 @@ describe('ChatStore measurements (spec 11)', () => {
 	});
 
 	it('restores from the server in a fresh store, and saves nothing on opening', async () => {
-		const line = { id: 1, from: P1, to: P2, meters: 0 };
+		const line = { ...makeLine(1, [P1, P2]), meters: 0 };
 		const server = toSaved(`ky:${PARCEL}`, [line], []);
 		const { chat, saves } = savedChat(JSON.parse(JSON.stringify(server)));
 		await chat.open(ID);
-		expect(lines(chat)).toEqual([{ from: P1, to: P2 }]);
+		expect(lines(chat)).toEqual([[P1, P2]]);
 		expect(chat.map.measurements[0].meters).toBeGreaterThan(1000); // measured again
 		expect(saves).toEqual([]);
 	});
 
+	it('restores a chat saved before spec 12 (version 1) from the server', async () => {
+		const server = { version: 1, scope: `ky:${PARCEL}`, lines: [{ from: P1, to: P2 }], areas: [] };
+		const { chat, saves } = savedChat(server);
+		await chat.open(ID);
+		expect(lines(chat)).toEqual([[P1, P2]]);
+		expect(chat.map.measurements[0].meters).toBeGreaterThan(1000);
+		expect(saves).toEqual([]);
+	});
+
 	it('restores nothing from the server for another scope than the map shows', async () => {
-		const server = toSaved(`ky:${UNIT_B}`, [{ id: 1, from: P1, to: P2, meters: 0 }], []);
+		const server = toSaved(`ky:${UNIT_B}`, [makeLine(1, [P1, P2])], []);
 		const { chat, saves } = savedChat(server);
 		await chat.open(ID);
 		expect(chat.map.scope).toBe(`ky:${PARCEL}`);
@@ -950,7 +957,7 @@ describe('ChatStore measurements (spec 11)', () => {
 					[{ content: 'Q' }, { content: 'A' }],
 					[parcelEvent(UNIT_B), parcelEvent()],
 					ID,
-					toSaved(`ky:${PARCEL}`, [{ id: 1, from: P1, to: P2, meters: 0 }], [])
+					toSaved(`ky:${PARCEL}`, [makeLine(1, [P1, P2])], [])
 				)
 			},
 			undefined,
@@ -964,7 +971,7 @@ describe('ChatStore measurements (spec 11)', () => {
 	});
 
 	it('shows nothing after "Eemalda kõik" while that save is on its way', async () => {
-		const server = toSaved(`ky:${PARCEL}`, [{ id: 1, from: P1, to: P2, meters: 0 }], []);
+		const server = toSaved(`ky:${PARCEL}`, [makeLine(1, [P1, P2])], []);
 		const { chat, saves } = savedChat(server);
 		await chat.open(ID);
 		expect(lines(chat)).toHaveLength(1);

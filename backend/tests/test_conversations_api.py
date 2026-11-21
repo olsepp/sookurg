@@ -1,5 +1,6 @@
 """The /api/conversations endpoints, over the in-memory repositories (spec 06 §6)."""
 
+import copy
 import json
 import uuid
 from datetime import datetime
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.db.repo import PLACEHOLDER_ERROR, StoredMessage
+from app.history.measurements import MAX_LINE_POINTS
 from tests.conftest import log_in
 from tests.fakes import FakeDb
 
@@ -280,9 +282,12 @@ def test_database_down_is_503(api: TestClient, fake_db: FakeDb) -> None:
 
 def measured(scope: str = "ky:21401:001:0123") -> dict:
     return {
-        "version": 1,
+        "version": 2,
         "scope": scope,
-        "lines": [{"from": [24.123456789012345, 58.06], "to": [24.52, 58.07]}],
+        "lines": [
+            {"points": [[24.123456789012345, 58.06], [24.52, 58.07]]},
+            {"points": [[24.51, 58.06], [24.515, 58.063], [24.52, 58.07]]},
+        ],
         "areas": [{"points": [[24.51, 58.06], [24.52, 58.06], [24.52, 58.07]]}],
     }
 
@@ -302,7 +307,7 @@ def test_put_measurements_then_open(api: TestClient, fake_db: FakeDb) -> None:
     assert (response.status_code, response.content) == (204, b"")
     body = api.get(f"/api/conversations/{conv.id}").json()
     assert body["measurements"] == measured()
-    assert body["measurements"]["lines"][0]["from"][0] == 24.123456789012345
+    assert body["measurements"]["lines"][0]["points"][0][0] == 24.123456789012345
 
     # Overwritten by the next set; the empty set stores none.
     api.put(measurements_url(conv.id), json={**measured(), "lines": []})
@@ -338,11 +343,24 @@ def test_put_measurements_missing_or_malformed_id_is_404(api: TestClient, fake_d
         b"",
         b"not json",
         b"[]",
-        b'{"version": 2, "scope": "ky:A", "lines": [], "areas": []}',
-        b'{"version": 1, "scope": "ky:A", "lines": [{"from": [NaN, 58], "to": [24, 58]}], '
+        b'{"version": 1, "scope": "ky:A", "lines": [], "areas": []}',
+        b'{"version": 1, "scope": "ky:A", "lines": [{"from": [24, 58], "to": [25, 58]}], '
         b'"areas": []}',
+        b'{"version": 3, "scope": "ky:A", "lines": [], "areas": []}',
+        b'{"version": 2, "scope": "ky:A", "lines": [{"points": [[NaN, 58], [24, 58]]}], '
+        b'"areas": []}',
+        b'{"version": 2, "scope": "ky:A", "lines": [{"points": [[24, 58]]}], "areas": []}',
     ],
-    ids=["empty", "not json", "array", "version 2", "NaN"],
+    ids=[
+        "empty",
+        "not json",
+        "array",
+        "version 1",
+        "version 1 line",
+        "version 3",
+        "NaN",
+        "1 point",
+    ],
 )
 def test_put_bad_measurements_is_422(api: TestClient, fake_db: FakeDb, body: bytes) -> None:
     user = log_in(api, fake_db)
@@ -371,7 +389,8 @@ def border_with(**changes: object) -> dict:
 @pytest.mark.parametrize(
     "change",
     [
-        {"lines": [{"from": [24.5, 58.0], "to": [24.6, 58.1]}] * 6},
+        {"lines": [{"points": [[24.5, 58.0], [24.6, 58.1]]}] * 6},
+        {"lines": [{"points": [[24.5 + i / 1000, 58.0] for i in range(MAX_LINE_POINTS + 1)]}]},
         {"areas": [{"points": [[24.5, 58.0], [24.6, 58.0], [24.6, 58.1]]}] * 4},
         {"areas": [{"points": [[24.5, 58.0], [24.6, 58.0]]}]},
         border_with(direction="around"),
@@ -380,7 +399,17 @@ def border_with(**changes: object) -> dict:
         {"scope": "kuskil"},
         {"meters": 12},
     ],
-    ids=["lines", "areas", "points", "direction", "edge", "fraction", "scope", "extra key"],
+    ids=[
+        "lines",
+        "line points",
+        "areas",
+        "points",
+        "direction",
+        "edge",
+        "fraction",
+        "scope",
+        "extra key",
+    ],
 )
 def test_put_measurements_outside_the_shape_is_422(
     api: TestClient, fake_db: FakeDb, change: dict
@@ -478,3 +507,26 @@ def test_measurements_stay_while_a_stand_highlight_keeps_the_property(
     api.put(measurements_url(conv.id), json=measured("kinnistu:641740"))
     body = api.get(f"/api/conversations/{conv.id}").json()
     assert body["measurements"] == measured("kinnistu:641740")
+
+
+def test_a_line_of_max_points_is_stored(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id, "Katastriüksus", saved_turns())
+    points = [[24.5 + i / 1000, 58.0 + (i % 2) / 1000] for i in range(MAX_LINE_POINTS)]
+    body = {**measured(), "lines": [{"points": points}]}
+    assert api.put(measurements_url(conv.id), json=body).status_code == 204
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] == body
+
+
+def test_a_stored_version_1_object_is_returned_unchanged(api: TestClient, fake_db: FakeDb) -> None:
+    """Chats saved before spec 12 keep their version 1 object; the frontend reads it."""
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id, "Katastriüksus", saved_turns())
+    old = {
+        "version": 1,
+        "scope": "ky:21401:001:0123",
+        "lines": [{"from": [24.123456789012345, 58.06], "to": [24.52, 58.07]}],
+        "areas": [{"points": [[24.51, 58.06], [24.52, 58.06], [24.52, 58.07]]}],
+    }
+    fake_db.conversations[conv.id].measurements = copy.deepcopy(old)
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] == old

@@ -25,14 +25,33 @@ export const MAX_MEASUREMENTS = 5;
 /** How many finished areas the map holds at once. */
 export const MAX_AREAS = 3;
 
-/** One finished line. */
+/** How many points a line can have (spec 12 §4.3). Mirrored by the backend's `MAX_LINE_POINTS`. */
+export const MAX_LINE_POINTS = 100;
+
+/**
+ * One finished line, drawn by either line tool: a straight line has 2 points, a multi-point
+ * line 2 or more (spec 12 §4.1).
+ */
 export interface Measurement {
 	/** Unique while the map state lives, for list keys; not shown. */
 	id: number;
-	from: LonLat;
-	to: LonLat;
-	/** The distance on the ground. */
+	/** The points in drawing order, at least 2. */
+	points: LonLat[];
+	/** Each segment's length on the ground: point i to i + 1. */
+	segments: number[];
+	/** The total: the sum of `segments`. */
 	meters: number;
+}
+
+/** A line through `points`: its segments and total measured. */
+export function makeLine(id: number, points: readonly LonLat[]): Measurement {
+	const segments = points.slice(1).map((point, i) => distanceMeters(points[i], point));
+	return {
+		id,
+		points: [...points],
+		segments,
+		meters: segments.reduce((sum, length) => sum + length, 0)
+	};
 }
 
 /** One finished area: a closed outline whose sides don't cross. */
@@ -267,8 +286,8 @@ function toLonLatPair(coordinate: ViewCoordinate): LonLat {
 /** Everything measured on the map: what a dragged point changes. */
 export interface Sketch {
 	measurements: readonly Measurement[];
-	/** The first point of the line being drawn. */
-	measureStart: LonLat | null;
+	/** The points of the line being drawn (either line tool), empty when none is. */
+	linePoints: readonly LonLat[];
 	areas: readonly AreaMeasurement[];
 	/** The points of the area being drawn. */
 	areaPoints: readonly LonLat[];
@@ -276,10 +295,10 @@ export interface Sketch {
 
 /** One point that can be dragged. */
 export type PointHandle =
-	/** One end of a finished line. */
-	| { kind: 'line'; id: number; end: 'from' | 'to' }
-	/** The first point of the line being drawn. */
-	| { kind: 'start' }
+	/** A point of a finished line. */
+	| { kind: 'line'; id: number; index: number }
+	/** A point of the line being drawn. */
+	| { kind: 'lineDrawing'; index: number }
 	/** A corner of a finished ordinary area. */
 	| { kind: 'area'; id: number; index: number }
 	/** A drawn point of a border area (the outline's corners have no handle). */
@@ -288,8 +307,8 @@ export type PointHandle =
 	| { kind: 'drawing'; index: number };
 
 /**
- * `sketch` with the point `handle` moved to `to`, its lengths and areas measured again.
- * `valid` is false when the move makes an area's sides cross (the area being drawn: its
+ * `sketch` with the point `handle` moved to `to`, its lengths and areas measured again. A
+ * line's move is always valid (a line may cross itself). `valid` is false when the move makes an area's sides cross (the area being drawn: its
  * sides so far); the moved sketch is still returned, to show it. Null if there is no such
  * point.
  *
@@ -303,14 +322,15 @@ export function movePoint(
 	to: LonLat
 ): { sketch: Sketch; valid: boolean } | null {
 	switch (handle.kind) {
-		case 'start':
-			if (sketch.measureStart === null) return null;
-			return { sketch: { ...sketch, measureStart: to }, valid: true };
+		case 'lineDrawing': {
+			if (handle.index >= sketch.linePoints.length) return null;
+			const linePoints = replaced(sketch.linePoints, handle.index, to);
+			return { sketch: { ...sketch, linePoints }, valid: true };
+		}
 		case 'line': {
 			const line = sketch.measurements.find((l) => l.id === handle.id);
-			if (!line) return null;
-			const ends = { from: line.from, to: line.to, [handle.end]: to };
-			const moved = { ...line, ...ends, meters: distanceMeters(ends.from, ends.to) };
+			if (!line || handle.index >= line.points.length) return null;
+			const moved = makeLine(line.id, replaced(line.points, handle.index, to));
 			const measurements = sketch.measurements.map((l) => (l === line ? moved : l));
 			return { sketch: { ...sketch, measurements }, valid: true };
 		}

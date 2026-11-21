@@ -2,9 +2,10 @@ import { fromLonLat } from 'ol/proj';
 import { describe, expect, it } from 'vitest';
 import {
 	closeAlong,
-	distanceMeters,
 	makeArea,
 	makeBorderArea,
+	makeLine,
+	MAX_LINE_POINTS,
 	movePoint,
 	outlinesOf,
 	snap,
@@ -50,8 +51,11 @@ function on(point: LonLat) {
 }
 
 function line(id: number, from: LonLat, to: LonLat): Measurement {
-	return { id, from, to, meters: distanceMeters(from, to) };
+	return makeLine(id, [from, to]);
 }
+
+/** A line through 4 points, from S along the stand to N. */
+const PATH: LonLat[] = [S, M, [26.006, 58.007], N];
 
 /** A border area along the stand through `drawn` (first on S, last on N), the given side. */
 function borderArea(id: number, drawn: LonLat[], side = 0): AreaMeasurement {
@@ -79,13 +83,14 @@ function withoutIds<T extends { id: number }>(items: readonly T[]) {
 }
 
 describe('toSaved', () => {
-	it('keeps only the geometry: line ends, corners, a border area’s drawn points', () => {
+	it('keeps only the geometry: line points, corners, a border area’s drawn points', () => {
 		const border = borderArea(2, [S, M, N]);
-		const saved = toSaved(SCOPE, [line(1, S, N)], [makeArea(1, SQUARE), border]);
+		const lines = [line(1, S, N), makeLine(3, PATH)];
+		const saved = toSaved(SCOPE, lines, [makeArea(1, SQUARE), border]);
 		expect(saved).toEqual({
-			version: 1,
+			version: 2,
 			scope: SCOPE,
-			lines: [{ from: S, to: N }],
+			lines: [{ points: [S, N] }, { points: PATH }],
 			areas: [
 				{ points: SQUARE },
 				{
@@ -106,10 +111,10 @@ describe('toSaved', () => {
 
 describe('fromSaved', () => {
 	it('rebuilds the same lengths and areas through JSON, border areas included', () => {
-		const lines = [line(1, S, N), line(2, M, [26.2, 58.3])];
+		const lines = [line(1, S, N), line(2, M, [26.2, 58.3]), makeLine(4, PATH)];
 		// A border area whose end was dragged along the ring: an end between two corners.
 		const dragged = movePoint(
-			{ measurements: [], measureStart: null, areas: [borderArea(3, [S, N], 1)], areaPoints: [] },
+			{ measurements: [], linePoints: [], areas: [borderArea(3, [S, N], 1)], areaPoints: [] },
 			{ kind: 'border', id: 3, index: 1 },
 			[26.0037123456789, 58.0102]
 		)!;
@@ -119,7 +124,34 @@ describe('fromSaved', () => {
 
 		const restored = fromSaved(roundTrip(toSaved(SCOPE, lines, areas)), counter())!;
 		expect(withoutIds(restored.measurements)).toEqual(withoutIds(lines));
+		expect(restored.measurements[2].segments).toEqual(lines[2].segments);
+		expect(restored.measurements[2].meters).toBe(lines[2].meters);
 		expect(withoutIds(restored.areas)).toEqual(withoutIds(areas));
+	});
+
+	it('reads version 1: lines as their ends, areas as before', () => {
+		const v2 = toSaved(SCOPE, [], [makeArea(1, SQUARE), borderArea(2, [S, M, N])]);
+		const v1 = {
+			...v2,
+			version: 1,
+			lines: [
+				{ from: S, to: N },
+				{ from: M, to: S }
+			]
+		};
+		const restored = fromSaved(roundTrip(v1 as unknown as SavedMeasurements), counter())!;
+		expect(withoutIds(restored.measurements)).toEqual(withoutIds([line(1, S, N), line(2, M, S)]));
+		expect(withoutIds(restored.areas)).toEqual(withoutIds(fromSaved(v2, counter())!.areas));
+		expect(restored.areas).toHaveLength(2);
+	});
+
+	it.each<[string, unknown]>([
+		['points', { points: [S, N] }],
+		['an end missing', { from: S }],
+		['a non-finite end', { from: S, to: [NaN, 58] }]
+	])('drops a bad version 1 line and keeps the rest: %s', (_, bad) => {
+		const raw = { version: 1, scope: SCOPE, lines: [{ from: S, to: N }, bad], areas: [] };
+		expect(fromSaved(raw, counter())!.measurements.map((l) => l.points)).toEqual([[S, N]]);
 	});
 
 	it('gives new ids from nextId', () => {
@@ -133,7 +165,7 @@ describe('fromSaved', () => {
 		expect(fromSaved(toSaved(SCOPE, [], []), counter())).toEqual({ measurements: [], areas: [] });
 	});
 
-	it.each([null, undefined, 'x', 1, [], { version: 1, scope: SCOPE, lines: [] }])(
+	it.each([null, undefined, 'x', 1, [], { version: 2, scope: SCOPE, lines: [] }])(
 		'gives null for something that is not a stored set: %j',
 		(raw) => {
 			expect(fromSaved(raw, counter())).toBeNull();
@@ -142,7 +174,9 @@ describe('fromSaved', () => {
 
 	it('gives null for an unknown version or a missing scope', () => {
 		const saved = toSaved(SCOPE, [line(1, S, N)], []);
-		expect(fromSaved({ ...saved, version: 2 }, counter())).toBeNull();
+		expect(fromSaved({ ...saved, version: 3 }, counter())).toBeNull();
+		expect(fromSaved({ ...saved, version: 0 }, counter())).toBeNull();
+		expect(fromSaved({ ...saved, version: '2' }, counter())).toBeNull();
 		expect(fromSaved({ ...saved, scope: null }, counter())).toBeNull();
 		expect(fromSaved({ ...saved, lines: {} }, counter())).toBeNull();
 	});
@@ -150,21 +184,32 @@ describe('fromSaved', () => {
 	const good = toSaved(SCOPE, [line(1, S, N)], [makeArea(1, SQUARE)]);
 	const goodLine = good.lines[0];
 
+	const along = (n: number): LonLat[] =>
+		Array.from({ length: n }, (_, i): LonLat => [26 + i / 10_000, 58 + (i % 2) / 10_000]);
+
 	it.each<[string, unknown]>([
 		['not an object', 'S–N'],
-		['an end missing', { from: S }],
-		['a non-finite coordinate', { from: S, to: [Infinity, 58] }],
-		['NaN', { from: [NaN, 58], to: N }],
-		['a string coordinate', { from: S, to: ['26', '58'] }],
-		['three numbers', { from: S, to: [26, 58, 0] }]
+		['no points', {}],
+		['points not a list', { points: S }],
+		['1 point', { points: [S] }],
+		['a non-finite point', { points: [S, M, [Infinity, 58], N] }],
+		['NaN', { points: [[NaN, 58], N] }],
+		['a string coordinate', { points: [S, ['26', '58']] }],
+		['three numbers', { points: [S, [26, 58, 0]] }],
+		['the version 1 shape', { from: S, to: N }],
+		['more than MAX_LINE_POINTS', { points: along(MAX_LINE_POINTS + 1) }]
 	])('drops a bad line and keeps the rest: %s', (_, bad) => {
 		const raw = { ...good, lines: [goodLine, bad, goodLine] };
 		const restored = fromSaved(raw, counter())!;
-		expect(restored.measurements.map(({ from, to }) => ({ from, to }))).toEqual([
-			goodLine,
-			goodLine
-		]);
+		expect(restored.measurements.map(({ points }) => ({ points }))).toEqual([goodLine, goodLine]);
 		expect(restored.areas).toHaveLength(1);
+	});
+
+	it('keeps a line of MAX_LINE_POINTS points', () => {
+		const raw = { ...good, lines: [{ points: along(MAX_LINE_POINTS) }] };
+		const [restored] = fromSaved(raw, counter())!.measurements;
+		expect(restored.points).toHaveLength(MAX_LINE_POINTS);
+		expect(restored.segments).toHaveLength(MAX_LINE_POINTS - 1);
 	});
 
 	const border = toSaved(SCOPE, [], [borderArea(1, [S, M, N])]).areas[0] as {

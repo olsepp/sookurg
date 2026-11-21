@@ -253,7 +253,7 @@ describe('MapPanel', () => {
 		const area = page.getByRole('region', { name: 'Kaart' });
 		const { width, height } = area.element().getBoundingClientRect();
 		await area.click({ position: { x: width / 2 - 40, y: height - 60 } });
-		await expect.poll(() => map.measureStart).not.toBeNull();
+		await expect.poll(() => map.linePoints.length).toBe(1);
 		await expect.element(page.getByText('Klõpsa lõpp-punkti.')).toBeVisible();
 		await area.click({ position: { x: width / 2 + 40, y: height - 60 } });
 		await expect.poll(() => map.measurements.length).toBe(1);
@@ -350,7 +350,7 @@ describe('MapPanel', () => {
 		map.addMeasurePoint([26, 58]);
 
 		await userEvent.keyboard('{Escape}');
-		expect(map.measureStart).toBeNull();
+		expect(map.linePoints).toEqual([]);
 		expect(map.measurements).toHaveLength(1);
 		expect(closed).toBe(false);
 		await userEvent.keyboard('{Escape}');

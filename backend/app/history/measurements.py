@@ -1,17 +1,23 @@
-"""The measurements saved with a conversation (spec 11 §4): their shape and limits.
+"""The measurements saved with a conversation (spec 11 §4, spec 12 §7): shape and limits.
 
 The frontend (``lib/map/saved.ts``) builds this object from the finished lines and areas on
 the map and rebuilds them from it. The backend checks the shape, the types and the limits
 only, not the geometry (crossings, areas): the frontend checks that on restore.
+
+Version 2 stores each line as its points (2 or more). ``PUT`` accepts version 2 only; objects
+of version 1 (lines as ``from`` / ``to``) stored before spec 12 stay in the database and are
+returned by ``GET`` as they are, and the frontend still reads them.
 """
 
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-# Mirror the frontend's MAX_MEASUREMENTS and MAX_AREAS (lib/map/measure.ts): keep in step.
+# Mirror the frontend's MAX_MEASUREMENTS, MAX_AREAS and MAX_LINE_POINTS (lib/map/measure.ts):
+# keep in step.
 MAX_LINES = 5
 MAX_AREAS = 3
+MAX_LINE_POINTS = 100
 
 MAX_AREA_POINTS = 1000  # far above real use; drawing has no cap
 MAX_RING_CORNERS = 20_000  # a kinnistu boundary can have thousands
@@ -31,8 +37,7 @@ class _Strict(BaseModel):
 
 
 class Line(_Strict):
-    from_: Pair = Field(alias="from")
-    to: Pair
+    points: Annotated[list[Pair], Field(min_length=2, max_length=MAX_LINE_POINTS)]
 
 
 class OrdinaryArea(_Strict):
@@ -67,7 +72,7 @@ class BorderArea(_Strict):
 
 
 class Measurements(_Strict):
-    version: Literal[1]
+    version: Literal[2]
     scope: str
     lines: Annotated[list[Line], Field(max_length=MAX_LINES)]
     areas: Annotated[list[OrdinaryArea | BorderArea], Field(max_length=MAX_AREAS)]
@@ -84,5 +89,5 @@ class Measurements(_Strict):
         return not self.lines and not self.areas
 
     def stored(self) -> dict[str, Any]:
-        """The object to store: as received, with ``from`` under its own name."""
-        return self.model_dump(mode="json", by_alias=True)
+        """The object to store: as received."""
+        return self.model_dump(mode="json")

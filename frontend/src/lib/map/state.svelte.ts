@@ -11,7 +11,7 @@ import {
 import {
 	closeAlong,
 	crossesOutline,
-	distanceMeters,
+	makeLine,
 	makeArea,
 	makeBorderArea,
 	MAX_AREAS,
@@ -191,8 +191,8 @@ export class MapState {
 	 * closed and in the select tool; gone when the scope switches or the user removes them.
 	 */
 	measurements = $state.raw<readonly Measurement[]>([]);
-	/** The first point of the line being drawn; null when none is. */
-	measureStart = $state.raw<LonLat | null>(null);
+	/** The points of the line being drawn, by either line tool; empty when none is. */
+	linePoints = $state.raw<readonly LonLat[]>([]);
 	/**
 	 * The finished areas, oldest first, at most `MAX_AREAS`. Kept and dropped like
 	 * `measurements`.
@@ -449,7 +449,7 @@ export class MapState {
 	/** A tool button. Leaving a measuring tool drops the line or area being drawn. */
 	setTool(tool: MapTool): void {
 		this.tool = tool;
-		if (tool !== 'measure') this.measureStart = null;
+		if (tool !== 'measure') this.linePoints = [];
 		if (tool !== 'area') this.#resetArea();
 	}
 
@@ -458,21 +458,20 @@ export class MapState {
 	 * drawn. A start is ignored while `MAX_MEASUREMENTS` lines are finished.
 	 */
 	addMeasurePoint(point: LonLat): void {
-		const from = this.measureStart;
-		if (from === null) {
-			if (this.canStartMeasurement) this.measureStart = point;
+		const [from] = this.linePoints;
+		if (from === undefined) {
+			if (this.canStartMeasurement) this.linePoints = [point];
 			return;
 		}
-		const id = this.#nextId++;
-		const line = { id, from, to: point, meters: distanceMeters(from, point) };
+		const line = makeLine(this.#nextId++, [from, point]);
 		this.measurements = [...this.measurements, line];
-		this.measureStart = null;
+		this.linePoints = [];
 		this.#onMeasurementsChange();
 	}
 
 	/** Escape while a line is being drawn: drop its first point. */
 	cancelMeasureStart(): void {
-		this.measureStart = null;
+		this.linePoints = [];
 	}
 
 	/** A line's ✕. */
@@ -649,13 +648,13 @@ export class MapState {
 		if (!moved.valid) return false;
 		({
 			measurements: this.measurements,
-			measureStart: this.measureStart,
+			linePoints: this.linePoints,
 			areas: this.areas,
 			areaPoints: this.areaPoints
 		} = moved.sketch);
 		// The first corner of the area being drawn: where it lies now.
 		if (drag.handle.kind === 'drawing' && drag.handle.index === 0) this.areaStartOn = drag.on;
-		// Not `start` or `drawing`: the line or area being drawn isn't saved.
+		// Not `lineDrawing` or `drawing`: the line or area being drawn isn't saved.
 		const { kind } = drag.handle;
 		if (kind === 'line' || kind === 'area' || kind === 'border') this.#onMeasurementsChange();
 		return true;
@@ -746,7 +745,7 @@ export class MapState {
 	/** Every line and area, and the one being drawn, without saving. */
 	#dropMeasurements(): void {
 		this.measurements = [];
-		this.measureStart = null;
+		this.linePoints = [];
 		this.areas = [];
 		this.#resetArea();
 		this.drag = null;
@@ -765,7 +764,7 @@ export class MapState {
 	#measured(): Sketch {
 		return {
 			measurements: this.measurements,
-			measureStart: this.measureStart,
+			linePoints: this.linePoints,
 			areas: this.areas,
 			areaPoints: this.areaPoints
 		};

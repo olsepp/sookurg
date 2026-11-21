@@ -42,7 +42,10 @@
 
 ## Backend
 
-### T1: Saved shape version 2 (§7.2) · *needs nothing*
+### T1: Saved shape version 2 (§7.2) · *needs nothing* · ✅ done
+> `stored()` no longer needs `by_alias` (no aliased field is left). A version 2 object with a
+> version 1 line (`{ from, to }`) is refused too, as is version 3. 13 new or changed
+> validation cases and 6 new API cases (backend: 771 passed, 18 Postgres skipped).
 - `history/measurements.py`:
   - `version: Literal[2]`;
   - `Line` becomes `points: list[Pair]`, 2 to `MAX_LINE_POINTS`;
@@ -59,7 +62,10 @@
 
 ## Frontend
 
-### T2: One kind of line in `measure.ts` (§4.1, §4.3, §4.4) · *needs nothing*
+### T2: One kind of line in `measure.ts` (§4.1, §4.3, §4.4) · *needs nothing* · ✅ done
+> `addMeasurePoint` / `cancelMeasureStart` keep their names until T4. `MapPanel` already
+> draws a finished line through all its points, with a handle on each, and gives the line
+> being drawn `lineDrawing` handles. A line's move to an index past its points gives null.
 - `Measurement` gets `points`, `segments` and `meters`; `from` / `to` go away. Add
   `makeLine(id, points)` and `MAX_LINE_POINTS = 100`.
 - `Sketch.measureStart` becomes `linePoints: readonly LonLat[]`.
@@ -75,7 +81,10 @@
     a middle and the last index, and for `lineDrawing`; a missing id or index gives null;
   - update the existing tests that use `from` / `to`, `measureStart` or `{ kind: 'start' }`.
 
-### T3: `saved.ts` version 2 (§7.1) · *needs T2*
+### T3: `saved.ts` version 2 (§7.1) · *needs T2* · ✅ done
+> Done together with T2. A version 2 line in the version 1 shape is dropped, and a version
+> given as a string (`'2'`) gives null. Not asked: a `ChatStore` test that restores a
+> version 1 object from the server (the old-chat path). Frontend: 427 tests.
 - `SAVED_VERSION = 2`; `SavedLine = { points: LonLat[] }`.
 - `fromSaved` reads version 1 (`{ from, to }` → `makeLine(id, [from, to])`) and version 2 (2
   to `MAX_LINE_POINTS` valid points, else the line is dropped). Anything else gives null.

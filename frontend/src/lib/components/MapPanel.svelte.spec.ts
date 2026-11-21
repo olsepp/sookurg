@@ -514,6 +514,36 @@ describe('MapPanel', () => {
 			expect(map.tool).toBe('select');
 		});
 
+		it.each([
+			['Vali', 'Mõõda pindala'],
+			['Mõõda pindala', 'Vali']
+		] as const)(
+			'with the menu open, from %s to %s: the block goes straight there, not back first',
+			async (from, to) => {
+				const map = new MapState(noStands, noStands, nothingNear);
+				await panel(map);
+				const start = page.getByRole('button', { name: from });
+				await start.click();
+				await button().click();
+				await expect.element(start).toHaveAttribute('aria-pressed', 'false');
+
+				// Every time the start button is pressed again on the way.
+				let pressedAgain = 0;
+				const observer = new MutationObserver(() => {
+					if (start.element().getAttribute('aria-pressed') === 'true') pressedAgain++;
+				});
+				observer.observe(start.element(), { attributeFilter: ['aria-pressed'] });
+				await page.getByRole('button', { name: to }).click();
+				await expect
+					.element(page.getByRole('button', { name: to }))
+					.toHaveAttribute('aria-pressed', 'true');
+				observer.disconnect();
+				expect(pressedAgain).toBe(0);
+				await expect.element(menu()).not.toBeInTheDocument();
+				expect(map.tool).toBe(to === 'Vali' ? 'select' : 'area');
+			}
+		);
+
 		it('presses the distance button while either line tool is on', async () => {
 			const map = new MapState(noStands, noStands, nothingNear);
 			await panel(map);

@@ -247,10 +247,14 @@
 		rows[(at + step + rows.length) % rows.length]?.focus();
 	}
 
-	/** A press outside the menu and the distance button closes the menu. */
+	/**
+	 * A press outside the tool bar (its buttons and the menu) closes the menu. A press on
+	 * another tool button is left to its click, which closes the menu and switches the tool
+	 * at once: closing on the press would move the green block back first.
+	 */
 	function onpointerdowncapture(event: PointerEvent) {
-		if (!lineMenuOpen || !(event.target instanceof Element)) return;
-		if (event.target.closest('[role="menu"], [aria-haspopup="menu"]')) return;
+		if (!lineMenuOpen || !(event.target instanceof Node)) return;
+		if (toolBar?.contains(event.target)) return;
 		lineMenuOpen = false;
 	}
 

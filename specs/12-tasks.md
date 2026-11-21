@@ -177,6 +177,9 @@
 > now pick "Sirgjoon" from the menu (`pickLineTool`). 6 new tests; frontend 449.
 > Afterwards (Oliver, 2026-11-21): the green block moves to the distance button as soon as
 > the menu opens, and back when it closes without a pick (spec §5.1 updated).
+> A press on another tool button no longer closes the menu itself: its click does, in the
+> same step as the tool switch, so the block slides straight there (it went back to the
+> start tool first).
 - `SegmentedControl`: an option `popup?: boolean` (`aria-haspopup="menu"`) and a prop
   `expanded?: T | null` (`aria-expanded` on that option). Other uses don't change.
 - `MapPanel`:

@@ -100,7 +100,10 @@
     returns may stay version 1: they test the old-chat path. The backend's
     `test_repo_contract.py` stores any dict and needs no change.
 
-### T4: The multi-point line tool in `MapState` (§4.2, §4.3, §5.1, §6.2, §8) · *needs T2*
+### T4: The multi-point line tool in `MapState` (§4.2, §4.3, §5.1, §6.2, §8) · *needs T2* · ✅ done
+> `setTool` drops the line being drawn only when the tool changes: picking the tool that is
+> already on keeps it, as re-selecting the area tool always did. `finishLine()` returns
+> whether it finished. 10 new tests.
 - `MapTool` gets `'path'`.
 - `lineTool` (default `'measure'`), kept through `clear()` and scope switches, and
   `chooseLineTool(tool)`.
@@ -127,7 +130,14 @@
   - `endDrag` of a middle point of a finished line re-measures it and fires the callback;
   - the existing straight line tests use `linePoints`.
 
-### T5: Drawing, keys and the box in `MapPanel` (§6.1–6.5) · *needs T4*
+### T5: Drawing, keys and the box in `MapPanel` (§6.1–6.5) · *needs T4* · ✅ done
+> Not as in the spec: a finished line's total sits just above its highest point, not at its
+> last point (Oliver, 2026-11-21; spec §10.1 updated). The totals (finished and at the
+> pointer) sit 20 px above their point, so the point or crosshair stays visible. While
+> drawing, the total at the pointer shows from 2 placed points: with 1 it would repeat the
+> dashed segment's length. A click on the only point does nothing. Enter is ignored on
+> buttons, links and menu rows (`onControl`). A test checks that Enter still finishes after
+> clicking points on the map (the focus leaves the tool buttons). 6 new tests; frontend 443.
 - Clicks in `path`: a click within `SNAP_PIXELS` of the last point finishes the line
   (`finishLine()`); any other click adds a snapped point. Clicks in `measure` work as today.
 - `drawDraft` in `path`:

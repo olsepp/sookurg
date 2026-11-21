@@ -183,7 +183,7 @@ the panel.
   points as handles.
   - Each segment's length at its middle, in the side-length label style of areas
     (`measureLabel`).
-  - The total at the last point, in the stronger area-label style (`areaLabel`: white bold
+  - The total just above the line's highest point (decided 2026-11-21, §10), in the stronger area-label style (`areaLabel`: white bold
     text on `MEASURE_COLOR`), as "≈ 412 m". It comes after the line's number when there are
     several lines ("3 · 412 m").
   - **A 2-point line** has one label only: the total, at its middle with its number, as
@@ -317,7 +317,8 @@ pixels), as `closesArea` is today. The panel then calls `finishLine()`.
 Each has a default the implementation follows.
 
 1. **Where the total sits on a finished line:** at the last point (default). The middle of a
-   winding line can be far from the line itself.
+   winding line can be far from the line itself. *Decided (Oliver, 2026-11-21): just above
+   the line's highest point, so it reads as the whole line's and stays next to it.*
 2. **A tool switch while drawing a multi-point line:** drops it (default), as for areas.
    Finishing it instead would keep work, but would surprise a user who switched to get
    rid of it.

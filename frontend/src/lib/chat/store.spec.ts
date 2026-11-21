@@ -749,8 +749,8 @@ describe('ChatStore measurements (spec 11)', () => {
 	/** Draw a line from P1 to `to`. */
 	function measure(chat: ChatStore, to = P2) {
 		chat.map.setTool('measure');
-		chat.map.addMeasurePoint(P1);
-		chat.map.addMeasurePoint(to);
+		chat.map.addLinePoint(P1);
+		chat.map.addLinePoint(to);
 	}
 
 	const lines = (chat: ChatStore) => chat.map.measurements.map(({ points }) => points);

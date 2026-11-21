@@ -39,7 +39,9 @@
 		distanceMeters,
 		formatArea,
 		formatDistance,
+		makeLine,
 		MAX_AREAS,
+		MAX_LINE_POINTS,
 		MAX_MEASUREMENTS,
 		MEASURE_UNITS,
 		ON_OUTLINE,
@@ -594,17 +596,22 @@
 				overflow: true
 			})
 		});
+		// The stronger label of an area or a line's total: white bold text on the measuring colour.
+		const strongText = {
+			font: '700 13px system-ui, sans-serif',
+			fill: new Fill({ color: '#ffffff' }),
+			backgroundFill: new Fill({ color: MEASURE_COLOR }),
+			padding: [4, 7, 3, 7],
+			overflow: true
+		};
 		// The area, at a point inside the outline (the centre of a concave area can be outside).
 		const areaLabel = new Style({
 			geometry: (feature) => (feature.getGeometry() as Polygon).getInteriorPoint(),
-			text: new Text({
-				font: '700 13px system-ui, sans-serif',
-				fill: new Fill({ color: '#ffffff' }),
-				backgroundFill: new Fill({ color: MEASURE_COLOR }),
-				padding: [4, 7, 3, 7],
-				overflow: true
-			})
+			text: new Text(strongText)
 		});
+		// A multi-point line's total (spec 12 §6.3), on a point: the line's highest point, or the
+		// pointer while drawing. Just above it, so the point or the crosshair stays visible.
+		const totalLabel = new Style({ text: new Text({ ...strongText, offsetY: -20 }) });
 		/** `label` showing `value`, after the feature's number in the list if it has one. */
 		function labelled(label: Style, feature: FeatureLike, value: string): Style {
 			const n = feature.get('n');
@@ -637,8 +644,14 @@
 					return [...shape, labelled(areaLabel, feature, formatArea(feature.get('m2'), unit))];
 				}
 				case 'side':
-					// A finished area's side: the outline is the area's, only the length here.
+					// A finished area's side or a multi-point line's segment: the outline is the
+					// area's or the line's, only the length here.
 					return labelled(measureLabel, feature, formatDistance(feature.get('meters'), unit));
+				case 'path':
+					// A finished multi-point line: its lengths are on its segments and its end.
+					return measureLine;
+				case 'total':
+					return labelled(totalLabel, feature, formatDistance(feature.get('meters'), unit));
 			}
 			const draft = feature.get('draft');
 			const line = feature.get('blocked')
@@ -675,6 +688,15 @@
 			const b = created.getPixelFromCoordinate(fromLonLat(other));
 			if (!a || !b) return false;
 			return Math.hypot(a[0] - b[0], a[1] - b[1]) <= SNAP_PIXELS;
+		}
+
+		/**
+		 * A click at `coordinate` (view) is on the last point of the multi-point line being
+		 * drawn: it finishes the line (with 2 points or more), and never adds a point there.
+		 */
+		function onLastLinePoint(coordinate: number[]): boolean {
+			const last = map.linePoints.at(-1);
+			return map.tool === 'path' && last !== undefined && near(coordinate, last);
 		}
 
 		/** A click at `coordinate` (view) would close the area being drawn. */
@@ -772,6 +794,40 @@
 							meters: distanceMeters(from, lonLat(end))
 						})
 					);
+				}
+			} else if (
+				at &&
+				map.tool === 'path' &&
+				(map.linePoints.length > 0 || map.canStartMeasurement)
+			) {
+				const points = map.linePoints;
+				const last = points.at(-1);
+				if (last && onLastLinePoint(at)) {
+					// A click would finish the line: the ring on its last point, no dashed segment.
+					draftSource.addFeature(
+						new Feature({ geometry: new Point(fromLonLat(last)), kind: 'snap' })
+					);
+				} else {
+					snapped = snapAt(at, altHeld);
+					const end = snapped?.point ?? at;
+					if (last) {
+						const meters = distanceMeters(last, lonLat(end));
+						draftSource.addFeature(
+							new Feature({
+								geometry: new LineString([fromLonLat(last), end]),
+								draft: true,
+								meters
+							})
+						);
+						// The total so far at the pointer. With one placed point it would be the dashed
+						// segment's own length again: shown once, as a straight line's.
+						if (points.length > 1) {
+							const total = makeLine(0, points).meters + meters;
+							draftSource.addFeature(
+								new Feature({ geometry: new Point(end), kind: 'total', meters: total })
+							);
+						}
+					}
 				}
 			} else if (at && map.tool === 'area' && (map.areaPoints.length > 0 || map.canStartArea)) {
 				const points = map.areaPoints;
@@ -990,7 +1046,7 @@
 			}
 			// No crosshair once the lines or areas are full: a click would do nothing.
 			const placing =
-				map.tool === 'measure'
+				map.tool === 'measure' || map.tool === 'path'
 					? map.linePoints.length > 0 || map.canStartMeasurement
 					: map.areaPoints.length > 0 || map.canStartArea;
 			return placing ? 'crosshair' : '';
@@ -1024,10 +1080,15 @@
 		);
 
 		created.on('singleclick', (event) => {
-			if (map.tool === 'measure') {
+			if (map.tool === 'measure' || map.tool === 'path') {
+				// On the last point of a multi-point line: finish it (spec 12 §6.1).
+				if (onLastLinePoint(event.coordinate)) {
+					map.finishLine();
+					return;
+				}
 				// Snapped here too: a tap comes without a pointer move before it.
 				const snapped = snapAt(event.coordinate, altKey(event));
-				map.addMeasurePoint(lonLat(snapped?.point ?? event.coordinate));
+				map.addLinePoint(lonLat(snapped?.point ?? event.coordinate));
 				return;
 			}
 			if (map.tool === 'area') {
@@ -1164,16 +1225,39 @@
 			const crossing = map.dragBlocked ? map.drag?.handle : undefined;
 
 			const severalLines = measurements.length > 1;
-			measurements.forEach(({ id, points, meters }, index) => {
+			measurements.forEach(({ id, points, segments, meters }, index) => {
 				const view = points.map((p) => fromLonLat(p));
 				const n = severalLines ? index + 1 : null;
-				measureSource.addFeature(new Feature({ geometry: new LineString(view), meters, n }));
+				const geometry = new LineString(view);
+				if (points.length === 2) {
+					// A straight line: one label, its total at the middle (spec 12 §6.3).
+					measureSource.addFeature(new Feature({ geometry, meters, n }));
+				} else {
+					// Each segment's length at its middle, the total above the line's highest point:
+					// above the line, yet never away from it as a winding line's centre can be.
+					measureSource.addFeature(new Feature({ geometry, kind: 'path' }));
+					segments.forEach((length, i) => {
+						const segment = new LineString([view[i], view[i + 1]]);
+						measureSource.addFeature(
+							new Feature({ geometry: segment, kind: 'side', meters: length })
+						);
+					});
+					const top = new Point(view.reduce((high, p) => (p[1] > high[1] ? p : high)));
+					measureSource.addFeature(new Feature({ geometry: top, kind: 'total', meters, n }));
+				}
 				measureSource.addFeatures(
 					view.map((corner, i) => point(corner, { kind: 'line', id, index: i }))
 				);
 			});
+			// The line being drawn: its segments so far, with their lengths, and its points.
+			const placed = linePoints.map((p) => fromLonLat(p));
+			for (let i = 1; i < placed.length; i++) {
+				const geometry = new LineString([placed[i - 1], placed[i]]);
+				const meters = distanceMeters(linePoints[i - 1], linePoints[i]);
+				measureSource.addFeature(new Feature({ geometry, meters }));
+			}
 			measureSource.addFeatures(
-				linePoints.map((p, i) => point(fromLonLat(p), { kind: 'lineDrawing', index: i }))
+				placed.map((corner, i) => point(corner, { kind: 'lineDrawing', index: i }))
 			);
 
 			const severalAreas = areas.length > 1;
@@ -1302,6 +1386,12 @@
 	}
 
 	const drawingArea = $derived(map.tool === 'area' && map.areaPoints.length > 0);
+	/** A line is being drawn, by either line tool. */
+	const drawingLine = $derived(
+		(map.tool === 'measure' || map.tool === 'path') && map.linePoints.length > 0
+	);
+	/** The total of the multi-point line being drawn, its placed points only (spec 12 §6.4). */
+	const drawnLength = $derived(makeLine(0, map.sketch.linePoints).meters);
 
 	/** Backspace in the area tool: drop the last point (while choosing a side: the line's end). */
 	function undoAreaPoint() {
@@ -1332,18 +1422,40 @@
 		);
 	}
 
+	/** The key goes to a button, link or menu row, which acts on Enter itself. */
+	function onControl(event: KeyboardEvent): boolean {
+		const target = event.target;
+		return (
+			target instanceof Element &&
+			target.closest('button, a[href], [role="button"], [role^="menuitem"]') !== null
+		);
+	}
+
 	function onkeydown(event: KeyboardEvent) {
 		if (event.key === 'Backspace') {
-			if (!drawingArea || map.drag || typing(event)) return;
+			if (map.drag || typing(event)) return;
+			if (map.tool === 'path' && drawingLine) {
+				event.preventDefault();
+				map.undoLinePoint();
+			} else if (drawingArea) {
+				event.preventDefault();
+				undoAreaPoint();
+			}
+			return;
+		}
+		if (event.key === 'Enter') {
+			// Finishes a multi-point line (spec 12 §6.2); not Enter on "Katkesta" or in the chat.
+			if (map.tool !== 'path' || !drawingLine || map.drag) return;
+			if (typing(event) || onControl(event)) return;
 			event.preventDefault();
-			undoAreaPoint();
+			map.finishLine();
 			return;
 		}
 		if (event.key !== 'Escape') return;
 		// A dragged point first (back where it was), then a line or area being drawn, then the
 		// popup, the panel on the next Escape.
 		if (map.drag) map.cancelDrag();
-		else if (map.tool === 'measure' && map.linePoints.length > 0) map.cancelMeasureStart();
+		else if (drawingLine) map.cancelLine();
 		else if (drawingArea) cancelArea();
 		else if (popup || protectionPopup) closePopup();
 		else onclose();
@@ -1531,7 +1643,13 @@
 								{#each map.sketch.measurements as line, index (line.id)}
 									{@const hidden = map.hidden.has(line.id)}
 									{@const name = several ? `mõõtmine ${index + 1}` : 'mõõtmine'}
-									<li transition:smoothSlide class="flex items-center gap-1">
+									<li
+										transition:smoothSlide
+										class="flex items-center gap-1"
+										title={line.points.length > 2
+											? `Murdjoon, ${line.segments.length} lõiku`
+											: undefined}
+									>
 										<span
 											class={[
 												'flex flex-1 items-center gap-2 transition-opacity',
@@ -1626,6 +1744,56 @@
 									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
 								{/if}
 							</p>
+						{:else if map.tool === 'path'}
+							{@const count = map.linePoints.length}
+							<p class="max-w-52 text-stone-600" aria-live="polite">
+								{#if count >= MAX_LINE_POINTS}
+									Kõige rohkem {MAX_LINE_POINTS} punkti. Lõpeta joon.
+								{:else if count >= 2}
+									Klõpsa järgmist punkti. Lõpeta viimasel punktil või Enteriga.
+								{:else if count === 1}
+									Klõpsa järgmist punkti.
+								{:else if map.canStartMeasurement}
+									Klõpsa kaardil joone esimest punkti.
+								{:else}
+									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
+								{/if}
+							</p>
+							{#if drawingLine}
+								<p class="text-stone-600">
+									Kokku:
+									<span class="font-semibold text-stone-900 tabular-nums">
+										{formatDistance(drawnLength, map.measureUnit)}
+									</span>
+								</p>
+								<div class="flex flex-wrap gap-1.5">
+									<button
+										type="button"
+										onclick={() => map.finishLine()}
+										disabled={!map.canFinishLine}
+										title="Lõpeta joon (Enter)"
+										class={[BOX_BUTTON_CLASS, 'disabled:text-stone-400 disabled:hover:bg-white']}
+									>
+										Lõpeta
+									</button>
+									<button
+										type="button"
+										onclick={() => map.undoLinePoint()}
+										title="Eemalda viimane punkt (Backspace)"
+										class={BOX_BUTTON_CLASS}
+									>
+										Võta tagasi
+									</button>
+									<button
+										type="button"
+										onclick={() => map.cancelLine()}
+										title="Loobu joonest (Esc)"
+										class={BOX_BUTTON_CLASS}
+									>
+										Katkesta
+									</button>
+								</div>
+							{/if}
 						{:else if map.tool === 'area' && map.areaChoice}
 							{@const choice = map.areaChoice}
 							<p class="max-w-52 text-stone-600" aria-live="polite">Vali, kumb pool jääb alaks.</p>

@@ -15,6 +15,7 @@ import {
 	makeArea,
 	makeBorderArea,
 	MAX_AREAS,
+	MAX_LINE_POINTS,
 	MAX_MEASUREMENTS,
 	movePoint,
 	type AreaMeasurement,
@@ -95,10 +96,13 @@ export interface ProtectionFetchers {
 }
 
 /**
- * What a click on the map does: the usual (`select`: popups, markers), measuring a line
- * (`measure`) or an area (`area`).
+ * What a click on the map does: the usual (`select`: popups, markers), measuring a straight
+ * line (`measure`), a line through several points (`path`, spec 12) or an area (`area`).
  */
-export type MapTool = 'select' | 'measure' | 'area';
+export type MapTool = 'select' | 'measure' | 'path' | 'area';
+
+/** The two line tools behind the distance button (spec 12 §5.1). */
+export type LineTool = 'measure' | 'path';
 
 /** One unit, a whole property, or search matches (spec 07 §8.1). */
 export type ScopeKind = 'unit' | 'property' | 'search';
@@ -186,6 +190,11 @@ export class MapState {
 	 * §5.4). Kept while the page is open, through scope switches and new conversations.
 	 */
 	snapping = $state(true);
+	/**
+	 * The line tool last chosen in the distance button's menu (spec 12 §5.1). Kept while the
+	 * page is open, through scope switches and new conversations, like `snapping`.
+	 */
+	lineTool = $state<LineTool>('measure');
 	/**
 	 * The finished lines, oldest first, at most `MAX_MEASUREMENTS`. Kept while the panel is
 	 * closed and in the select tool; gone when the scope switches or the user removes them.
@@ -446,31 +455,69 @@ export class MapState {
 		return this.measurements.length < MAX_MEASUREMENTS;
 	}
 
-	/** A tool button. Leaving a measuring tool drops the line or area being drawn. */
+	/**
+	 * A tool button. Leaving a measuring tool drops the line or area being drawn, a switch
+	 * between the two line tools too.
+	 */
 	setTool(tool: MapTool): void {
+		if (tool !== this.tool) this.linePoints = [];
 		this.tool = tool;
-		if (tool !== 'measure') this.linePoints = [];
 		if (tool !== 'area') this.#resetArea();
 	}
 
+	/** A row of the distance button's menu: remember the line tool and turn it on. */
+	chooseLineTool(tool: LineTool): void {
+		this.lineTool = tool;
+		this.setTool(tool);
+	}
+
 	/**
-	 * A click in the measuring tool: the start of a new line, or the end of the line being
-	 * drawn. A start is ignored while `MAX_MEASUREMENTS` lines are finished.
+	 * A click in a line tool. Straight line (`measure`): the start of a new line, or the end
+	 * of the line being drawn. Multi-point line (`path`): the start, or the next point;
+	 * nothing once the line has `MAX_LINE_POINTS`. A start is ignored while
+	 * `MAX_MEASUREMENTS` lines are finished.
 	 */
-	addMeasurePoint(point: LonLat): void {
-		const [from] = this.linePoints;
-		if (from === undefined) {
+	addLinePoint(point: LonLat): void {
+		const points = this.linePoints;
+		if (points.length === 0) {
 			if (this.canStartMeasurement) this.linePoints = [point];
 			return;
 		}
-		const line = makeLine(this.#nextId++, [from, point]);
-		this.measurements = [...this.measurements, line];
+		if (this.tool === 'path') {
+			if (points.length < MAX_LINE_POINTS) this.linePoints = [...points, point];
+			return;
+		}
+		this.#addLine([points[0], point]);
+	}
+
+	/** The multi-point line being drawn can be finished: it has 2 points or more. */
+	get canFinishLine(): boolean {
+		return this.tool === 'path' && this.linePoints.length >= 2;
+	}
+
+	/**
+	 * A click on the last point, Enter or "Lõpeta": the multi-point line being drawn is
+	 * finished. Ignored (returns false) unless `canFinishLine`.
+	 */
+	finishLine(): boolean {
+		if (!this.canFinishLine) return false;
+		this.#addLine(this.linePoints);
+		return true;
+	}
+
+	#addLine(points: readonly LonLat[]): void {
+		this.measurements = [...this.measurements, makeLine(this.#nextId++, points)];
 		this.linePoints = [];
 		this.#onMeasurementsChange();
 	}
 
-	/** Escape while a line is being drawn: drop its first point. */
-	cancelMeasureStart(): void {
+	/** Backspace or "Võta tagasi" while a line is being drawn: drop its last point. */
+	undoLinePoint(): void {
+		this.linePoints = this.linePoints.slice(0, -1);
+	}
+
+	/** Escape or "Katkesta" while a line is being drawn: drop it. */
+	cancelLine(): void {
 		this.linePoints = [];
 	}
 

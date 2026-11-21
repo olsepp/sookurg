@@ -5,6 +5,7 @@ import { fromLonLat } from 'ol/proj';
 import type { FeatureCollection, MapEvent, MapLayer } from '#lib/chat/types.js';
 import {
 	formatArea,
+	MAX_LINE_POINTS,
 	outlinesOf,
 	snap,
 	type LonLat,
@@ -121,8 +122,8 @@ describe('MapPanel', () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
 		for (const lat of [58.0005, 58.001]) {
-			map.addMeasurePoint([26.0005, lat]);
-			map.addMeasurePoint([26.0015, lat]);
+			map.addLinePoint([26.0005, lat]);
+			map.addLinePoint([26.0015, lat]);
 		}
 		await panel(map);
 		const [first, second] = map.measurements;
@@ -152,8 +153,8 @@ describe('MapPanel', () => {
 	it('has one eye for a single measurement, no "all" eye', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
-		map.addMeasurePoint([26.0005, 58.0005]);
-		map.addMeasurePoint([26.0015, 58.0015]);
+		map.addLinePoint([26.0005, 58.0005]);
+		map.addLinePoint([26.0015, 58.0015]);
 		await panel(map);
 
 		await page.getByRole('button', { name: 'Peida mõõtmine kaardil' }).click();
@@ -300,8 +301,8 @@ describe('MapPanel', () => {
 		await panel(map);
 		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
 		for (let i = 0; i < 5; i++) {
-			map.addMeasurePoint([26, 58]);
-			map.addMeasurePoint([26, 58 + 0.01 * (i + 1)]);
+			map.addLinePoint([26, 58]);
+			map.addLinePoint([26, 58 + 0.01 * (i + 1)]);
 		}
 
 		const rows = page.getByRole('list', { name: 'Mõõtmised' }).getByRole('listitem');
@@ -330,8 +331,8 @@ describe('MapPanel', () => {
 		await expect.element(error).toHaveClass(/text-red-700/);
 
 		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
-		map.addMeasurePoint([26, 58]);
-		map.addMeasurePoint([26, 58.01]);
+		map.addLinePoint([26, 58]);
+		map.addLinePoint([26, 58.01]);
 		await expect.element(error).toBeVisible();
 
 		map.measurementsSaveError = null;
@@ -345,9 +346,9 @@ describe('MapPanel', () => {
 		let closed = false;
 		await panel(map, () => (closed = true));
 		map.setTool('measure');
-		map.addMeasurePoint([26, 58]);
-		map.addMeasurePoint([26, 58.01]);
-		map.addMeasurePoint([26, 58]);
+		map.addLinePoint([26, 58]);
+		map.addLinePoint([26, 58.01]);
+		map.addLinePoint([26, 58]);
 
 		await userEvent.keyboard('{Escape}');
 		expect(map.linePoints).toEqual([]);
@@ -673,6 +674,133 @@ describe('MapPanel', () => {
 		await expect.element(page.getByText('Joon ei tohi piiri ületada.')).toBeVisible();
 		expect(map.areaPoints).toHaveLength(2);
 		expect(map.areaChoice).toBeNull();
+	});
+
+	/** A map with one unit and the multi-point line tool on (the menu comes in T6). */
+	async function pathPanel() {
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+		await panel(map);
+		map.chooseLineTool('path');
+		return map;
+	}
+
+	const P: LonLat[] = [
+		[26, 58],
+		[26, 58.01],
+		[26.01, 58.01],
+		[26.01, 58]
+	];
+
+	it('says what to do in the multi-point line tool, point by point', async () => {
+		const map = await pathPanel();
+		await expect.element(page.getByText('Klõpsa kaardil joone esimest punkti.')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Lõpeta' })).not.toBeInTheDocument();
+
+		map.addLinePoint(P[0]);
+		await expect.element(page.getByText('Klõpsa järgmist punkti.', { exact: true })).toBeVisible();
+		await expect.element(page.getByText(/^Kokku:\s*0 m$/)).toBeVisible();
+		const finish = page.getByRole('button', { name: 'Lõpeta' });
+		await expect.element(finish).toBeDisabled();
+		await expect.element(finish).toHaveAttribute('title', 'Lõpeta joon (Enter)');
+
+		map.addLinePoint(P[1]);
+		await expect
+			.element(page.getByText('Klõpsa järgmist punkti. Lõpeta viimasel punktil või Enteriga.'))
+			.toBeVisible();
+		await expect.element(page.getByText(/^Kokku:\s*111\d m$/)).toBeVisible(); // no grouping
+		await expect.element(finish).toBeEnabled();
+		await finish.click();
+		expect(map.measurements.map((l) => l.points)).toEqual([[P[0], P[1]]]);
+		await expect.element(page.getByText('Klõpsa kaardil joone esimest punkti.')).toBeVisible();
+	});
+
+	it('says when a line has its most points, and still finishes it', async () => {
+		const map = await pathPanel();
+		for (let i = 0; i <= MAX_LINE_POINTS; i++) map.addLinePoint([26 + i / 10_000, 58]);
+		await expect.element(page.getByText('Kõige rohkem 100 punkti. Lõpeta joon.')).toBeVisible();
+		await page.getByRole('button', { name: 'Lõpeta' }).click();
+		expect(map.measurements[0].points).toHaveLength(MAX_LINE_POINTS);
+	});
+
+	it('says when the lines are full in the multi-point line tool', async () => {
+		const map = await pathPanel();
+		for (let i = 0; i < 5; i++) {
+			map.addLinePoint(P[0]);
+			map.addLinePoint(P[1]);
+			map.finishLine();
+		}
+		await expect
+			.element(page.getByText('Kõige rohkem 5 mõõtmist. Uue jaoks eemalda mõni.'))
+			.toBeVisible();
+		map.addLinePoint(P[2]);
+		expect(map.linePoints).toEqual([]);
+	});
+
+	it('finishes a line with Enter and drops its last point with Backspace', async () => {
+		const map = await pathPanel();
+		for (const p of P) map.addLinePoint(p);
+		// The panel focuses "Sulge kaart" on opening; the keys here go to the page.
+		(document.activeElement as HTMLElement | null)?.blur();
+		await userEvent.keyboard('{Backspace}');
+		expect(map.linePoints).toEqual(P.slice(0, 3));
+		await userEvent.keyboard('{Enter}');
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements.map((l) => l.points)).toEqual([P.slice(0, 3)]);
+
+		// The finished line's row: its total, and a tooltip naming its segments.
+		const row = page.getByRole('list', { name: 'Mõõtmised' }).getByRole('listitem').nth(0);
+		await expect.element(row).toHaveAttribute('title', 'Murdjoon, 2 lõiku');
+		await expect.element(row).toHaveTextContent(/^[\d\s]+ m\s*✕$/);
+	});
+
+	it('takes back and cancels with the buttons, and Enter on a button does not finish', async () => {
+		const map = await pathPanel();
+		for (const p of P.slice(0, 3)) map.addLinePoint(p);
+		await page.getByRole('button', { name: 'Võta tagasi' }).click();
+		expect(map.linePoints).toEqual(P.slice(0, 2));
+
+		const cancel = page.getByRole('button', { name: 'Katkesta' });
+		await expect.element(cancel).toHaveAttribute('title', 'Loobu joonest (Esc)');
+		cancel.element().focus();
+		await userEvent.keyboard('{Enter}'); // the button's own Enter: cancels, finishes nothing
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements).toEqual([]);
+
+		map.addLinePoint(P[0]);
+		map.addLinePoint(P[1]);
+		await userEvent.keyboard('{Escape}');
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements).toEqual([]);
+	});
+
+	it('places points with clicks and finishes on the last one', async () => {
+		const map = await pathPanel();
+		const { width, height } = page
+			.getByRole('region', { name: 'Kaart' })
+			.element()
+			.getBoundingClientRect();
+		const [x, y] = [width * 0.6, height - 170];
+		await clickMap(x - 60, y + 60, () => map.linePoints.length === 1);
+		// On the only point: nothing, not a zero-length segment. Waits out a double click.
+		await clickMap(x - 58, y + 61, () => map.linePoints.length === 1);
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		expect(map.linePoints).toHaveLength(1);
+		await clickMap(x + 60, y + 60, () => map.linePoints.length === 2);
+		await clickMap(x, y - 60, () => map.linePoints.length === 3);
+		expect(map.measurements).toEqual([]);
+		// A few pixels off the last point finishes the line, with no point added.
+		await clickMap(x + 2, y - 57, () => map.measurements.length === 1);
+		expect(map.measurements[0].points).toHaveLength(3);
+		expect(map.linePoints).toEqual([]);
+
+		// After clicks on the map, Enter reaches the map (not a focused tool button).
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		await clickMap(x - 60, y - 60, () => map.linePoints.length === 1);
+		await clickMap(x + 60, y - 60, () => map.linePoints.length === 2);
+		await userEvent.keyboard('{Enter}');
+		expect(map.measurements).toHaveLength(2);
+		expect(map.measurements[1].points).toHaveLength(2);
 	});
 
 	it('says when the areas are full', async () => {

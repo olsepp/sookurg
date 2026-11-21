@@ -2,7 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type { FeatureCollection, MapEvent, MapLayer } from '../chat/types';
 import { toMapEvent } from '../chat/api';
 import { fromLonLat } from 'ol/proj';
-import { distanceMeters as distance, makeArea, outlinesOf, snap, type Outline } from './measure';
+import {
+	distanceMeters as distance,
+	makeArea,
+	makeLine,
+	MAX_LINE_POINTS,
+	outlinesOf,
+	snap,
+	type LonLat,
+	type Outline
+} from './measure';
 import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
 
@@ -693,8 +702,8 @@ describe('MapState measuring tool', () => {
 	/** `count` finished lines from P1 to P2. */
 	function measured(map: MapState, count: number) {
 		for (let i = 0; i < count; i++) {
-			map.addMeasurePoint(P1);
-			map.addMeasurePoint(P2);
+			map.addLinePoint(P1);
+			map.addLinePoint(P2);
 		}
 	}
 
@@ -764,13 +773,13 @@ describe('MapState measuring tool', () => {
 	it('finishes a line with every second click and keeps the earlier ones', () => {
 		const { map } = withParcel();
 		map.setTool('measure');
-		map.addMeasurePoint(P1);
+		map.addLinePoint(P1);
 		expect(map.linePoints).toEqual([P1]);
 		expect(map.measurements).toEqual([]);
 
-		map.addMeasurePoint(P2);
-		map.addMeasurePoint(P1);
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P2);
+		map.addLinePoint(P1);
+		map.addLinePoint(P3);
 		expect(map.linePoints).toEqual([]);
 		expect(map.measurements.map(({ points }) => points)).toEqual([
 			[P1, P2],
@@ -786,22 +795,22 @@ describe('MapState measuring tool', () => {
 		measured(map, 5);
 		expect(map.canStartMeasurement).toBe(false);
 
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P3);
 		expect(map.linePoints).toEqual([]);
 		expect(map.measurements).toHaveLength(5);
 
 		map.removeMeasurement(map.measurements[2].id);
 		expect(map.measurements).toHaveLength(4);
 		expect(map.canStartMeasurement).toBe(true);
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P3);
 		expect(map.linePoints).toEqual([P3]);
 	});
 
 	it('finishes the line being drawn as the fifth', () => {
 		const { map } = withParcel();
 		measured(map, 4);
-		map.addMeasurePoint(P1);
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P1);
+		map.addLinePoint(P3);
 		expect(map.measurements).toHaveLength(5);
 	});
 
@@ -816,7 +825,7 @@ describe('MapState measuring tool', () => {
 	it('removes every line and the one being drawn', () => {
 		const { map } = withParcel();
 		measured(map, 2);
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P3);
 		map.clearMeasurements();
 		expect(map.measurements).toEqual([]);
 		expect(map.linePoints).toEqual([]);
@@ -825,8 +834,8 @@ describe('MapState measuring tool', () => {
 	it('cancels only the line being drawn', () => {
 		const { map } = withParcel();
 		measured(map, 1);
-		map.addMeasurePoint(P3);
-		map.cancelMeasureStart();
+		map.addLinePoint(P3);
+		map.cancelLine();
 		expect(map.linePoints).toEqual([]);
 		expect(map.measurements).toHaveLength(1);
 	});
@@ -835,7 +844,7 @@ describe('MapState measuring tool', () => {
 		const { map } = withParcel();
 		map.setTool('measure');
 		measured(map, 2);
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P3);
 		map.setTool('select');
 		expect(map.measurements).toHaveLength(2);
 		expect(map.linePoints).toEqual([]);
@@ -870,7 +879,7 @@ describe('MapState measuring tool', () => {
 	it('keeps the lines for events of the same scope, drops them when the scope switches', () => {
 		const { map } = withParcel();
 		measured(map, 2);
-		map.addMeasurePoint(P3);
+		map.addLinePoint(P3);
 
 		map.apply(event('stands'));
 		expect(map.measurements).toHaveLength(2);
@@ -891,6 +900,170 @@ describe('MapState measuring tool', () => {
 		expect(map.measurements).toEqual([]);
 		expect(map.tool).toBe('select');
 		expect(map.measureUnit).toBe('km'); // a preference, not part of the map
+	});
+});
+
+describe('MapState multi-point line tool (spec 12)', () => {
+	const P1: LonLat = [26, 58];
+	const P2: LonLat = [26, 58.01];
+	const P3: LonLat = [26.01, 58.01];
+	const P4: LonLat = [26.01, 58];
+
+	function drawing(...points: LonLat[]) {
+		const changes: number[] = [];
+		const { map } = withParcel(A, () => changes.push(1));
+		map.chooseLineTool('path');
+		for (const p of points) map.addLinePoint(p);
+		return { map, changes };
+	}
+
+	it('remembers the line tool, by default the straight line', () => {
+		const { map } = withParcel();
+		expect(map.lineTool).toBe('measure');
+		map.chooseLineTool('path');
+		expect(map.lineTool).toBe('path');
+		expect(map.tool).toBe('path');
+		map.setTool('select');
+		expect(map.lineTool).toBe('path');
+	});
+
+	it('adds up points and finishes a line of 2 or more', () => {
+		const { map, changes } = drawing(P1);
+		expect(map.canFinishLine).toBe(false);
+		expect(map.finishLine()).toBe(false);
+		expect(map.linePoints).toEqual([P1]);
+		expect(map.measurements).toEqual([]);
+
+		map.addLinePoint(P2);
+		map.addLinePoint(P3);
+		expect(map.linePoints).toEqual([P1, P2, P3]);
+		expect(map.measurements).toEqual([]); // not finished by the second point
+		expect(changes).toEqual([]); // nor saved while placing points
+		expect(map.canFinishLine).toBe(true);
+
+		expect(map.finishLine()).toBe(true);
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements).toHaveLength(1);
+		expect(map.measurements[0]).toEqual(makeLine(map.measurements[0].id, [P1, P2, P3]));
+		expect(map.measurements[0].segments).toHaveLength(2);
+		expect(changes).toEqual([1]);
+		expect(map.tool).toBe('path'); // ready for the next one
+	});
+
+	it('undoes points down to none, and cancels the line', () => {
+		const { map } = drawing(P1, P2, P3);
+		map.undoLinePoint();
+		expect(map.linePoints).toEqual([P1, P2]);
+		map.undoLinePoint();
+		map.undoLinePoint();
+		expect(map.linePoints).toEqual([]);
+		map.undoLinePoint();
+		expect(map.linePoints).toEqual([]);
+
+		map.addLinePoint(P4);
+		map.addLinePoint(P1);
+		map.cancelLine();
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements).toEqual([]);
+	});
+
+	it('takes at most MAX_LINE_POINTS points, and can still be finished', () => {
+		const points = Array.from({ length: MAX_LINE_POINTS + 1 }, (_, i): LonLat => [
+			26 + i / 1000,
+			58
+		]);
+		const { map } = drawing(...points);
+		expect(map.linePoints).toHaveLength(MAX_LINE_POINTS);
+		expect(map.linePoints.at(-1)).toEqual(points[MAX_LINE_POINTS - 1]);
+		expect(map.finishLine()).toBe(true);
+		expect(map.measurements[0].points).toHaveLength(MAX_LINE_POINTS);
+	});
+
+	it('shares the limit of 5 lines with the straight line tool', () => {
+		const { map } = withParcel();
+		map.chooseLineTool('measure');
+		for (let i = 0; i < 3; i++) {
+			map.addLinePoint(P1);
+			map.addLinePoint(P2);
+		}
+		map.chooseLineTool('path');
+		for (let i = 0; i < 2; i++) {
+			map.addLinePoint(P1);
+			map.addLinePoint(P2);
+			map.addLinePoint(P3);
+			map.finishLine();
+		}
+		expect(map.measurements.map((l) => l.points.length)).toEqual([2, 2, 2, 3, 3]);
+		expect(map.canStartMeasurement).toBe(false);
+
+		map.addLinePoint(P4);
+		expect(map.linePoints).toEqual([]);
+		map.chooseLineTool('measure');
+		map.addLinePoint(P4);
+		expect(map.linePoints).toEqual([]);
+		expect(map.measurements).toHaveLength(5);
+	});
+
+	it('drops the line being drawn on a tool switch, between the line tools too', () => {
+		const { map } = drawing(P1, P2);
+		map.chooseLineTool('path'); // the same tool: kept
+		expect(map.linePoints).toEqual([P1, P2]);
+		map.chooseLineTool('measure');
+		expect(map.linePoints).toEqual([]);
+
+		map.addLinePoint(P1);
+		map.chooseLineTool('path');
+		expect(map.linePoints).toEqual([]);
+
+		map.addLinePoint(P1);
+		map.setTool('area');
+		expect(map.linePoints).toEqual([]);
+		map.setTool('path');
+		map.addLinePoint(P1);
+		map.setTool('select');
+		expect(map.linePoints).toEqual([]);
+	});
+
+	it('keeps the line tool through a new conversation and a scope switch', () => {
+		const { map } = drawing(P1);
+		map.apply(event('parcel', B));
+		expect(map.scope).toBe(`ky:${B}`);
+		expect(map.linePoints).toEqual([]);
+		expect(map.lineTool).toBe('path');
+		map.clear();
+		expect(map.tool).toBe('select');
+		expect(map.lineTool).toBe('path');
+	});
+
+	it('the straight line tool finishes on its second point, as before', () => {
+		const { map } = withParcel();
+		map.chooseLineTool('measure');
+		map.addLinePoint(P1);
+		expect(map.canFinishLine).toBe(false);
+		expect(map.finishLine()).toBe(false);
+		map.addLinePoint(P3);
+		expect(map.measurements.map((l) => l.points)).toEqual([[P1, P3]]);
+	});
+
+	it('re-measures a finished line when a middle point is dragged, and saves it', () => {
+		const { map, changes } = drawing(P1, P2, P3, P4);
+		map.finishLine();
+		const [line] = map.measurements;
+		map.startDrag({ kind: 'line', id: line.id, index: 2 });
+		map.dragTo([26.02, 58.02]);
+		expect(map.sketch.measurements[0].segments[1]).toBeGreaterThan(line.segments[1]);
+		expect(map.endDrag()).toBe(true);
+		expect(map.measurements[0]).toEqual(makeLine(line.id, [P1, P2, [26.02, 58.02], P4]));
+		expect(changes).toEqual([1, 1]);
+	});
+
+	it('moves a point of the line being drawn without saving', () => {
+		const { map, changes } = drawing(P1, P2, P3);
+		map.startDrag({ kind: 'lineDrawing', index: 1 });
+		map.dragTo(P4);
+		expect(map.endDrag()).toBe(true);
+		expect(map.linePoints).toEqual([P1, P4, P3]);
+		expect(changes).toEqual([]);
 	});
 });
 
@@ -1056,8 +1229,8 @@ describe('MapState area tool', () => {
 
 	it('"Eemalda kõik" removes the lines and the areas', () => {
 		const { map } = withParcel();
-		map.addMeasurePoint(SW);
-		map.addMeasurePoint(NE);
+		map.addLinePoint(SW);
+		map.addLinePoint(NE);
 		drawn(map, 2);
 		map.addAreaPoint(SW);
 		map.clearMeasurements();
@@ -1130,8 +1303,8 @@ describe('MapState area tool', () => {
 
 	it('moves the points of lines and of the area being drawn', () => {
 		const { map } = withParcel();
-		map.addMeasurePoint(SW);
-		map.addMeasurePoint(SE);
+		map.addLinePoint(SW);
+		map.addLinePoint(SE);
 		const [line] = map.measurements;
 		map.startDrag({ kind: 'line', id: line.id, index: 1 });
 		map.dragTo(NE);
@@ -1460,8 +1633,8 @@ describe('MapState saving measurements (spec 11)', () => {
 
 	function line(map: MapState) {
 		map.setTool('measure');
-		map.addMeasurePoint(SW);
-		map.addMeasurePoint(NE);
+		map.addLinePoint(SW);
+		map.addLinePoint(NE);
 	}
 
 	/** Everything but the ids. */
@@ -1472,9 +1645,9 @@ describe('MapState saving measurements (spec 11)', () => {
 	it('tells of a finished line, not of its first point', () => {
 		const { map, calls } = counting();
 		map.setTool('measure');
-		map.addMeasurePoint(SW);
+		map.addLinePoint(SW);
 		expect(calls()).toBe(0);
-		map.addMeasurePoint(NE);
+		map.addLinePoint(NE);
 		expect(calls()).toBe(1);
 	});
 
@@ -1532,7 +1705,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		expect(map.endDrag()).toBe(true);
 
 		map.setTool('measure');
-		map.addMeasurePoint(SW);
+		map.addLinePoint(SW);
 		map.startDrag({ kind: 'lineDrawing', index: 0 });
 		map.dragTo(SE);
 		map.endDrag();
@@ -1561,7 +1734,7 @@ describe('MapState saving measurements (spec 11)', () => {
 	it('tells of "Eemalda kõik" only when something finished was there', () => {
 		const { map, calls } = counting();
 		map.setTool('measure');
-		map.addMeasurePoint(SW); // only work in progress
+		map.addLinePoint(SW); // only work in progress
 		map.clearMeasurements();
 		expect(calls()).toBe(0);
 		expect(map.linePoints).toEqual([]);
@@ -1598,7 +1771,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		line(measuring);
 		square(measuring);
 		measuring.setTool('measure');
-		measuring.addMeasurePoint(SE); // work in progress isn't saved
+		measuring.addLinePoint(SE); // work in progress isn't saved
 		expect(measuring.savedMeasurements()).toEqual({
 			version: 2,
 			scope: `ky:${A}`,
@@ -1653,7 +1826,7 @@ describe('MapState saving measurements (spec 11)', () => {
 
 		const { map } = withParcel();
 		map.setTool('measure');
-		map.addMeasurePoint(SE);
+		map.addLinePoint(SE);
 		expect(map.unseen).toBe(true);
 		expect(map.fitTarget).toBe('parcel');
 		map.restoreMeasurements(saved);

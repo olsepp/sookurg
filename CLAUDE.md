@@ -107,7 +107,10 @@ scope. Conversations API: `api/conversations.py`.
 
 **Saved measurements** (spec 11): a saved chat's finished lines and areas live in
 `conversations.measurements` (JSONB, NULL for none), one versioned object tied to the map scope
-they were measured in (`lib/map/saved.ts`, validated by `history/measurements.py`). Only the
+they were measured in (`lib/map/saved.ts`, validated by `history/measurements.py`). Version 2
+(spec 12) stores each line as its points; `PUT` accepts version 2 only, but chats saved before
+keep their version 1 object (lines as `from`/`to`), which `GET` returns unchanged and
+`fromSaved` still reads. Only the
 geometry is stored; lengths and areas are measured again on restore. `PUT
 /api/conversations/{id}/measurements` replaces them (empty → NULL) and doesn't touch `updated_at`.
 `GET /api/conversations/{id}` returns them only when their scope equals the chat's final map scope
@@ -131,7 +134,9 @@ messages, streaming, sources, `conversationId`, `open()`) owns a `lib/map/state.
 highlight, search matches, layer checkboxes, the protection layer, which it loads itself
 once per unit or property scope when the outlines arrive, and the measuring tools: lines and
 areas whose points snap to the visible outlines, and border areas, closed along an outline
-on the side the user picks; the geometry is pure in `lib/map/measure.ts`, and the panel
+on the side the user picks; a line is straight (`measure`, 2 points) or through several
+points (`path`, spec 12), both behind one distance button whose menu (in `MapPanel`) sets
+the remembered `lineTool`; the geometry is pure in `lib/map/measure.ts`, and the panel
 snaps the points, as only it has the features) that it feeds `map` events via `apply()`;
 `lib/auth/store.svelte.ts` (`AuthStore`:
 `user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
@@ -155,8 +160,8 @@ include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Pl
 
 **Cross-app constants** that must stay in sync: `MAX_HISTORY_MESSAGES`/`MAX_INPUT_CHARS` in
 `store.svelte.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`);
-`MAX_MEASUREMENTS`/`MAX_AREAS` in `lib/map/measure.ts` mirror `MAX_LINES`/`MAX_AREAS` in
-`history/measurements.py`.
+`MAX_MEASUREMENTS`/`MAX_AREAS`/`MAX_LINE_POINTS` in `lib/map/measure.ts` mirror
+`MAX_LINES`/`MAX_AREAS`/`MAX_LINE_POINTS` in `history/measurements.py`.
 
 ## Testing
 

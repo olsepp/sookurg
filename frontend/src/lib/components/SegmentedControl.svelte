@@ -7,6 +7,8 @@
 		label: string;
 		/** Tooltip. */
 		title?: string;
+		/** The button opens a menu (a menu button): `aria-haspopup="menu"`. */
+		popup?: boolean;
 	}
 
 	interface Props {
@@ -19,9 +21,11 @@
 		size?: 'sm' | 'md' | 'icon';
 		/** Draws an option's button instead of its label. */
 		icon?: Snippet<[T]>;
+		/** The `popup` option whose menu is open (its `aria-expanded`); none by default. */
+		expanded?: T | null;
 	}
 
-	let { options, value, onselect, label, size = 'md', icon }: Props = $props();
+	let { options, value, onselect, label, size = 'md', icon, expanded = null }: Props = $props();
 
 	const index = $derived(options.findIndex((option) => option.id === value));
 
@@ -74,6 +78,8 @@
 			type="button"
 			onclick={() => onselect(option.id)}
 			aria-pressed={option.id === value}
+			aria-haspopup={option.popup ? 'menu' : undefined}
+			aria-expanded={option.popup ? option.id === expanded : undefined}
 			aria-label={icon ? option.label : undefined}
 			title={option.title}
 			class={[

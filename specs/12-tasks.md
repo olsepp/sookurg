@@ -168,7 +168,13 @@
   - the box texts for 0, 1, 2+ points and for 5 finished lines;
   - a finished 3-point line's row has the tooltip.
 
-### T6: The tool menu (§5) · *needs T5*
+### T6: The tool menu (§5) · *needs T5* · ✅ done
+> The focus goes to the checked row when the menu opens (in `openLineMenu`, not when the
+> menu mounts: a menu reopened while it still fades out is the same element). Tab closes the
+> menu from the distance button, so it goes on to the next tool button. A press outside the
+> menu and the distance button closes it (a capturing `pointerdown` on the window); on the map
+> in a line tool that click also places a point. Existing tests that clicked "Mõõda kaugust"
+> now pick "Sirgjoon" from the menu (`pickLineTool`). 6 new tests; frontend 449.
 - `SegmentedControl`: an option `popup?: boolean` (`aria-haspopup="menu"`) and a prop
   `expanded?: T | null` (`aria-expanded` on that option). Other uses don't change.
 - `MapPanel`:
@@ -194,7 +200,22 @@
 
 ## Finish
 
-### T7: Docs and checks (§9) · *needs T1–T6*
+### T7: Docs and checks (§9) · *needs T1–T6* · ✅ done, manual run *pending*
+> CLAUDE.md updated (saved measurements, `MapState`, cross-app constants). The frontend
+> README doesn't list the tools: no change. Spec §1 and §6.3 no longer show "≈" (Oliver,
+> 2026-11-21: totals look like straight lines' lengths). Checks: backend 771 passed,
+> 18 skipped (Postgres, not needed: the DB layer didn't change); ruff clean; frontend check
+> and lint clean, 449 tests.
+>
+> Manual run *pending* (Oliver), logged in, with the backend and the local Postgres:
+> - the distance button opens the menu above it; pick "Murdjoon" and the icon changes;
+> - draw a 5-point line along a stand edge with snapping, finish by clicking the last point:
+>   segment lengths at their middles, the total above the line's highest point;
+> - draw another and finish with Enter, a third with "Lõpeta";
+> - a straight line ("Sirgjoon") still takes two clicks and looks as before;
+> - drag a middle point: the segments and the total change;
+> - reload the saved chat: the lines are back with the same numbers;
+> - open a chat saved before spec 12: its straight lines are back.
 - CLAUDE.md:
   - "Cross-app constants": `MAX_LINE_POINTS` in `lib/map/measure.ts` mirrors
     `MAX_LINE_POINTS` in `history/measurements.py`;

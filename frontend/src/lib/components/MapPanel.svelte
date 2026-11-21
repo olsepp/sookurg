@@ -83,7 +83,7 @@
 		type SpeciesGroupId
 	} from '#lib/map/species.js';
 	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
-	import type { MapState, MapTool } from '#lib/map/state.svelte.js';
+	import type { LineTool, MapState, MapTool } from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Spinner from './Spinner.svelte';
@@ -154,18 +154,101 @@
 	/** The search matches' numbered markers, also listed in the control box. */
 	const markers = $derived(matchMarkers(map.matches));
 
+	/**
+	 * The tool bar's buttons (not `MapTool`s): `line` is the distance button, which opens the
+	 * menu of the two line tools (spec 12 §5).
+	 */
+	type ToolButton = 'select' | 'line' | 'area';
+
 	/** The tool buttons, in order: icons, with `label` as their name and `title` as tooltip. */
-	const TOOLS: { id: MapTool; label: string; title: string }[] = [
+	const TOOLS: { id: ToolButton; label: string; title: string; popup?: boolean }[] = [
 		{ id: 'select', label: 'Vali', title: 'Vali: liiguta kaarti ja vali eraldisi' },
-		{ id: 'measure', label: 'Mõõda kaugust', title: 'Mõõda kahe punkti kaugust' },
+		{
+			id: 'line',
+			label: 'Mõõda kaugust',
+			title: 'Mõõda kaugust: sirgjoon või murdjoon',
+			popup: true
+		},
 		{ id: 'area', label: 'Mõõda pindala', title: 'Mõõda ala pindala' }
 	];
+
+	/** The distance button's menu rows (spec 12 §5.2). */
+	const LINE_TOOLS: { id: LineTool; name: string; hint: string }[] = [
+		{ id: 'measure', name: 'Sirgjoon', hint: 'Kahe punkti vahel' },
+		{ id: 'path', name: 'Murdjoon', hint: 'Mitme punkti kaudu' }
+	];
+
+	/** The pressed tool button: the distance button while either line tool is on. */
+	const toolButton = $derived<ToolButton>(
+		map.tool === 'measure' || map.tool === 'path' ? 'line' : map.tool
+	);
+
+	/** The distance button's menu is open. */
+	let lineMenuOpen = $state(false);
+	/** The tool bar, for finding the distance button to give it the focus back. */
+	let toolBar: HTMLElement | null = null;
 
 	function chooseTool(tool: MapTool) {
 		// Clicks now place points: a stand popup would only be in the way.
 		if (tool !== 'select') closePopup();
 		refusal = null;
 		map.setTool(tool);
+	}
+
+	/** A tool bar button: the distance button opens or closes its menu, the others choose. */
+	function selectToolButton(id: ToolButton) {
+		if (id === 'line') {
+			if (lineMenuOpen) closeLineMenu(false);
+			else void openLineMenu();
+			return;
+		}
+		lineMenuOpen = false;
+		chooseTool(id);
+	}
+
+	/** A row of the menu: that line tool, remembered; the focus back on the distance button. */
+	function chooseLineTool(tool: LineTool) {
+		closePopup();
+		refusal = null;
+		map.chooseLineTool(tool);
+		closeLineMenu(true);
+	}
+
+	function closeLineMenu(refocus: boolean) {
+		lineMenuOpen = false;
+		if (refocus) toolBar?.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.focus();
+	}
+
+	/**
+	 * Open the menu, the focus on the checked row. Done here, not when the menu mounts: menu
+	 * reopened while it is still fading out is the same element, not a new one.
+	 */
+	async function openLineMenu() {
+		lineMenuOpen = true;
+		await tick();
+		toolBar?.querySelector<HTMLElement>('[role="menu"] [aria-checked="true"]')?.focus();
+	}
+
+	/** ↑ / ↓ move between the rows; Tab closes the menu (Escape: `onkeydown`). */
+	function lineMenuKey(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+		if (event.key === 'Tab') {
+			// From the distance button, so Tab goes on to the next tool button.
+			closeLineMenu(true);
+			return;
+		}
+		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+		event.preventDefault();
+		const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+		const at = rows.indexOf(document.activeElement as HTMLElement);
+		const step = event.key === 'ArrowDown' ? 1 : -1;
+		rows[(at + step + rows.length) % rows.length]?.focus();
+	}
+
+	/** A press outside the menu and the distance button closes the menu. */
+	function onpointerdowncapture(event: PointerEvent) {
+		if (!lineMenuOpen || !(event.target instanceof Element)) return;
+		if (event.target.closest('[role="menu"], [aria-haspopup="menu"]')) return;
+		lineMenuOpen = false;
 	}
 
 	/**
@@ -1452,9 +1535,10 @@
 			return;
 		}
 		if (event.key !== 'Escape') return;
-		// A dragged point first (back where it was), then a line or area being drawn, then the
-		// popup, the panel on the next Escape.
-		if (map.drag) map.cancelDrag();
+		// An open tool menu first, then a dragged point (back where it was), then a line or area
+		// being drawn, then the popup, the panel on the next Escape.
+		if (lineMenuOpen) closeLineMenu(true);
+		else if (map.drag) map.cancelDrag();
 		else if (drawingLine) map.cancelLine();
 		else if (drawingArea) cancelArea();
 		else if (popup || protectionPopup) closePopup();
@@ -1475,7 +1559,21 @@
 	}
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} {onpointerdowncapture} />
+
+<!-- The two line tools' icons: a ruler (straight line), a zigzag through dots (multi-point). -->
+{#snippet lineIcon(tool: LineTool)}
+	{#if tool === 'measure'}
+		<path d="M3 16.5 16.5 3 21 7.5 7.5 21 3 16.5Z" />
+		<path d="m7.5 12 2 2M10.5 9l2 2M13.5 6l2 2" />
+	{:else}
+		<path d="M3.5 18 9 8l6 8 5.5-10" />
+		<circle cx="3.5" cy="18" r="1.6" fill="currentColor" />
+		<circle cx="9" cy="8" r="1.6" fill="currentColor" />
+		<circle cx="15" cy="16" r="1.6" fill="currentColor" />
+		<circle cx="20.5" cy="6" r="1.6" fill="currentColor" />
+	{/if}
+{/snippet}
 
 <!-- An eye that hides measurements on the map: pressed (crossed out) while they are hidden.
      `label` names it for screen readers, the same either way; `title` says what a click does. -->
@@ -2124,13 +2222,76 @@
 			</div>
 
 			<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->
-			<div class="absolute bottom-2 left-2">
+			<div
+				class="absolute bottom-2 left-2"
+				{@attach (node) => {
+					toolBar = node;
+					return () => (toolBar = null);
+				}}
+			>
+				{#if lineMenuOpen}
+					<!-- Above the distance button: the tool bar is in the map's bottom-left corner. -->
+					<div
+						role="menu"
+						tabindex="-1"
+						aria-label="Kauguse mõõtmine"
+						onkeydown={lineMenuKey}
+						transition:pop
+						class="absolute bottom-full left-0 mb-2 flex w-56 flex-col gap-0.5 rounded-xl bg-white/95 p-1 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
+					>
+						{#each LINE_TOOLS as row (row.id)}
+							{@const checked = map.lineTool === row.id}
+							<button
+								type="button"
+								role="menuitemradio"
+								aria-checked={checked}
+								tabindex={checked ? 0 : -1}
+								onclick={() => chooseLineTool(row.id)}
+								class={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-stone-100 ${FOCUS_CLASS}`}
+							>
+								<svg
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.8"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									class={['size-5 shrink-0', checked ? 'text-emerald-800' : 'text-stone-500']}
+									aria-hidden="true"
+								>
+									{@render lineIcon(row.id)}
+								</svg>
+								<span class="flex flex-1 flex-col">
+									<span class={['font-medium', checked ? 'text-emerald-800' : 'text-stone-800']}>
+										{row.name}
+									</span>
+									<span class="text-xs text-stone-500">{row.hint}</span>
+								</span>
+								{#if checked}
+									<svg
+										viewBox="0 0 24 24"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="2.2"
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										class="size-4 shrink-0 text-emerald-800"
+										aria-hidden="true"
+									>
+										<path d="M5 12.5 9.5 17 19 7" />
+									</svg>
+								{/if}
+							</button>
+						{/each}
+					</div>
+				{/if}
 				<SegmentedControl
 					label="Tööriist"
 					size="icon"
 					options={TOOLS}
-					value={map.tool}
-					onselect={chooseTool}
+					value={toolButton}
+					expanded={lineMenuOpen ? 'line' : null}
+					onselect={selectToolButton}
 				>
 					{#snippet icon(id)}
 						<svg
@@ -2145,9 +2306,8 @@
 						>
 							{#if id === 'select'}
 								<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
-							{:else if id === 'measure'}
-								<path d="M3 16.5 16.5 3 21 7.5 7.5 21 3 16.5Z" />
-								<path d="m7.5 12 2 2M10.5 9l2 2M13.5 6l2 2" />
+							{:else if id === 'line'}
+								{@render lineIcon(map.lineTool)}
 							{:else}
 								<path d="M5 8.5 12 4l7 5.5-2.5 9.5h-9L5 8.5Z" />
 								<circle cx="5" cy="8.5" r="1.6" fill="currentColor" />

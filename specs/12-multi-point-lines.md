@@ -14,7 +14,7 @@ A small menu opens above it with "Sirgjoon" and "Murdjoon". He picks "Murdjoon".
 He clicks the start of a ditch on the unit's edge, and the point snaps onto the edge. He
 clicks four more points along the ditch. Each segment shows its length at its middle, and the
 total follows the pointer. He clicks the last point again. The line is finished and shows
-"≈ 412 m" at its end. The "Mõõtmine" box lists it with his two straight lines, as line 3.
+"412 m" above it. The "Mõõtmine" box lists it with his two straight lines, as line 3.
 
 The next time he clicks the distance button, its icon is the multi-point line's, and the menu
 has "Murdjoon" checked.
@@ -183,8 +183,9 @@ the panel.
   points as handles.
   - Each segment's length at its middle, in the side-length label style of areas
     (`measureLabel`).
-  - The total just above the line's highest point (decided 2026-11-21, §10), in the stronger area-label style (`areaLabel`: white bold
-    text on `MEASURE_COLOR`), as "≈ 412 m". It comes after the line's number when there are
+  - The total just above the line's highest point (decided 2026-11-21, §10), in the stronger
+    area-label style (`areaLabel`: white bold text on `MEASURE_COLOR`), as "412 m", without
+    "≈" (decided 2026-11-21: as straight lines show it). It comes after the line's number when there are
     several lines ("3 · 412 m").
   - **A 2-point line** has one label only: the total, at its middle with its number, as
     straight lines show today. So a straight line looks the same as now.

@@ -58,6 +58,12 @@ async function panel(map: MapState, onclose: () => void = () => {}, split?: MapS
 }
 
 const noStands = async () => collection();
+
+/** Opens the distance button's menu and picks `name` ("Sirgjoon" or "Murdjoon"). */
+async function pickLineTool(name: 'Sirgjoon' | 'Murdjoon') {
+	await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+	await page.getByRole('menuitemradio', { name }).click();
+}
 const nothingNear = { unit: async () => protection(), property: async () => protection() };
 
 /** Protection features around 26, 58, of these kinds and relations. */
@@ -245,7 +251,7 @@ describe('MapPanel', () => {
 		const select = page.getByRole('button', { name: 'Vali' });
 		const measure = page.getByRole('button', { name: 'Mõõda kaugust' });
 		await expect.element(select).toHaveAttribute('aria-pressed', 'true');
-		await measure.click();
+		await pickLineTool('Sirgjoon');
 		await expect.element(measure).toHaveAttribute('aria-pressed', 'true');
 		await expect.element(page.getByText('Klõpsa kaardil alguspunkti.')).toBeVisible();
 
@@ -279,7 +285,7 @@ describe('MapPanel', () => {
 
 		const snapping = page.getByRole('checkbox', { name: 'Haaku piiridele' });
 		expect(snapping.elements()).toHaveLength(0);
-		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+		await pickLineTool('Sirgjoon');
 		await expect.element(snapping).toBeChecked();
 
 		await snapping.click();
@@ -299,7 +305,7 @@ describe('MapPanel', () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
 		await panel(map);
-		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+		await pickLineTool('Sirgjoon');
 		for (let i = 0; i < 5; i++) {
 			map.addLinePoint([26, 58]);
 			map.addLinePoint([26, 58 + 0.01 * (i + 1)]);
@@ -330,7 +336,7 @@ describe('MapPanel', () => {
 		await expect.element(error).toBeVisible(); // in the select tool, with nothing measured
 		await expect.element(error).toHaveClass(/text-red-700/);
 
-		await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+		await pickLineTool('Sirgjoon');
 		map.addLinePoint([26, 58]);
 		map.addLinePoint([26, 58.01]);
 		await expect.element(error).toBeVisible();
@@ -376,6 +382,144 @@ describe('MapPanel', () => {
 		const mapBox = page.getByRole('region', { name: 'Kaart' }).element().getBoundingClientRect();
 		expect(box.left - mapBox.left).toBeLessThan(20);
 		expect(mapBox.bottom - box.bottom).toBeLessThan(20);
+	});
+
+	describe("the distance button's menu (spec 12 §5)", () => {
+		const button = () => page.getByRole('button', { name: 'Mõõda kaugust' });
+		const menu = () => page.getByRole('menu', { name: 'Kauguse mõõtmine' });
+		const row = (name: string) => page.getByRole('menuitemradio', { name });
+
+		it('opens a menu of the two line tools, the checked one focused', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			await panel(map);
+			await expect.element(button()).toHaveAttribute('aria-haspopup', 'menu');
+			await expect.element(button()).toHaveAttribute('aria-expanded', 'false');
+			await expect
+				.element(button())
+				.toHaveAttribute('title', 'Mõõda kaugust: sirgjoon või murdjoon');
+
+			await button().click();
+			await expect.element(button()).toHaveAttribute('aria-expanded', 'true');
+			await expect.element(menu()).toBeVisible();
+			await expect.element(row('Sirgjoon')).toHaveAttribute('aria-checked', 'true');
+			await expect.element(row('Murdjoon')).toHaveAttribute('aria-checked', 'false');
+			await expect.element(row('Sirgjoon')).toHaveTextContent('Kahe punkti vahel');
+			await expect.element(row('Murdjoon')).toHaveTextContent('Mitme punkti kaudu');
+			await expect.element(row('Sirgjoon')).toHaveFocus();
+			expect(map.tool).toBe('select'); // opening chooses nothing
+
+			// Above the button: the tool bar is at the map's bottom.
+			const menuBox = menu().element().getBoundingClientRect();
+			expect(menuBox.bottom).toBeLessThanOrEqual(button().element().getBoundingClientRect().top);
+
+			await button().click(); // again: closed, the tool unchanged
+			await expect.element(menu()).not.toBeInTheDocument();
+			await expect.element(button()).toHaveAttribute('aria-expanded', 'false');
+			expect(map.tool).toBe('select');
+		});
+
+		it('picks "Murdjoon": the tool on, the menu closed, the button focused, its icon changed', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			await panel(map);
+			const ruler = button().element().innerHTML;
+
+			await button().click();
+			await row('Murdjoon').click();
+			expect(map.tool).toBe('path');
+			expect(map.lineTool).toBe('path');
+			await expect.element(menu()).not.toBeInTheDocument();
+			await expect.element(button()).toHaveFocus();
+			await expect.element(button()).toHaveAttribute('aria-pressed', 'true');
+			expect(button().element().innerHTML).not.toBe(ruler);
+			await expect.element(page.getByText('Klõpsa kaardil joone esimest punkti.')).toBeVisible();
+
+			// Remembered: checked and focused on reopening, also after the select tool.
+			await page.getByRole('button', { name: 'Vali' }).click();
+			expect(map.tool).toBe('select');
+			expect(button().element().innerHTML).not.toBe(ruler);
+			await button().click();
+			await expect.element(row('Murdjoon')).toHaveAttribute('aria-checked', 'true');
+			await expect.element(row('Murdjoon')).toHaveFocus();
+
+			await row('Sirgjoon').click();
+			expect(map.tool).toBe('measure');
+			expect(button().element().innerHTML).toBe(ruler);
+		});
+
+		it('moves with the arrow keys, picks with Enter, closes with Tab', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			await panel(map);
+			await button().click();
+			await userEvent.keyboard('{ArrowDown}');
+			await expect.element(row('Murdjoon')).toHaveFocus();
+			await userEvent.keyboard('{ArrowDown}'); // round to the first
+			await expect.element(row('Sirgjoon')).toHaveFocus();
+			await userEvent.keyboard('{ArrowUp}');
+			await expect.element(row('Murdjoon')).toHaveFocus();
+			await userEvent.keyboard('{Enter}');
+			expect(map.tool).toBe('path');
+			await expect.element(menu()).not.toBeInTheDocument();
+			await expect.element(button()).toHaveFocus();
+
+			await userEvent.keyboard('{Enter}'); // the focused button: opens it again
+			await expect.element(menu()).toBeVisible();
+			await userEvent.keyboard('{ArrowUp}');
+			await userEvent.keyboard(' ');
+			expect(map.tool).toBe('measure');
+
+			await button().click();
+			await userEvent.keyboard('{Tab}');
+			await expect.element(menu()).not.toBeInTheDocument();
+			await expect.element(page.getByRole('button', { name: 'Mõõda pindala' })).toHaveFocus();
+			expect(map.tool).toBe('measure');
+		});
+
+		it('closes on Escape first, leaving the tool and the line being drawn', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			map.apply(event('parcel', 'ky:21401:001:0123', collection(square(26, 58, {}))));
+			let closed = false;
+			await panel(map, () => (closed = true));
+			await pickLineTool('Murdjoon');
+			map.addLinePoint([26, 58]);
+			map.addLinePoint([26, 58.01]);
+
+			await button().click();
+			await userEvent.keyboard('{Escape}');
+			await expect.element(menu()).not.toBeInTheDocument();
+			await expect.element(button()).toHaveFocus();
+			expect(map.tool).toBe('path');
+			expect(map.linePoints).toHaveLength(2);
+			expect(closed).toBe(false);
+
+			await userEvent.keyboard('{Escape}'); // then the line being drawn
+			expect(map.linePoints).toEqual([]);
+			expect(closed).toBe(false);
+		});
+
+		it('closes on a click outside it', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			await panel(map);
+			await button().click();
+			await expect.element(menu()).toBeVisible();
+			const area = page.getByRole('region', { name: 'Kaart' });
+			const { width, height } = area.element().getBoundingClientRect();
+			await area.click({ position: { x: width / 2, y: height / 2 } });
+			await expect.element(menu()).not.toBeInTheDocument();
+			expect(map.tool).toBe('select');
+		});
+
+		it('presses the distance button while either line tool is on', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			await panel(map);
+			const select = page.getByRole('button', { name: 'Vali' });
+			for (const tool of ['measure', 'path'] as const) {
+				map.chooseLineTool(tool);
+				await expect.element(button()).toHaveAttribute('aria-pressed', 'true');
+				await expect.element(select).toHaveAttribute('aria-pressed', 'false');
+			}
+			map.setTool('area');
+			await expect.element(button()).toHaveAttribute('aria-pressed', 'false');
+		});
 	});
 
 	/** Clicks the map at `x`, `y` and waits until `done` holds (a single click waits a bit). */

@@ -113,7 +113,9 @@ The tool bar keeps three buttons: "Vali", the distance button, "Mõõda pindala"
 - The **distance button** shows the icon of the line tool last chosen: the ruler (today's)
   for "Sirgjoon", or a polyline with dots for "Murdjoon" (an inline SVG like the others, e.g.
   a zigzag through 4 points, each a small filled circle, as in the area icon). The button is
-  pressed (the green block) while either line tool is on.
+  pressed (the green block) while either line tool is on, and while its menu is open
+  (decided 2026-11-21: the block moves when the menu opens; closing it without a pick moves
+  it back).
 - **Clicking it opens the menu**, whether or not a line tool is on. Clicking it again, or
   outside the menu, or pressing Escape closes the menu without changing the tool. Picking a
   tool in the menu turns it on and closes the menu.

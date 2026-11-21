@@ -175,6 +175,8 @@
 > menu and the distance button closes it (a capturing `pointerdown` on the window); on the map
 > in a line tool that click also places a point. Existing tests that clicked "Mõõda kaugust"
 > now pick "Sirgjoon" from the menu (`pickLineTool`). 6 new tests; frontend 449.
+> Afterwards (Oliver, 2026-11-21): the green block moves to the distance button as soon as
+> the menu opens, and back when it closes without a pick (spec §5.1 updated).
 - `SegmentedControl`: an option `popup?: boolean` (`aria-haspopup="menu"`) and a prop
   `expanded?: T | null` (`aria-expanded` on that option). Other uses don't change.
 - `MapPanel`:

@@ -49,7 +49,15 @@
 
 ## Backend
 
-### T1: Data notes and fixtures (§4, §12) · *needs nothing*
+### T1: Data notes and fixtures (§4, §12) · *needs nothing* · ✅ done (`b4c7bab`)
+> Done. The live data matched §4 (855106: 66 rows in the box, 7 touching under 1 cm deep, 2
+> within 5 m outside, the 6 kept reach 46–103 m in). New samples: TR `50403-002-0730`
+> "Otsanurga" (3 TR rows with stand 0, 3 HR) and RD `32101-001-0120` (stands `DH127-901`,
+> `DH127-902`). Fixtures are compact JSON, about 280 KB. As in EELIS, the service returns a
+> few rows up to ~46 m outside the box; `test_fake_teatis.py` lists them. `sys_id` comes back
+> even when not in `propertyName`. The fake's BBOX code is now `saved_features(folder, layer)`
+> / `bbox_query(...)`, shared with the `eelis:` branch. 18803:003:0119 has rows valid until
+> 2026-11-25: tests that use it fix `forest_stands.today_utc` to 2026-11-22.
 - `docs/data-notes.md` §7 "Forest notifications: `metsaregister:teatis`". Cover: the layer,
   that it holds only valid rows, the fields table, the work types (§3), one row per stand's
   work, the shape being the stand's, and the exceptions (KR part of a stand, TR stand 0,
@@ -87,7 +95,18 @@
 - **Tests:** the fake answers a sample's box with its rows, a box far away with none, and a
   malformed filter with 400.
 
-### T2: The notification lookup (§5) · *needs T1*
+### T2: The notification lookup (§5) · *needs T1* · ✅ done (`4df35eb`)
+> Done. API for T3/T4: `await notifications.lookup(land, units, deps)` → `Notifications |
+> None` (None: land without area; raises `WfsError`). `land` is the GeoJSON geometry, `units`
+> the land's cadastre features (`properties.tunnus` + geometry: `[feature]` for a unit,
+> `prop.units` for a property), used for each row's `cadastral_id`. `for_tool(land, units,
+> deps)` → `(summary | unavailable() | None, found)`; `summary(found, settings)`,
+> `unavailable()`, `map_features(found)`, `notifications.CITATION`. So T4's `unit_land` /
+> `property_land` will need to give the units too, not only the geometry. Map feature
+> properties: §5.2's keys plus `work_code` and `group`; `filed_for` only when set (as in the
+> model items), `stand` and `volume_m3` may be null. Protection got `Land.reaches_into`
+> (used by its `measure`, no behaviour change). Added the `tzdata` dependency: Windows Python
+> has no time zone data for `ZoneInfo("Europe/Tallinn")`.
 - `tools/notifications.py`:
   - the work-type table (§3): code → Estonian name and legend group;
   - the box: the land's bounds with radius 0 (`protection.search_box`), the CQL string

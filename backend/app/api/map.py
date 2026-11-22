@@ -6,17 +6,21 @@
 - ``GET /api/map/stands/{cadastral_id}/{stand}``: one stand's composition for the map popup.
 - ``GET /api/map/protection/{cadastral_id}`` and ``/api/map/property-protection/{cadastral_id}``:
   the "Looduskaitse" layer of a unit or of a whole property (spec 08 §7).
+- ``GET /api/map/notifications/{cadastral_id}`` and
+  ``/api/map/property-notifications/{cadastral_id}``: the "Metsateatised" layer of a unit or
+  of a whole property (spec 13 §7).
 """
 
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.deps import get_tool_deps
-from app.tools import forest_stands, property_stands, protection, stand_composition
+from app.tools import forest_stands, notifications, property_stands, protection, stand_composition
 from app.tools.base import ToolDeps, ToolOutput
 from app.tools.units import PropertyRef, fetch_unit, property_boundary
 from app.tools.validation import normalize_id
@@ -171,7 +175,9 @@ async def unit_protection(
     """Protected areas, zones, key habitats and objects within the radius of the unit, as a
     FeatureCollection (EPSG:4326, spec 08 §5.5), empty when nothing is near or the unit is
     unknown. The same lookups as get_cadastral_unit's (same WFS client and cache)."""
-    return await protection_layer(cadastral_id, deps, "map_protection", unit_land)
+    return await land_layer(
+        cadastral_id, deps, "map_protection", unit_land, protection_features, MSG_PROTECTION_DOWN
+    )
 
 
 @router.get("/api/map/property-protection/{cadastral_id}")
@@ -181,34 +187,105 @@ async def property_protection(
     """The same for the whole property ``cadastral_id`` belongs to, measured against its outer
     boundary (a unit without a property: against that unit); 409 when the property has too
     many units. The same lookups as get_property's."""
-    return await protection_layer(cadastral_id, deps, "map_property_protection", property_land)
+    return await land_layer(
+        cadastral_id,
+        deps,
+        "map_property_protection",
+        property_land,
+        protection_features,
+        MSG_PROTECTION_DOWN,
+    )
 
 
-async def unit_land(cadastral_id: str, deps: ToolDeps) -> dict | None:
-    """The unit's outline; None for an unknown unit. Raises WfsError."""
+async def protection_features(land: MapLand, deps: ToolDeps) -> dict | None:
+    found = await protection.lookup(land.geometry, deps)
+    return protection.map_features(found) if found is not None else None
+
+
+# --- Forest notifications (spec 13 §7) --------------------------------------------------------
+
+
+@router.get("/api/map/notifications/{cadastral_id}")
+async def unit_notifications(
+    cadastral_id: str, deps: Annotated[ToolDeps, Depends(get_tool_deps)]
+) -> dict:
+    """The valid forest notifications on the unit, as a FeatureCollection (EPSG:4326, spec 13
+    §5.4), empty when there are none or the unit is unknown. The same lookup as
+    get_cadastral_unit's (same WFS client and cache)."""
+    return await land_layer(
+        cadastral_id, deps, "map_notifications", unit_land, notification_features, MSG_SERVICE_DOWN
+    )
+
+
+@router.get("/api/map/property-notifications/{cadastral_id}")
+async def property_notifications(
+    cadastral_id: str, deps: Annotated[ToolDeps, Depends(get_tool_deps)]
+) -> dict:
+    """The same for the whole property ``cadastral_id`` belongs to (a unit without a
+    property: that unit); 409 when the property has too many units. The same lookup as
+    get_property's."""
+    return await land_layer(
+        cadastral_id,
+        deps,
+        "map_property_notifications",
+        property_land,
+        notification_features,
+        MSG_SERVICE_DOWN,
+    )
+
+
+async def notification_features(land: MapLand, deps: ToolDeps) -> dict | None:
+    found = await notifications.lookup(land.geometry, land.units, deps)
+    return notifications.map_features(found) if found is not None else None
+
+
+# --- The land of a unit or a property, for its map layers --------------------------------------
+
+
+@dataclass(frozen=True)
+class MapLand:
+    """The land a layer is measured against, as the tools measure it: a unit's outline or a
+    property's outer boundary, and its cadastral units (cadastre features with outlines)."""
+
+    geometry: dict
+    units: list[dict]
+
+
+async def unit_land(cadastral_id: str, deps: ToolDeps) -> MapLand | None:
+    """The unit's outline; None for an unknown unit or one without an outline. Raises
+    WfsError."""
     found = await fetch_unit(cadastral_id, deps)
-    return found.features[0].get("geometry") if found.features else None
+    if not found.features:
+        return None
+    unit = found.features[0]
+    geometry = unit.get("geometry")
+    return MapLand(geometry, [unit]) if geometry else None
 
 
-async def property_land(cadastral_id: str, deps: ToolDeps) -> dict | None:
+async def property_land(cadastral_id: str, deps: ToolDeps) -> MapLand | None:
     """The property's outer boundary, as get_property measures it; None for an unknown unit or
     a failed union. Raises WfsError, or a 409 above MAX_PROPERTY_UNITS (get_property skips
-    the lookup then)."""
+    the lookups then)."""
     prop = await PropertyRef(cadastral_id=cadastral_id).load(deps)
     if not prop.units:
         return None
     if len(prop.units) > deps.settings.max_property_units:
         raise HTTPException(status_code=409, detail=MSG_TOO_MANY_UNITS)
-    return property_boundary(prop)
+    boundary = property_boundary(prop)
+    return MapLand(boundary, prop.units) if boundary else None
 
 
-async def protection_layer(
+async def land_layer(
     cadastral_id: str,
     deps: ToolDeps,
     event: str,
-    land_of: Callable[[str, ToolDeps], Awaitable[dict | None]],
+    land_of: Callable[[str, ToolDeps], Awaitable[MapLand | None]],
+    features_of: Callable[[MapLand, ToolDeps], Awaitable[dict | None]],
+    service_down: str,
 ) -> dict:
-    """The protection FeatureCollection for the land ``land_of`` gives, logged as ``event``."""
+    """The FeatureCollection ``features_of`` gives for the land ``land_of`` gives (empty
+    without land), logged as ``event``. A failed cadastre lookup is a 503 with the cadastre's
+    message, a failed layer lookup a 503 with ``service_down``."""
     started = time.perf_counter()
     record: dict = {"cadastral_id": None, "feature_count": 0, "status": 200}
     try:
@@ -221,18 +298,14 @@ async def protection_layer(
             land = await land_of(valid_id, deps)
         except WfsError:
             raise HTTPException(status_code=503, detail=MSG_CADASTRE_DOWN) from None
-        found = None
+        geojson = None
         if land is not None:
             try:
-                found = await protection.lookup(land, deps)
+                geojson = await features_of(land, deps)
             except WfsError:
-                raise HTTPException(status_code=503, detail=MSG_PROTECTION_DOWN) from None
-
-        geojson = (
-            protection.map_features(found)
-            if found is not None
-            else {**EMPTY_COLLECTION, "features": []}
-        )
+                raise HTTPException(status_code=503, detail=service_down) from None
+        if geojson is None:
+            geojson = {**EMPTY_COLLECTION, "features": []}
         record["feature_count"] = len(geojson["features"])
         return {"cadastral_id": valid_id, "geojson": geojson}
     except HTTPException as exc:

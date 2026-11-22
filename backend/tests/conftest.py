@@ -252,12 +252,23 @@ def is_eelis(request: httpx.Request) -> bool:
     return request.url.params.get("typeNames", "").startswith("eelis:")
 
 
-def with_eelis(
+def is_teatis(request: httpx.Request) -> bool:
+    return request.url.params.get("typeNames", "") == "metsaregister:teatis"
+
+
+def is_land_lookup(request: httpx.Request) -> bool:
+    """A request of the extra lookups on a unit's or property's land: nature protection
+    (EELIS) and forest notifications (``teatis``)."""
+    return is_eelis(request) or is_teatis(request)
+
+
+def with_land_lookups(
     handler: Callable[[httpx.Request], httpx.Response],
 ) -> Callable[[httpx.Request], httpx.Response]:
-    """``handler`` for every request except EELIS ones, which the saved fixtures answer: for
-    tests that script the cadastre's answers to a tool that also looks up protection."""
-    return lambda request: fixture_server(request) if is_eelis(request) else handler(request)
+    """``handler`` for every request except the land lookups' (EELIS and ``teatis``), which
+    the saved fixtures answer: for tests that script the cadastre's answers to a tool that
+    also looks up protection and notifications."""
+    return lambda request: fixture_server(request) if is_land_lookup(request) else handler(request)
 
 
 def make_wfs(

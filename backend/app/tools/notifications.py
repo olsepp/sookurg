@@ -261,6 +261,17 @@ async def for_tool(
     return summary(found, deps.settings), bool(found.items)
 
 
+def citations(own: Citation, notified: bool, protected: bool) -> tuple[Citation, ...]:
+    """A unit or property tool's citations: its own (the cadastre's), then the forest
+    register's when notifications were found, then EELIS's when protection was (spec 13
+    §6.3)."""
+    return (
+        own,
+        *((CITATION,) if notified else ()),
+        *((protection.CITATION,) if protected else ()),
+    )
+
+
 # --- For the model (spec 13 §5.3) ---------------------------------------------------------------
 
 

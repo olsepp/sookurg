@@ -5,26 +5,36 @@ import json
 import httpx
 import pytest
 
-from app.tools import geometry, get_property, protection, units
+from app.tools import geometry, get_property, notifications, protection, units
 from app.tools.base import Citation, ToolDeps
 from app.tools.geometry import union_outline
-from tests.conftest import fixture_server, is_eelis, load_codes, load_fixture, make_wfs, with_eelis
+from tests.conftest import (
+    fixture_server,
+    is_eelis,
+    is_land_lookup,
+    is_teatis,
+    load_codes,
+    load_fixture,
+    make_wfs,
+    with_land_lookups,
+)
 
 SOURCE = "Maa- ja Ruumiamet, katastriregister"
 
 
 async def run(cadastral_id: object, settings, handler=fixture_server, **overrides):
-    """Run the tool; ``handler`` answers the cadastre, the saved fixtures EELIS. Returns the
+    """Run the tool; ``handler`` answers the cadastre, the saved fixtures EELIS and the forest
+    notifications. Returns the
     output and the cadastre requests sent."""
-    wfs, requests = make_wfs(with_eelis(handler))
+    wfs, requests = make_wfs(with_land_lookups(handler))
     deps = ToolDeps(wfs=wfs, settings=settings.model_copy(update=overrides), codes=load_codes())
     output = await get_property.run({"cadastral_id": cadastral_id}, deps)
-    return output, [r for r in requests if not is_eelis(r)]
+    return output, [r for r in requests if not is_land_lookup(r)]
 
 
 def filters(requests: list[httpx.Request]) -> list[str]:
-    """The cadastre requests' filters (the EELIS ones left out)."""
-    return [r.url.params["CQL_FILTER"] for r in requests if not is_eelis(r)]
+    """The cadastre requests' filters (the land lookups left out)."""
+    return [r.url.params["CQL_FILTER"] for r in requests if not is_land_lookup(r)]
 
 
 async def test_a_three_unit_property(settings) -> None:
@@ -32,6 +42,7 @@ async def test_a_three_unit_property(settings) -> None:
     result = dict(output.model_result)
     assert result.pop("fetched_at")
     assert result.pop("protection")["areas"]  # in full below
+    assert result.pop("notifications")["count"] == 0  # none on it (below)
     assert result == {
         "found": True,
         "property_id": "641740",
@@ -415,3 +426,91 @@ async def test_aneli_by_property_number(settings) -> None:
         "harilik kopsusamblik",
     ]
     assert output.citations[1:] == (EELIS,)
+
+
+# --- Forest notifications (spec 13 §6.2) ------------------------------------------------------
+
+METSAREGISTER = Citation("Keskkonnaagentuur, metsaregister")
+
+
+async def expected_notifications(land_units: list[dict], settings) -> dict:
+    """The lookup's own summary of the union of these units, without ``fetched_at``."""
+    wfs, _ = make_wfs(fixture_server)
+    land = union_outline([u["geometry"] for u in land_units])
+    assert land is not None
+    found = await notifications.lookup(land, land_units, ToolDeps(wfs=wfs, settings=settings))
+    assert found is not None
+    result = notifications.summary(found, settings)
+    result.pop("fetched_at")
+    return result
+
+
+async def test_notifications_of_the_whole_property(settings) -> None:
+    # From a unit without notifications of its own: the property's are on 86301:004:0446.
+    output, _ = await run("86301:004:0445", settings)
+    result = output.model_result
+    keys = list(result)
+    assert keys[keys.index("protection") + 1] == "notifications"
+    land = load_fixture("kataster/kinnistu_855106.json")["features"]
+    assert without_time(result["notifications"]) == await expected_notifications(land, settings)
+    found = result["notifications"]
+    assert (found["count"], found["area_ha"], found["volume_missing"]) == (6, 6.53, 6)
+    assert {i["cadastral_id"] for i in found["items"]} == {"86301:004:0446"}
+    assert not any("filed_for" in i for i in found["items"])
+    assert output.citations[1:] == (METSAREGISTER,)
+    assert [u.layer for u in output.map] == ["parcel", "property"]
+
+
+async def test_notifications_filed_for_a_former_unit(settings) -> None:
+    output, _ = await run_input({"cadastral_id": "", "property_id": "26056050"}, settings)
+    items = output.model_result["notifications"]["items"]
+    assert len(items) == 5
+    assert {(i["cadastral_id"], i["filed_for"]) for i in items} == {
+        ("66801:001:2757", "65402:002:0100")
+    }
+
+
+async def test_a_property_without_notifications(settings) -> None:
+    output, _ = await run("20301:002:0962", settings)
+    result = output.model_result["notifications"]
+    assert (result["count"], result["by_work_type"], result["valid_until"]) == (0, [], None)
+    assert METSAREGISTER not in output.citations
+
+
+async def test_too_many_units_skips_the_notifications(settings) -> None:
+    wfs, requests = make_wfs(fixture_server)
+    deps = ToolDeps(wfs=wfs, settings=settings.model_copy(update={"max_property_units": 2}))
+    output = await get_property.run({"cadastral_id": "86301:004:0446", "property_id": ""}, deps)
+    assert output.model_result["notifications"] == {"skipped": "too_many_units"}
+    assert not any(is_teatis(r) for r in requests)
+    assert [c.source for c in output.citations] == [SOURCE]
+
+
+async def test_a_failed_union_leaves_notifications_null(settings, monkeypatch) -> None:
+    def broken(parts):
+        raise ValueError("TopologyException")
+
+    monkeypatch.setattr(geometry, "unary_union", broken)
+    wfs, requests = make_wfs(fixture_server)
+    output = await get_property.run(
+        {"cadastral_id": "86301:004:0446", "property_id": ""}, ToolDeps(wfs=wfs, settings=settings)
+    )
+    assert output.model_result["notifications"] is None
+    assert not any(is_teatis(r) for r in requests)
+    assert [c.source for c in output.citations] == [SOURCE]
+
+
+async def test_the_forest_register_down_leaves_the_rest(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if is_teatis(request) else fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    output = await get_property.run(
+        {"cadastral_id": "86301:004:0446", "property_id": ""}, ToolDeps(wfs=wfs, settings=settings)
+    )
+    assert output.is_error is False
+    assert output.model_result["unit_count"] == 3
+    assert output.model_result["notifications"] == notifications.unavailable()
+    assert "error" not in output.model_result["protection"]
+    assert [c.source for c in output.citations] == [SOURCE]
+    assert [u.layer for u in output.map] == ["parcel", "property"]

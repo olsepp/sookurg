@@ -19,7 +19,7 @@ from app.agent.messages import ChatMessage
 from app.agent.prompts import load_prompt
 from app.tools.base import Citation, Tool, ToolOutput, unit_map
 from app.tools.registry import ToolRegistry, default_registry
-from tests.conftest import FakeResponse, load_fixture, text, tool_call
+from tests.conftest import FakeResponse, is_land_lookup, load_fixture, text, tool_call
 
 HISTORY = [ChatMessage(role="user", content="Mis on eraldis?")]
 REQUEST = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -393,11 +393,7 @@ async def test_parcel_question_calls_unit_and_stands_together(
     assert len(stands_map.geojson["features"]) == 255
     # The unit, its property's unit count and the stands; the outline drawn with the stands
     # comes from the cache.
-    layers = sorted(
-        r.url.params["typeNames"]
-        for r in wfs_requests
-        if not r.url.path.startswith("/geoserver/eelis")
-    )
+    layers = sorted(r.url.params["typeNames"] for r in wfs_requests if not is_land_lookup(r))
     assert layers == ["kataster:ky_kehtiv", "kataster:ky_kehtiv", "metsaregister:eraldis"]
 
     _, second = fake_client.messages.calls

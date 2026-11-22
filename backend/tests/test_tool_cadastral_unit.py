@@ -1,13 +1,22 @@
 import json
 import re
+from datetime import date
 
 import httpx
 import pytest
 
-from app.tools import cadastral_unit, protection, units
+from app.tools import cadastral_unit, forest_stands, notifications, protection, units
 from app.tools.base import Citation, ToolDeps
 from app.tools.registry import ToolRegistry, default_registry
-from tests.conftest import fixture_server, is_eelis, load_fixture, make_wfs, with_eelis
+from tests.conftest import (
+    fixture_server,
+    is_eelis,
+    is_land_lookup,
+    is_teatis,
+    load_fixture,
+    make_wfs,
+    with_land_lookups,
+)
 
 FOUND = load_fixture("kataster/ky_kehtiv_21401-001-0123.json")
 NOT_FOUND = load_fixture("kataster/ky_kehtiv_not_found.json")
@@ -19,8 +28,9 @@ def serve(body: dict):
 
 
 def deps_for(handler, settings) -> tuple[ToolDeps, list[httpx.Request]]:
-    """``handler`` answers the cadastre, the saved fixtures EELIS (the protection lookup)."""
-    wfs, requests = make_wfs(with_eelis(handler))
+    """``handler`` answers the cadastre, the saved fixtures the land lookups (EELIS and the
+    forest notifications)."""
+    wfs, requests = make_wfs(with_land_lookups(handler))
     return ToolDeps(wfs=wfs, settings=settings), requests
 
 
@@ -28,7 +38,7 @@ async def run(cadastral_id: object, handler, settings):
     """Run the tool against a mocked WFS; returns the output and the cadastre requests sent."""
     deps, requests = deps_for(handler, settings)
     output = await cadastral_unit.run({"cadastral_id": cadastral_id}, deps)
-    return output, [r for r in requests if not is_eelis(r)]
+    return output, [r for r in requests if not is_land_lookup(r)]
 
 
 async def test_found_maps_the_full_result(settings) -> None:
@@ -40,6 +50,7 @@ async def test_found_maps_the_full_result(settings) -> None:
     result = dict(output.model_result)
     assert TIMESTAMP.match(result.pop("fetched_at"))
     assert result.pop("protection")["areas"]  # in full below
+    assert result.pop("notifications")["count"] == 0  # none on it (below)
     assert result == {
         "found": True,
         "cadastral_id": "21401:001:0123",
@@ -257,7 +268,7 @@ async def test_a_unit_of_a_three_unit_property(deps, wfs_requests) -> None:
     output = await cadastral_unit.run({"cadastral_id": "20301:002:0962"}, deps)
     result = output.model_result
     assert (result["property_id"], result["property_unit_count"]) == ("641740", 3)
-    assert [r.url.params["CQL_FILTER"] for r in wfs_requests if not is_eelis(r)] == [
+    assert [r.url.params["CQL_FILTER"] for r in wfs_requests if not is_land_lookup(r)] == [
         "tunnus='20301:002:0962'",
         "kinnistu='641740'",
     ]
@@ -267,7 +278,7 @@ async def test_a_unit_without_a_property(deps, wfs_requests) -> None:
     output = await cadastral_unit.run({"cadastral_id": "35402:003:0543"}, deps)
     result = output.model_result
     assert (result["property_id"], result["property_unit_count"]) == (None, None)
-    assert len([r for r in wfs_requests if not is_eelis(r)]) == 1  # nothing to count
+    assert len([r for r in wfs_requests if not is_land_lookup(r)]) == 1  # nothing to count
 
 
 async def test_a_failed_count_leaves_it_null(settings) -> None:
@@ -405,3 +416,104 @@ async def test_aneli_has_a_zone_not_on_the_public_layers_and_two_species(deps) -
     # Nothing from the public area layers on the land, but the lookup found something
     assert [a["relation"] for a in result["areas"]] == ["nearby"]
     assert output.citations[1:] == (EELIS,)
+
+
+# --- Forest notifications (spec 13 §6.1) ------------------------------------------------------
+
+METSAREGISTER = Citation("Keskkonnaagentuur, metsaregister")
+ABRAMI = "86301:004:0446"  # the unit of property 855106 with its 6 notifications
+
+
+@pytest.fixture
+def fixed_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The day the fixtures were saved: 18803:003:0119 has rows valid until 2026-11-25."""
+    monkeypatch.setattr(forest_stands, "today_utc", lambda: date(2026, 11, 22))
+
+
+async def test_notifications_follow_protection(deps, fixed_today) -> None:
+    output = await cadastral_unit.run({"cadastral_id": ABRAMI}, deps)
+    result = output.model_result
+    keys = list(result)
+    assert keys[keys.index("protection") + 1] == "notifications"
+    # The lookup's own summary of the unit's outline (the same request, from the cache).
+    unit = load_fixture("kataster/ky_kehtiv_86301-004-0446.json")["features"][0]
+    found = await notifications.lookup(unit["geometry"], [unit], deps)
+    assert found is not None
+    assert result["notifications"] == notifications.summary(found, deps.settings)
+    assert result["notifications"]["count"] == 6
+    assert {i["cadastral_id"] for i in result["notifications"]["items"]} == {ABRAMI}
+    # The forest register right after the cadastre (no protection near this unit).
+    assert output.citations == (
+        Citation("Maa- ja Ruumiamet, katastriregister", "muudetud 01.11.2026"),
+        METSAREGISTER,
+    )
+    # The map is unchanged: notifications reach it through their endpoint.
+    assert [u.layer for u in output.map] == ["parcel"]
+
+
+async def test_notifications_filed_for_a_former_unit(deps, fixed_today) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "66801:001:2757"}, deps)
+    items = output.model_result["notifications"]["items"]
+    assert len(items) == 5
+    assert {(i["cadastral_id"], i["filed_for"]) for i in items} == {
+        ("66801:001:2757", "65402:002:0100")
+    }
+    assert output.citations[1:] == (METSAREGISTER,)
+
+
+async def test_a_state_unit_with_clear_cuts(deps, fixed_today) -> None:
+    output = await cadastral_unit.run({"cadastral_id": "18803:003:0119"}, deps)
+    result = output.model_result["notifications"]
+    assert (result["count"], result["area_ha"]) == (13, 23.29)
+    assert result["by_work_type"] == [{"work_type": "lageraie", "count": 13, "area_ha": 23.29}]
+    assert all(i["stand"].startswith(("HA160-", "HA162-")) for i in result["items"])
+    assert all(i["volume_m3"] for i in result["items"])
+
+
+@pytest.mark.parametrize("cadastral_id", ["21401:001:0123", "10501:001:0003"])
+async def test_no_notifications_gives_count_0_and_no_citation(deps, cadastral_id) -> None:
+    output = await cadastral_unit.run({"cadastral_id": cadastral_id}, deps)
+    result = output.model_result["notifications"]
+    assert (result["count"], result["items"], result["valid_until"]) == (0, [], None)
+    assert METSAREGISTER not in output.citations
+
+
+async def test_the_forest_register_down_leaves_the_rest(settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if is_teatis(request) else fixture_server(request)
+
+    wfs, _ = make_wfs(handler)
+    output = await cadastral_unit.run(
+        {"cadastral_id": ABRAMI}, ToolDeps(wfs=wfs, settings=settings)
+    )
+    assert output.is_error is False
+    result = output.model_result
+    assert result["found"] is True
+    assert result["notifications"] == notifications.unavailable()
+    assert "error" not in (result["protection"] or {})
+    assert METSAREGISTER not in output.citations
+    assert [u.layer for u in output.map] == ["parcel"]
+
+
+async def test_a_unit_without_geometry_has_no_notifications(settings) -> None:
+    feature = FOUND["features"][0]
+    bare = {**FOUND, "features": [{**feature, "geometry": None}]}
+    deps, requests = deps_for(serve(bare), settings)
+    output = await cadastral_unit.run({"cadastral_id": "21401:001:0123"}, deps)
+    assert output.model_result["notifications"] is None
+    assert not any(is_teatis(r) for r in requests)
+
+
+@pytest.mark.parametrize(
+    ("notified", "protected", "sources"),
+    [
+        (True, True, ["cadastre", "metsaregister", "EELIS"]),
+        (True, False, ["cadastre", "metsaregister"]),
+        (False, True, ["cadastre", "EELIS"]),
+        (False, False, ["cadastre"]),
+    ],
+)
+def test_citations_order(notified, protected, sources) -> None:
+    own = Citation("cadastre")
+    cited = notifications.citations(own, notified, protected)
+    assert [c.source.removeprefix("Keskkonnaagentuur, ") for c in cited] == sources

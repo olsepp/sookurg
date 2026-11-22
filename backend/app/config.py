@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     # A compensation zone at least this much inside the public areas is in_listed_area
     protection_listed_area_share: float = 0.9
 
+    # Forest notifications (spec 13 §11): items listed for the model
+    max_notifications: int = 30
+
     # Database (accounts and chat history). Nothing connects at startup, so the app still
     # starts without Postgres; endpoints that need it answer 503.
     database_url: str = "postgresql+asyncpg://sookurg:sookurg@localhost:5432/sookurg"

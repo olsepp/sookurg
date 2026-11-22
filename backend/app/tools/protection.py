@@ -181,6 +181,11 @@ class Land:
     def area_m2(self) -> float:
         return self.shape.area
 
+    def reaches_into(self, feature: BaseGeometry) -> bool:
+        """The feature (local metres) reaches more than the edge width into the land: it meets
+        the shrunk land. Touching lines and slivers along the boundary don't."""
+        return feature.intersects(self.inner)
+
 
 @dataclass(frozen=True)
 class Measure:
@@ -202,7 +207,7 @@ def measure(land: Land, feature: BaseGeometry, radius_m: float, edge_m: float) -
     distance = land.shape.distance(feature)
     if distance > radius_m:
         return None
-    if feature.intersects(land.inner):
+    if land.reaches_into(feature):
         relation: Relation = "overlaps"
     elif distance <= edge_m:
         relation = "borders"

@@ -250,7 +250,12 @@
   and 18803:003:0119, both basemaps, with and without stands. Not blocking: note in the commit
   that the styles await his check.
 
-### T8: Popups (§8.4) · *needs T7*
+### T8: Popups (§8.4) · *needs T7* · ✅ done (`8c94331`)
+> Done as specified. `popup.ts`: `notificationBlocks`, `notificationLines`,
+> `notificationHeading` (one: "Metsateatis", more: "Metsateatised", used for the popup and for
+> the stand popup's section). Several notifications at one point are listed clear-cuts first
+> (legend order), then by number. A missing work type shows its code. `observedDate` is now
+> `estonianDate`, used for all dates. The panel's click order and both popups follow §8.4.
 - `lib/map/popup.ts`: the notification popup rows (title by count, "Lageraie · eraldis 7", area
   and volume, "Kehtib 12.10.2028-ni · otsus 13.10.2026", "Teatis nr …") and the stand popup line
   ("Lageraie, kehtib 12.10.2028-ni").

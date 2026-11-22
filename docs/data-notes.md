@@ -6,7 +6,9 @@ Read this before building or changing a tool. Sample responses are saved as test
 
 Nature protection (EELIS, a third WFS service, checked 2026-11-17) is in
 [§6](#6-nature-protection-eelis-keskkonnaagentuur); protected species and forest compensation
-zones in [§6.4](#64-species-sites-and-forest-compensation-zones-spec-09).
+zones in [§6.4](#64-species-sites-and-forest-compensation-zones-spec-09). Forest notifications
+(metsateatised, checked 2026-11-22) are in
+[§7](#7-forest-notifications-metsaregisterteatis-spec-13).
 
 Both services are GeoServer WFS 2.0.0 on `gsavalik.envir.ee`. Both return GeoJSON with
 `outputFormat=application/json` and are UTF-8. With `srsName=EPSG:4326`, coordinates come as
@@ -470,3 +472,118 @@ species with no site on the land:
   the same as any value from 0.1 to 0.99.
 - Fixture sizes (all layers, compact JSON for the new ones): 21401-001-0123 1.6 MB, 149838
   2.2 MB, 641740 52 KB, 10501-001-0003 11 KB, 81501-004-0038 116 KB. New in spec 09: 2.5 MB.
+
+## 7. Forest notifications: `metsaregister:teatis` (spec 13)
+
+Checked 2026-11-22. Valid forest notifications (metsateatised) on the forest register service
+(`FOREST_WFS_URL`), queried by shape like EELIS (§6):
+
+```
+https://gsavalik.envir.ee/geoserver/metsaregister/ows?service=WFS&version=2.0.0
+  &request=GetFeature&typeNames=metsaregister:teatis
+  &outputFormat=application/json&srsName=EPSG:4326
+  &CQL_FILTER=BBOX(shape,23.731390,58.422880,23.811491,58.463298,'EPSG:4326')
+  &propertyName=shape,teatise_nr,katastri_nr,kvartali_nr,eraldise_nr,pindala,too_kood,
+                raiutav_maht,otsus_kinnitatud_kp,kehtiv_kuni
+```
+
+- 152,795 rows. **Only valid notifications:** the earliest `kehtiv_kuni` was 2026-11-25, three
+  days ahead, and in a sample of 5,000 rows `otsus` was `JAH` in every one. Expired ones are in
+  `teatis_arhiiv` (821,576 rows; not used). `raadatud_metsateatised` answers **401** (not
+  public); clearing notifications that are in `teatis` (work type `RD`) are.
+- The geometry field is `shape`. `BBOX(shape,…,'EPSG:4326')` answers in 0.1–0.2 s, the box of
+  a 900 ha state unit (152 rows) included. As in EELIS, the box is a little generous: 8 saved
+  rows lie 2–46 m outside the box asked for (the fake WFS keeps to the box exactly).
+- **The register has no code list for the work type** (`too_kood`; no `kl_*` layer). The
+  meanings come from the decision texts and the shapes:
+
+  | `too_kood` | Estonian | What it is | Valid rows |
+  | --- | --- | --- | --- |
+  | `LR` | lageraie | clear-cut | 68,839 |
+  | `AR` | aegjärkne raie | shelterwood felling (a turberaie) | 4,040 |
+  | `HL` | häilraie | gap felling (a turberaie) | 221 |
+  | `VE` | veeriraie | strip felling (a turberaie) | 358 |
+  | `VR` | valikraie | selection felling | 363 |
+  | `HR` | harvendusraie | thinning | 47,448 |
+  | `SR` | sanitaarraie | sanitary felling | 17,941 |
+  | `KR` | kujundusraie | shaping felling (landscape, habitat) | 6,701 |
+  | `TR` | trassiraie | clearing a strip for a line or route | 1,628 |
+  | `RD` | raadamine | clearing forest land for another use | 5,256 |
+
+  These ten are all the valid rows.
+
+### 7.1 Fields
+
+| Field | Meaning | Example | Notes |
+| --- | --- | --- | --- |
+| `teatise_nr` | notification number | `50001248681` | string, unique per row |
+| `katastri_nr` | cadastral number | `86301:004:0446` | always filled; **the number it was filed for** (below) |
+| `kvartali_nr`, `eraldise_nr` | quarter, stand number | `HA160`, `15` | as in `eraldis` (§2). Private land: no quarter. `0`: no stand |
+| `pindala` | area | `0.58` | ha |
+| `too_kood` | work type | `LR` | table above |
+| `raiutav_maht` | volume to fell | `398` | m³. **Empty in 35,857 rows (23 %)**, e.g. all six on 855106 |
+| `otsus_kinnitatud_kp` | decision time | `2026-10-13T08:39:41.678Z` | UTC. Decisions late in the evening fall on the next day in Estonian time (27701:005:0680: `2026-11-17T22:42Z`) |
+| `kehtiv_kuni` | valid until | `2028-10-12Z` | date. **24 months after the decision** in the sample, counted from its UTC date (decided 2026-10-13, valid until 2028-10-12) |
+| `otsus` | decision | `JAH` | always `JAH`; not used |
+| `otsuse_pohjendus` | decision text | | **not fetched** (below) |
+| `kinnistu_nr`, `kinnistu_nimetus`, `metskond`, `sys_id` | | | not used |
+
+- **One row is one stand's work.** An owner who files for several stands at once gets
+  consecutive numbers. A stand can have two rows (12 stands in 5,000 rows), e.g. thinning and
+  sanitary felling.
+- **The shape is the stand's.** On 45 rows of three units (LR, SR, HR, AR) the polygon matched
+  the stand's exactly (IoU 1.00), and no two rows overlapped. Exceptions:
+  - `KR` can be a small part of a stand (5–12 % of it; 27701:005:0680 has 70 such rows of
+    0.01–0.9 ha);
+  - `TR` strips are 3–30 m wide and have **stand number 0** (720 rows in all have 0);
+  - **4,557 rows have a stand number of 900 or more**, 3,912 of them `RD` (32101:001:0120:
+    `DH127-901`, `DH127-902`). No current stand has these numbers;
+  - after a new inventory the stand numbers may no longer match.
+
+  So the map draws the notification's own polygon, never the stand's, and nothing matches a
+  notification to a stand by its number.
+- **The decision text is left out.** It averages 1.3 KB of mostly boilerplate per row (the law
+  paragraph, how to appeal, the nesting season), and about 12 % of rows carry a warning such as
+  "Hoiatus! Tööala kattub kaitstava loodusobjektiga: II kategooria kaitsealune liik: Tetrao
+  urogallus (metsis)". Category I and II species sites are not shown (§6.4), so neither is this
+  text. Listing the fields (`propertyName`, above) shrinks property 855106's box (66 rows,
+  with geometry) from 143 KB to 66 KB. `sys_id` comes back even when it isn't listed.
+
+### 7.2 By shape, not by number
+
+`katastri_nr IN (…)` works, but it can't be the filter:
+
+- **About 1 % of units with a notification are no longer in the cadastre** (6 of 600 checked):
+  they have been split or merged since, and their land now has other numbers. The 5
+  notifications filed for 65402:002:0100 lie in today's unit 66801:001:2757 (property
+  26056050): by number 0 are found, by shape 5.
+- **`kinnistu_nr` is empty in 52,871 rows (35 %)**, all in state forest (rows with a quarter).
+
+So the lookup asks for the land's bounding box and measures each row against the land, as
+protection does (§6.3): **a row counts when it reaches more than 5 m into the land**. The
+polygons are stand shapes, which follow the unit boundaries, so neighbours' notifications touch
+the land. Property 855106's box (radius 0) holds 66 rows: 7 touch the boundary (at most 1 cm
+deep), 2 lie 2.5–3.7 m outside, 51 farther, and the 6 on the property reach 46–103 m in. On
+18803:003:0119 the 5 m rule gives the same 13 as the number filter, and on 26056050 the 5
+above.
+
+### 7.3 Samples
+
+Fixtures `metsaregister/teatis_<sample>.json`: the response for the land's bounds grown by
+50 m, with the field list above (neighbours' rows kept). The fake WFS emulates `BBOX` over all
+of them. Cadastre fixtures for the new samples: `kataster/kinnistu_855106.json`,
+`kinnistu_26056050.json`, `ky_kehtiv_86301-004-0446.json`, `ky_kehtiv_18803-003-0119.json`,
+`ky_kehtiv_27701-005-0680.json`, `ky_kehtiv_50403-002-0730.json`,
+`ky_kehtiv_32101-001-0120.json`.
+
+| Sample | Land | In the box | On the land |
+| --- | --- | --- | --- |
+| `855106` | property 855106 "Abrami" (Lääneranna vald): 86301:004:0445, `…0446`, `…0447`, private | 69 | 6, all on `0446`: LR stands 3 and 7 (1.42 ha), SR 8 and 10 (2.05 ha), HR 2 (2.77 ha), AR 4 (0.29 ha); no volumes; valid until 2028-10-12 / 13 |
+| `26056050` | unit 66801:001:2757 (property 26056050) | 8 | 5 (LR ×4, SR), all filed for the former unit 65402:002:0100; no volumes |
+| `18803-003-0119` | unit 18803:003:0119 (state, Põhja-Pärnumaa vald) | 22 | 13 LR with quarters (`HA160-15`) and volumes; `kinnistu_nr` empty |
+| `27701-005-0680` | unit 27701:005:0680 (state, Rapla vald, 912 ha) | 152 | 87: 70 KR (parts of stands), 15 HR, 2 LR |
+| `50403-002-0730` | unit 50403:002:0730 "Otsanurga" (private) | 14 | 6: 3 TR with stand 0, 3 HR |
+| `32101-001-0120` | unit 32101:001:0120 "Vabriku haljasala P1" (state) | 3 | 2 RD, stands `DH127-901` and `DH127-902` |
+| `21401-001-0123`, `149838`, `641740`, `10501-001-0003` | the earlier samples | 3, 59, 0, 0 | none (149838: 4 neighbours' rows touch) |
+
+18803:003:0119 has rows valid until 2026-11-25: tests fix "today" (2026-11-22).

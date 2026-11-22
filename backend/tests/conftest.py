@@ -184,11 +184,12 @@ def unit_stands(cadastral_id: str) -> list[dict]:
 
 
 @functools.cache
-def eelis_features(layer: str) -> list[tuple[tuple[float, float, float, float], dict]]:
-    """Every saved feature of an EELIS layer (``eelis/<layer>_<sample>.json``, all samples,
-    deduplicated by feature ID), with its bounding box: the fake service's table."""
+def saved_features(folder: str, layer: str) -> list[tuple[tuple[float, float, float, float], dict]]:
+    """Every saved feature of a layer queried by ``BBOX`` (``<folder>/<layer>_<sample>.json``,
+    all samples, deduplicated by feature ID), with its bounding box: the fake service's table.
+    EELIS layers are in ``eelis/``, forest notifications (``teatis``) in ``metsaregister/``."""
     features: dict[str, dict] = {}
-    for path in sorted((FIXTURES / "eelis").glob(f"{layer}_*.json")):
+    for path in sorted((FIXTURES / folder).glob(f"{layer}_*.json")):
         if path.stem.rsplit("_", 1)[0] != layer:  # kr_yksikobjekti_* vs kr_yksikobjektid_*
             continue
         for feature in json.loads(path.read_bytes())["features"]:
@@ -196,13 +197,13 @@ def eelis_features(layer: str) -> list[tuple[tuple[float, float, float, float], 
     return [(shape(f["geometry"]).bounds, f) for f in features.values()]
 
 
-def eelis_query(layer: str, match: re.Match) -> dict:
+def bbox_query(folder: str, layer: str, match: re.Match) -> dict:
     """Emulates ``BBOX``: every saved feature whose bounding box meets the requested box."""
     minx, miny, maxx, maxy = (float(match[k]) for k in ("minx", "miny", "maxx", "maxy"))
     return collection(
         [
             f
-            for (fminx, fminy, fmaxx, fmaxy), f in eelis_features(layer)
+            for (fminx, fminy, fmaxx, fmaxy), f in saved_features(folder, layer)
             if fminx <= maxx and fmaxx >= minx and fminy <= maxy and fmaxy >= miny
         ]
     )
@@ -212,7 +213,7 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
     """Answers cadastre, forest register and EELIS requests from tests/fixtures/, like
     GeoServer: unknown units and stands give an empty FeatureCollection. Only the filters our
     tools send are understood; anything else is a 400. Emulates ``propertyName``, ``count``
-    and, for EELIS, ``BBOX``."""
+    and, for EELIS and forest notifications (``metsaregister:teatis``), ``BBOX``."""
     params = request.url.params
     layer = params.get("typeNames", "")
     cql = params.get("CQL_FILTER")
@@ -238,7 +239,9 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
     elif layer == "metsaregister:eraldis_element" and cql and (m := ELEMENTS_FILTER.match(cql)):
         data = fixture_or_empty(f"metsaregister/eraldis_element_{m['id']}.json")
     elif layer.startswith("eelis:") and cql and (m := BBOX_FILTER.match(cql)):
-        data = eelis_query(layer.removeprefix("eelis:"), m)
+        data = bbox_query("eelis", layer.removeprefix("eelis:"), m)
+    elif layer == "metsaregister:teatis" and cql and (m := BBOX_FILTER.match(cql)):
+        data = bbox_query("metsaregister", "teatis", m)
     else:
         return httpx.Response(400, text=f"unexpected request: {request.url}")
     data = with_count(select_properties(data, params.get("propertyName")), params.get("count"))

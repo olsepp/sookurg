@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	fetchComposition,
+	fetchNotifications,
+	fetchPropertyNotifications,
 	fetchPropertyProtection,
 	fetchPropertyStands,
 	fetchProtection,
@@ -96,6 +98,60 @@ describe('fetchProtection and fetchPropertyProtection', () => {
 		).rejects.toThrow('409');
 		const odd = fakeFetch({ cadastral_id: '20301:002:0961' });
 		await expect(fetchProtection('20301:002:0961', undefined, odd.fetchFn)).rejects.toThrow(
+			'FeatureCollection'
+		);
+	});
+});
+
+describe('fetchNotifications and fetchPropertyNotifications', () => {
+	const notifications = {
+		type: 'FeatureCollection',
+		features: [
+			{
+				type: 'Feature',
+				geometry: null,
+				properties: {
+					number: '50001248681',
+					cadastral_id: '86301:004:0446',
+					stand: '7',
+					work_type: 'lageraie',
+					work_code: 'LR',
+					group: 'clear_cut',
+					area_ha: 0.58,
+					volume_m3: null,
+					decided: '2026-10-13',
+					valid_until: '2028-10-12'
+				}
+			}
+		]
+	};
+	const answer = { cadastral_id: '86301:004:0446', geojson: notifications };
+
+	it("gets a unit's notifications from the backend", async () => {
+		const { fetchFn, urls } = fakeFetch(answer);
+		expect(await fetchNotifications('86301:004:0446', undefined, fetchFn)).toEqual(notifications);
+		expect(urls).toEqual(['/api/map/notifications/86301%3A004%3A0446']);
+	});
+
+	it("gets the notifications of a unit's whole property from the backend", async () => {
+		const { fetchFn, urls } = fakeFetch(answer);
+		expect(await fetchPropertyNotifications('86301:004:0445', undefined, fetchFn)).toEqual(
+			notifications
+		);
+		expect(urls).toEqual(['/api/map/property-notifications/86301%3A004%3A0445']);
+	});
+
+	it('throws on an error response or an answer without a FeatureCollection', async () => {
+		const down = fakeFetch({ detail: 'Metsaregistri teenus ei vastanud.' }, 503);
+		await expect(fetchNotifications('86301:004:0446', undefined, down.fetchFn)).rejects.toThrow(
+			'503'
+		);
+		const tooMany = fakeFetch({ detail: 'Kinnistul on liiga palju katastriüksusi.' }, 409);
+		await expect(
+			fetchPropertyNotifications('86301:004:0446', undefined, tooMany.fetchFn)
+		).rejects.toThrow('409');
+		const odd = fakeFetch({ cadastral_id: '86301:004:0446' });
+		await expect(fetchNotifications('86301:004:0446', undefined, odd.fetchFn)).rejects.toThrow(
 			'FeatureCollection'
 		);
 	});

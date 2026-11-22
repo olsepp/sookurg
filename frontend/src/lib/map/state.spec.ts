@@ -12,6 +12,7 @@ import {
 	type LonLat,
 	type Outline
 } from './measure';
+import type { NotificationCollection, NotificationGroup } from './notifications';
 import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
 
@@ -91,8 +92,26 @@ function protection(...relations: ProtectionRelation[]): ProtectionCollection {
 	};
 }
 
-/** Answers no protection request: for the tests that are about something else. */
-const quiet = { unit: fakeFetchProtection().fetchProtection };
+/** A fake notification fetcher whose requests the test answers by hand. */
+function fakeFetchNotifications() {
+	const calls: {
+		id: string;
+		signal?: AbortSignal;
+		resolve: (notifications: NotificationCollection) => void;
+		reject: (error: Error) => void;
+	}[] = [];
+	const fetchNotifications = (id: string, signal?: AbortSignal) =>
+		new Promise<NotificationCollection>((resolve, reject) => {
+			calls.push({ id, signal, resolve, reject });
+		});
+	return { calls, fetchNotifications };
+}
+
+/** Answers no protection or notification request: for the tests about something else. */
+const quiet = {
+	unit: fakeFetchProtection().fetchProtection,
+	notifications: fakeFetchNotifications().fetchNotifications
+};
 
 /** Let the awaiting `#loadStands` continue. */
 const settle = () => new Promise((resolve) => setTimeout(resolve));
@@ -2037,5 +2056,245 @@ describe('MapState protection', () => {
 		propertyCalls[1].resolve(protection('overlaps'));
 		await settle();
 		expect(map.protectionVisible).toBe(true);
+	});
+});
+
+// --- Forest notifications (spec 13 §8.1) -------------------------------------------------
+
+/** Notifications of these legend groups, on stands 1, 2, … */
+function notifications(...groups: NotificationGroup[]): NotificationCollection {
+	return {
+		type: 'FeatureCollection',
+		features: groups.map((group, i) => ({
+			type: 'Feature',
+			geometry: { type: 'Polygon', coordinates: [] },
+			properties: {
+				number: `5000124868${i}`,
+				cadastral_id: A,
+				stand: String(i + 1),
+				work_type: 'lageraie',
+				work_code: 'LR',
+				group,
+				area_ha: 0.58,
+				volume_m3: null,
+				decided: '2026-10-13',
+				valid_until: '2028-10-12'
+			}
+		}))
+	};
+}
+
+/** A map whose notification requests the test answers: `unit` and `property` calls apart. */
+function withNotifications() {
+	const unit = fakeFetchNotifications();
+	const property = fakeFetchNotifications();
+	const map = new MapState(fakeFetchStands().fetchStands, fakeFetchStands().fetchStands, {
+		...quiet,
+		property: fakeFetchProtection().fetchProtection,
+		notifications: unit.fetchNotifications,
+		propertyNotifications: property.fetchNotifications
+	});
+	return { map, unitCalls: unit.calls, propertyCalls: property.calls };
+}
+
+describe('MapState notifications', () => {
+	it("loads a unit's notifications once its outline is on the map, and only once", async () => {
+		const { map, unitCalls, propertyCalls } = withNotifications();
+		map.apply(event('parcel'));
+		expect(unitCalls.map((c) => c.id)).toEqual([A]);
+		expect(map.notificationsStatus).toBe('loading');
+
+		map.apply(event('stands'));
+		map.apply(event('stand'));
+		map.apply(event('parcel'));
+		expect(unitCalls).toHaveLength(1);
+
+		const found = notifications('clear_cut', 'tending');
+		unitCalls[0].resolve(found);
+		await settle();
+		expect(map.notifications).toBe(found);
+		expect(map.notificationsStatus).toBe('idle');
+		map.apply(event('parcel'));
+		expect(unitCalls).toHaveLength(1);
+		expect(propertyCalls).toHaveLength(0);
+	});
+
+	it('waits for the outline: a stand highlight without one loads nothing', () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('stand'));
+		expect(unitCalls).toHaveLength(0);
+		expect(map.notificationsStatus).toBe('idle');
+	});
+
+	it("loads after a stand link that switched the map and brought its unit's outline", () => {
+		const { map, unitCalls, propertyCalls } = withNotifications();
+		map.apply(scoped('parcel', PROPERTY, units(U1, U2)));
+		map.apply({ ...scoped('stand', `ky:${A}`, collection('SJ286-14')), outline: units(A) });
+
+		expect(map.scope).toBe(`ky:${A}`);
+		expect(propertyCalls[0].signal?.aborted).toBe(true);
+		expect(unitCalls.map((c) => c.id)).toEqual([A]);
+	});
+
+	it("loads a property's notifications by its smallest cadastral number", () => {
+		const { map, unitCalls, propertyCalls } = withNotifications();
+		map.apply(scoped('property', PROPERTY, collection('boundary')));
+		expect(propertyCalls).toHaveLength(0); // no unit outlines yet
+
+		map.apply(scoped('parcel', PROPERTY, units(U2, U1)));
+		map.apply(scoped('stand', `ky:${U2}`, unitStands([U2, '4']))); // stays on the property
+		expect(propertyCalls.map((c) => c.id)).toEqual([U1]);
+		expect(unitCalls).toHaveLength(0);
+	});
+
+	it('stays off when they arrive, never moving the map; a tick shows them', async () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('parcel'));
+		map.consumeFit();
+		map.unseen = false;
+
+		unitCalls[0].resolve(notifications('clear_cut', 'clear_cut', 'regeneration'));
+		await settle();
+		expect(map.notifications?.features).toHaveLength(3);
+		expect(map.notificationsVisible).toBe(false);
+		// Notifications never move the map, open the panel or count as unseen.
+		expect(map.fitTarget).toBeNull();
+		expect(map.open).toBe(false);
+		expect(map.unseen).toBe(false);
+
+		map.setNotificationsVisible(true);
+		expect(map.notificationsVisible).toBe(true);
+		map.setNotificationsVisible(false);
+		expect(map.notificationsVisible).toBe(false);
+		expect(map.notifications).not.toBeNull(); // the data stays
+		expect(unitCalls).toHaveLength(1);
+		expect(map.fitTarget).toBeNull();
+	});
+
+	it('is independent of the protection checkbox', async () => {
+		const protectionFake = fakeFetchProtection();
+		const notificationFake = fakeFetchNotifications();
+		const map = new MapState(fakeFetchStands().fetchStands, undefined, {
+			unit: protectionFake.fetchProtection,
+			notifications: notificationFake.fetchNotifications
+		});
+		map.apply(event('parcel'));
+		protectionFake.calls[0].resolve(protection('overlaps'));
+		notificationFake.calls[0].resolve(notifications('other'));
+		await settle();
+
+		expect(map.protectionVisible).toBe(true); // protection on the land turns on by itself
+		expect(map.notificationsVisible).toBe(false);
+		map.setNotificationsVisible(true);
+		map.setProtectionVisible(false);
+		expect(map.notificationsVisible).toBe(true);
+	});
+
+	it('says when the land has none, and a tick changes nothing', async () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('parcel'));
+		unitCalls[0].resolve(notifications());
+		await settle();
+
+		expect(map.notificationsStatus).toBe('empty');
+		expect(map.notifications).toBeNull();
+		map.setNotificationsVisible(true);
+		expect(map.notificationsVisible).toBe(false);
+		expect(unitCalls).toHaveLength(1);
+	});
+
+	it('ignores a tick while loading', () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('parcel'));
+		map.setNotificationsVisible(true);
+		expect(map.notificationsVisible).toBe(false);
+		expect(unitCalls).toHaveLength(1);
+	});
+
+	it('says when it failed, and the next tick loads again and shows the answer', async () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('parcel'));
+		unitCalls[0].reject(new Error('503'));
+		await settle();
+		expect(map.notificationsStatus).toBe('error');
+		expect(map.notificationsVisible).toBe(false);
+
+		map.apply(event('stands')); // later events of the scope don't retry by themselves
+		expect(unitCalls).toHaveLength(1);
+
+		map.setNotificationsVisible(true);
+		expect(unitCalls).toHaveLength(2);
+		expect(map.notificationsStatus).toBe('loading');
+		unitCalls[1].resolve(notifications('tending'));
+		await settle();
+		expect(map.notificationsStatus).toBe('idle');
+		expect(map.notificationsVisible).toBe(true); // asked for, so shown
+	});
+
+	it('drops the answer of a scope the map has left, and resets', async () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('parcel', A));
+		map.apply(event('parcel', B));
+
+		expect(unitCalls[0].signal?.aborted).toBe(true);
+		expect(unitCalls.map((c) => c.id)).toEqual([A, B]);
+		unitCalls[0].resolve(notifications('clear_cut'));
+		await settle();
+		expect(map.notifications).toBeNull();
+		expect(map.notificationsStatus).toBe('loading'); // B's own request
+
+		unitCalls[1].resolve(notifications('clear_cut'));
+		await settle();
+		map.setNotificationsVisible(true);
+		expect(map.notificationsVisible).toBe(true);
+		map.apply(event('parcel', A)); // back to A: a new scope, loaded again, off
+		expect(map.notifications).toBeNull();
+		expect(map.notificationsVisible).toBe(false);
+		expect(map.notificationsStatus).toBe('loading');
+		expect(unitCalls).toHaveLength(3);
+	});
+
+	it('a new conversation cancels and resets it', async () => {
+		const { map, unitCalls } = withNotifications();
+		map.apply(event('parcel'));
+		map.clear();
+		expect(unitCalls[0].signal?.aborted).toBe(true);
+		expect(map.notificationsStatus).toBe('idle');
+
+		unitCalls[0].resolve(notifications('clear_cut'));
+		await settle();
+		expect(map.notifications).toBeNull();
+		expect(map.notificationsVisible).toBe(false);
+	});
+
+	it('loads nothing in search scope', () => {
+		const { map, unitCalls, propertyCalls } = withNotifications();
+		map.apply(scoped('matches', SEARCH, units(U1, A)));
+		map.setNotificationsVisible(true);
+		expect(unitCalls).toHaveLength(0);
+		expect(propertyCalls).toHaveLength(0);
+		expect(map.notificationsVisible).toBe(false);
+		expect(map.notificationsStatus).toBe('idle');
+	});
+
+	it("loads them again, still off, when a saved chat's events are replayed", async () => {
+		const { map, propertyCalls } = withNotifications();
+		const saved = [
+			scoped('parcel', PROPERTY, units(U1, U2)),
+			scoped('property', PROPERTY, collection('boundary')),
+			scoped('stands', PROPERTY, unitStands([U1, '1']))
+		];
+		for (const e of saved) map.apply(e);
+		propertyCalls[0].resolve(notifications('clear_cut'));
+		await settle();
+		map.setNotificationsVisible(true);
+
+		map.clear(); // the user opens it again
+		for (const e of saved) map.apply(e);
+		expect(propertyCalls.map((c) => c.id)).toEqual([U1, U1]);
+		propertyCalls[1].resolve(notifications('clear_cut'));
+		await settle();
+		expect(map.notifications?.features).toHaveLength(1);
+		expect(map.notificationsVisible).toBe(false);
 	});
 });

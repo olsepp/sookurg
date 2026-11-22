@@ -1,5 +1,6 @@
 import { isFeatureCollection } from '../chat/api';
 import type { FeatureCollection } from '../chat/types';
+import type { NotificationCollection } from './notifications';
 import type { ProtectionCollection } from './protection';
 
 export type FetchStands = (cadastralId: string, signal?: AbortSignal) => Promise<FeatureCollection>;
@@ -125,6 +126,35 @@ export async function fetchPropertyProtection(
 ): Promise<ProtectionCollection> {
 	const url = `/api/map/property-protection/${encodeURIComponent(cadastralId)}`;
 	return (await fetchLayer(url, signal, fetchFn)) as ProtectionCollection;
+}
+
+export type FetchNotifications = (
+	cadastralId: string,
+	signal?: AbortSignal
+) => Promise<NotificationCollection>;
+
+/**
+ * The valid forest notifications that reach into a unit, for the "Metsateatised" layer (spec 13
+ * §7). None gives an empty FeatureCollection. Throws when the request fails or the answer isn't
+ * a FeatureCollection; aborting `signal` rejects with an AbortError.
+ */
+export async function fetchNotifications(
+	cadastralId: string,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<NotificationCollection> {
+	const url = `/api/map/notifications/${encodeURIComponent(cadastralId)}`;
+	return (await fetchLayer(url, signal, fetchFn)) as NotificationCollection;
+}
+
+/** The same for the whole property `cadastralId` belongs to. Same answers and errors. */
+export async function fetchPropertyNotifications(
+	cadastralId: string,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<NotificationCollection> {
+	const url = `/api/map/property-notifications/${encodeURIComponent(cadastralId)}`;
+	return (await fetchLayer(url, signal, fetchFn)) as NotificationCollection;
 }
 
 /** A map endpoint's `{cadastral_id, geojson}` answer: its FeatureCollection. */

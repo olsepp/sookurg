@@ -12,6 +12,7 @@ import {
 	type Outline,
 	type OutlineOwner
 } from '#lib/map/measure.js';
+import type { NotificationCollection } from '#lib/map/notifications.js';
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { MapSplit } from '#lib/map/split.svelte.js';
 import { MapState } from '#lib/map/state.svelte.js';
@@ -64,7 +65,13 @@ async function pickLineTool(name: 'Sirgjoon' | 'Murdjoon') {
 	await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
 	await page.getByRole('menuitemradio', { name }).click();
 }
-const nothingNear = { unit: async () => protection(), property: async () => protection() };
+/** No protection near and no forest notifications on the land: no request leaves the test. */
+const nothingNear = {
+	unit: async () => protection(),
+	property: async () => protection(),
+	notifications: async () => collection() as NotificationCollection,
+	propertyNotifications: async () => collection() as NotificationCollection
+};
 
 /** Protection features around 26, 58, of these kinds and relations. */
 function protection(...found: [ProtectionKind, string, string][]): ProtectionCollection {
@@ -1017,7 +1024,7 @@ describe('MapPanel', () => {
 
 	it('says while the protection loads, and turns it on with a legend when it overlaps', async () => {
 		const fake = pending();
-		const map = new MapState(noStands, noStands, { unit: fake.fetchProtection });
+		const map = new MapState(noStands, noStands, { ...nothingNear, unit: fake.fetchProtection });
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
 		await panel(map);
 
@@ -1049,7 +1056,10 @@ describe('MapPanel', () => {
 
 	it("leaves a property's checkbox off with only nearby areas, and shows them on a tick", async () => {
 		const fake = pending();
-		const map = new MapState(noStands, noStands, { property: fake.fetchProtection });
+		const map = new MapState(noStands, noStands, {
+			...nothingNear,
+			property: fake.fetchProtection
+		});
 		const scope = 'kinnistu:149838';
 		map.apply(
 			event('parcel', scope, collection(square(26, 58, { cadastral_id: '28401:001:0640' })))
@@ -1071,7 +1081,7 @@ describe('MapPanel', () => {
 			['natura_habitats', 'Natura 2000 loodusala', 'overlaps'],
 			['strict_zone', 'sihtkaitsevöönd', 'overlaps']
 		);
-		const map = new MapState(noStands, noStands, { unit: async () => found });
+		const map = new MapState(noStands, noStands, { ...nothingNear, unit: async () => found });
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
 		await panel(map);
 		await expect.element(protectionBox()).toBeChecked();
@@ -1109,7 +1119,7 @@ describe('MapPanel', () => {
 
 	it('says when loading failed, and a tick loads again', async () => {
 		const fake = pending();
-		const map = new MapState(noStands, noStands, { unit: fake.fetchProtection });
+		const map = new MapState(noStands, noStands, { ...nothingNear, unit: fake.fetchProtection });
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
 		await panel(map);
 		fake.answers[0].reject(new Error('503'));

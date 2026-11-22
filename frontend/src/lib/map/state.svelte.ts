@@ -1,13 +1,17 @@
 import { SvelteSet } from 'svelte/reactivity';
 import type { FeatureCollection, MapEvent, MapLayer, MapScope } from '../chat/types';
 import {
+	fetchNotifications as fetchNotificationsFromBackend,
+	fetchPropertyNotifications as fetchPropertyNotificationsFromBackend,
 	fetchPropertyProtection as fetchPropertyProtectionFromBackend,
 	fetchPropertyStands as fetchPropertyStandsFromBackend,
 	fetchProtection as fetchProtectionFromBackend,
 	fetchStands as fetchStandsFromBackend,
+	type FetchNotifications,
 	type FetchProtection,
 	type FetchStands
 } from './api';
+import { LandLayer, type LandLayerStatus, type LandRequest } from './land-layer.svelte';
 import {
 	closeAlong,
 	crossesOutline,
@@ -29,6 +33,7 @@ import {
 	type Sketch,
 	type ViewCoordinate
 } from './measure';
+import type { NotificationCollection } from './notifications';
 import { anyOverlaps, type ProtectionCollection } from './protection';
 import { fromSaved, toSaved, type SavedMeasurements } from './saved';
 
@@ -81,18 +86,25 @@ export type StandsStatus = 'idle' | 'loading' | 'empty' | 'error';
 /** The checkbox request for the current scope. */
 type StandsRequest = (signal: AbortSignal) => Promise<FeatureCollection>;
 
-/** `loading`: the scope's protection is being loaded. `empty`: nothing within 500 m. */
-export type ProtectionStatus = 'idle' | 'loading' | 'empty' | 'error';
-
-/** The protection request for the current scope. */
-type ProtectionRequest = (signal: AbortSignal) => Promise<ProtectionCollection>;
-
-/** Where the "Looduskaitse" layer comes from (spec 08 §7); the backend's endpoints by default. */
-export interface ProtectionFetchers {
+/**
+ * Where the layers the map loads itself come from: "Looduskaitse" (spec 08 §7) and
+ * "Metsateatised" (spec 13 §7). The backend's endpoints by default.
+ */
+export interface LandFetchers {
 	/** A unit's protection. */
 	unit?: FetchProtection;
-	/** A property's, asked for by one of its units. */
+	/** A property's protection, asked for by one of its units. */
 	property?: FetchProtection;
+	/** A unit's forest notifications. */
+	notifications?: FetchNotifications;
+	/** A property's forest notifications, asked for by one of its units. */
+	propertyNotifications?: FetchNotifications;
+}
+
+/** One land layer's two fetchers: a unit's, and a property's by one of its units. */
+interface LandFetch<T> {
+	unit: (cadastralId: string, signal?: AbortSignal) => Promise<T>;
+	property: (cadastralId: string, signal?: AbortSignal) => Promise<T>;
 }
 
 /**
@@ -173,10 +185,30 @@ export class MapState {
 	 * The protected areas, zones and objects within 500 m of the scope's land (spec 08 §8.1).
 	 * Loaded once per unit or property scope, as soon as its unit outlines are on the map.
 	 */
-	protection = $state.raw<ProtectionCollection | null>(null);
+	get protection(): ProtectionCollection | null {
+		return this.#protection.data;
+	}
 	/** The "Looduskaitse" checkbox; ticked by itself when something overlaps the land. */
-	protectionVisible = $state(false);
-	protectionStatus = $state<ProtectionStatus>('idle');
+	get protectionVisible(): boolean {
+		return this.#protection.visible;
+	}
+	get protectionStatus(): LandLayerStatus {
+		return this.#protection.status;
+	}
+	/**
+	 * The valid forest notifications on the scope's land (spec 13 §8.1). Loaded like
+	 * protection, once per unit or property scope.
+	 */
+	get notifications(): NotificationCollection | null {
+		return this.#notifications.data;
+	}
+	/** The "Metsateatised" checkbox: off until the user ticks it, never on by itself. */
+	get notificationsVisible(): boolean {
+		return this.#notifications.visible;
+	}
+	get notificationsStatus(): LandLayerStatus {
+		return this.#notifications.status;
+	}
 	/** The "Katastriüksus(ed)" and "Kinnistu" checkboxes; back on when the scope switches. */
 	unitsVisible = $state(true);
 	propertyVisible = $state(true);
@@ -248,14 +280,12 @@ export class MapState {
 
 	readonly #fetchStands: FetchStands;
 	readonly #fetchPropertyStands: FetchStands;
-	readonly #fetchProtection: FetchProtection;
-	readonly #fetchPropertyProtection: FetchProtection;
+	readonly #fetchProtection: LandFetch<ProtectionCollection>;
+	readonly #fetchNotifications: LandFetch<NotificationCollection>;
+	readonly #protection = new LandLayer<ProtectionCollection>(anyOverlaps);
+	readonly #notifications = new LandLayer<NotificationCollection>();
 	/** The running checkbox request, if any. */
 	#request: AbortController | null = null;
-	/** The running protection request, if any. */
-	#protectionRequest: AbortController | null = null;
-	/** This scope's protection was asked for (it loads once per scope). */
-	#protectionAsked = false;
 	/** The next id of a line or an area (one counter for both, so restoring can share it). */
 	#nextId = 1;
 	readonly #onMeasurementsChange: () => void;
@@ -265,8 +295,10 @@ export class MapState {
 		fetchPropertyStands: FetchStands = fetchPropertyStandsFromBackend,
 		{
 			unit = fetchProtectionFromBackend,
-			property = fetchPropertyProtectionFromBackend
-		}: ProtectionFetchers = {},
+			property = fetchPropertyProtectionFromBackend,
+			notifications = fetchNotificationsFromBackend,
+			propertyNotifications = fetchPropertyNotificationsFromBackend
+		}: LandFetchers = {},
 		/**
 		 * Called after the user changed the finished lines or areas (spec 11 §6.1), so they can
 		 * be saved; never by `apply()`, `clear()`, a scope switch or `restoreMeasurements()`.
@@ -276,8 +308,8 @@ export class MapState {
 		this.#onMeasurementsChange = onMeasurementsChange;
 		this.#fetchStands = fetchStands;
 		this.#fetchPropertyStands = fetchPropertyStands;
-		this.#fetchProtection = unit;
-		this.#fetchPropertyProtection = property;
+		this.#fetchProtection = { unit, property };
+		this.#fetchNotifications = { unit: notifications, property: propertyNotifications };
 	}
 
 	readonly kind: ScopeKind | null = $derived(scopeKind(this.scope));
@@ -374,14 +406,10 @@ export class MapState {
 		if (!this.open) this.unseen = true;
 
 		// Once the scope's unit outlines are here (a `parcel` event, or a stand link's
-		// `outline`): its protection. Replaying a saved chat comes through here too.
-		if (!this.#protectionAsked) {
-			const request = this.#protectionRequestFor();
-			if (request !== null) {
-				this.#protectionAsked = true;
-				void this.#loadProtection(request);
-			}
-		}
+		// `outline`): its protection and notifications. Replaying a saved chat comes through
+		// here too. Neither moves the map, opens the panel or counts as unseen.
+		this.#protection.loadOnce(this.#landRequest(this.#fetchProtection));
+		this.#notifications.loadOnce(this.#landRequest(this.#fetchNotifications));
 	}
 
 	/**
@@ -389,19 +417,15 @@ export class MapState {
 	 * again; it does nothing while loading or when nothing is near.
 	 */
 	setProtectionVisible(on: boolean): void {
-		if (!on) {
-			this.protectionVisible = false; // the data stays
-			return;
-		}
-		if (this.protectionStatus === 'loading' || this.protectionStatus === 'empty') return;
-		if (this.protection !== null) {
-			this.protectionVisible = true;
-			return;
-		}
-		const request = this.#protectionRequestFor();
-		if (request === null) return;
-		this.protectionVisible = true; // asked for: shown when it arrives
-		void this.#loadProtection(request);
+		this.#protection.setVisible(on, this.#landRequest(this.#fetchProtection));
+	}
+
+	/**
+	 * The "Metsateatised" checkbox was ticked or unticked. As "Looduskaitse": ticking it after
+	 * a failed load loads again; nothing while loading or when the land has none.
+	 */
+	setNotificationsVisible(on: boolean): void {
+		this.#notifications.setVisible(on, this.#landRequest(this.#fetchNotifications));
 	}
 
 	/** The "Eraldised" checkbox was ticked or unticked. */
@@ -843,12 +867,8 @@ export class MapState {
 	/** Switch to another scope (or none): nothing of the old one stays. */
 	#startScope(scope: MapScope | null): void {
 		this.#cancelRequest();
-		this.#protectionRequest?.abort();
-		this.#protectionRequest = null;
-		this.#protectionAsked = false;
-		this.protection = null;
-		this.protectionVisible = false;
-		this.protectionStatus = 'idle';
+		this.#protection.reset();
+		this.#notifications.reset();
 		this.scope = scope;
 		this.parcel = null;
 		this.property = null;
@@ -887,45 +907,16 @@ export class MapState {
 	}
 
 	/**
-	 * What the protection layer loads: a unit's, or a property's (by its smallest cadastral
-	 * number, as the stands); null in search scope or without unit outlines.
+	 * What a land layer loads: a unit's, or a property's (by its smallest cadastral number, as
+	 * the stands); null in search scope or without unit outlines.
 	 */
-	#protectionRequestFor(): ProtectionRequest | null {
+	#landRequest<T>(fetch: LandFetch<T>): LandRequest<T> | null {
 		if (this.parcel === null) return null;
 		const unit = this.#unitId();
-		if (unit !== null) return (signal) => this.#fetchProtection(unit, signal);
+		if (unit !== null) return (signal) => fetch.unit(unit, signal);
 		const first = this.#propertyUnit();
 		if (first === null) return null;
-		return (signal) => this.#fetchPropertyProtection(first, signal);
-	}
-
-	/** Protection never moves the map, opens the panel or counts as unseen (spec 08 §8.1). */
-	async #loadProtection(request: ProtectionRequest): Promise<void> {
-		const controller = new AbortController();
-		this.#protectionRequest = controller;
-		this.protectionStatus = 'loading';
-
-		let protection: ProtectionCollection | null = null;
-		try {
-			protection = await request(controller.signal);
-		} catch {
-			// Handled below: `protection` stays null.
-		}
-		// The scope changed or the conversation was reset: this answer is no longer wanted.
-		if (this.#protectionRequest !== controller) return;
-		this.#protectionRequest = null;
-
-		if (protection === null) {
-			this.protectionStatus = 'error';
-			this.protectionVisible = false;
-		} else if (protection.features.length === 0) {
-			this.protectionStatus = 'empty';
-			this.protectionVisible = false;
-		} else {
-			this.protection = protection;
-			this.protectionStatus = 'idle';
-			if (anyOverlaps(protection)) this.protectionVisible = true;
-		}
+		return (signal) => fetch.property(first, signal);
 	}
 
 	#cancelRequest(): void {

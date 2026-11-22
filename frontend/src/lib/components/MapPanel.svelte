@@ -62,16 +62,22 @@
 		NOTIFICATION_ATTRIBUTION,
 		NOTIFICATION_STYLES,
 		notificationLegend,
+		type NotificationFeature,
 		type NotificationGroup,
+		type NotificationProperties,
 		type NotificationStyle
 	} from '#lib/map/notifications.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import {
 		compositionFooter,
+		notificationBlocks,
+		notificationHeading,
+		notificationLines,
 		popupStoreys,
 		protectionLines,
 		protectionRows,
 		standSummary,
+		type NotificationBlock,
 		type ProtectionRow
 	} from '#lib/map/popup.js';
 	import {
@@ -311,26 +317,43 @@
 		status: 'loading' | 'ready' | 'error';
 		composition: StandComposition | null;
 		error: string | null;
+		/** The forest notifications at the clicked point, while that layer is on: one line each. */
+		notifications: string[];
 		/** The protection at the clicked point, while that layer is on: one line each. */
 		protection: string[];
 	}
 	let popup = $state.raw<Popup | null>(null);
 	/** The open protection popup (spec 08 §8.4): what is protected at the clicked point. */
 	let protectionPopup = $state.raw<ProtectionRow[] | null>(null);
+	/**
+	 * The open notification popup (spec 13 §8.4): the forest notifications at the clicked
+	 * point, then the protection there while that layer is on (one line each).
+	 */
+	let notificationPopup = $state.raw<{
+		blocks: NotificationBlock[];
+		protection: string[];
+	} | null>(null);
 	/** Set once the map exists; the popup's overlay is attached to it. */
 	let olMap = $state.raw<OlMap | null>(null);
 	let popupOverlay: Overlay | null = null;
 	let popupRequest: AbortController | null = null;
 
-	/** Open the popup for a stand at `coordinate` and load its composition. */
-	function openPopup(props: Popup['props'], coordinate: number[], protection: string[] = []) {
+	/**
+	 * Open the popup for a stand at `coordinate` and load its composition; `lines` are the
+	 * notifications and protection at the point.
+	 */
+	function openPopup(
+		props: Popup['props'],
+		coordinate: number[],
+		lines: Pick<Popup, 'notifications' | 'protection'>
+	) {
 		closePopup();
 		const cadastralId = map.standUnit(props.cadastral_id);
 		if (!props.stand || !cadastralId) return;
 
 		const controller = new AbortController();
 		popupRequest = controller;
-		popup = { props, status: 'loading', composition: null, error: null, protection };
+		popup = { props, status: 'loading', composition: null, error: null, ...lines };
 		popupOverlay?.setPosition(coordinate);
 
 		fetchComposition(cadastralId, props.stand, controller.signal).then(
@@ -357,11 +380,23 @@
 		popupOverlay?.setPosition(coordinate);
 	}
 
+	/** Open the notification popup at `coordinate`. */
+	function openNotificationPopup(
+		blocks: NotificationBlock[],
+		protection: string[],
+		coordinate: number[]
+	) {
+		closePopup();
+		notificationPopup = { blocks, protection };
+		popupOverlay?.setPosition(coordinate);
+	}
+
 	function closePopup() {
 		popupRequest?.abort();
 		popupRequest = null;
 		popup = null;
 		protectionPopup = null;
+		notificationPopup = null;
 		popupOverlay?.setPosition(undefined);
 	}
 
@@ -1163,6 +1198,25 @@
 			return found;
 		}
 
+		/**
+		 * The forest notifications under `pixel`, from the loaded layer (no request, no matching
+		 * by stand number); none while the layer is off. The hatch fill makes a click anywhere
+		 * inside hit them.
+		 */
+		function notificationsAt(pixel: Pixel): NotificationFeature[] {
+			if (!map.notificationsVisible) return [];
+			const found: NotificationFeature[] = [];
+			created.forEachFeatureAtPixel(
+				pixel,
+				(feature) => {
+					const properties = feature.getProperties() as NotificationProperties;
+					found.push({ type: 'Feature', geometry: null, properties });
+				},
+				{ hitTolerance: 2, layerFilter: (layer) => layer === notificationsLayer }
+			);
+			return found;
+		}
+
 		/** The search match marker under `pixel`, if any. */
 		function markerAt(pixel: Pixel): MatchMarker | null {
 			const feature = created.forEachFeatureAtPixel(pixel, (f) => f, {
@@ -1261,10 +1315,18 @@
 				zoomToMatch?.(marker);
 				return;
 			}
+			// Then a stand, the notifications, protection (spec 13 §8.4).
 			const feature = standAt(event.pixel);
+			const notifications = notificationsAt(event.pixel);
 			const protection = protectionAt(event.pixel);
 			if (!feature) {
-				if (protection.length === 0) closePopup();
+				if (notifications.length > 0) {
+					openNotificationPopup(
+						notificationBlocks(notifications),
+						protectionLines(protection),
+						event.coordinate
+					);
+				} else if (protection.length === 0) closePopup();
 				else {
 					const land = map.kind === 'property' ? 'property' : 'unit';
 					const all = map.protection?.features ?? [];
@@ -1285,7 +1347,10 @@
 					cadastral_id: props.cadastral_id
 				},
 				event.coordinate,
-				protectionLines(protection)
+				{
+					notifications: notificationLines(notifications),
+					protection: protectionLines(protection)
+				}
 			);
 		});
 		created.on('pointermove', (event) => {
@@ -1619,7 +1684,7 @@
 		else if (map.drag) map.cancelDrag();
 		else if (drawingLine) map.cancelLine();
 		else if (drawingArea) cancelArea();
-		else if (popup || protectionPopup) closePopup();
+		else if (popup || protectionPopup || notificationPopup) closePopup();
 		else onclose();
 	}
 
@@ -2440,7 +2505,7 @@
 				</SegmentedControl>
 			</div>
 
-			<!-- The stand or protection popup: an OpenLayers overlay, at the clicked point. -->
+			<!-- The stand, notification or protection popup: an overlay at the clicked point. -->
 			<div {@attach attachPopup}>
 				{#if popup}
 					{@const summary = standSummary(popup.props)}
@@ -2487,6 +2552,21 @@
 									<p class="mt-1 text-xs text-stone-500">{footer}</p>
 								{/if}
 							{/if}
+							{#if popup.notifications.length > 0}
+								<section
+									class="mt-2 border-t border-stone-100 pt-2"
+									aria-labelledby="stand-notifications"
+								>
+									<p id="stand-notifications" class="font-medium text-stone-800">
+										{notificationHeading(popup.notifications.length)}
+									</p>
+									<ul class="text-stone-600">
+										{#each popup.notifications as line, index (index)}
+											<li>{line}</li>
+										{/each}
+									</ul>
+								</section>
+							{/if}
 							{#if popup.protection.length > 0}
 								<section
 									class="mt-2 border-t border-stone-100 pt-2"
@@ -2495,6 +2575,63 @@
 									<p id="stand-protection" class="font-medium text-stone-800">Looduskaitse</p>
 									<ul class="text-stone-600">
 										{#each popup.protection as line, index (index)}
+											<li>{line}</li>
+										{/each}
+									</ul>
+								</section>
+							{/if}
+						</div>
+
+						<span
+							class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"
+							aria-hidden="true"
+						></span>
+					</div>
+				{:else if notificationPopup}
+					{@const heading = notificationHeading(notificationPopup.blocks.length)}
+					<!-- The notification popup: the forest notifications at the clicked point. -->
+					<div
+						in:pop
+						class="relative w-72 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
+						role="dialog"
+						aria-label={heading}
+					>
+						<button
+							type="button"
+							{@attach (button) => on(button, 'click', closePopup)}
+							aria-label="Sulge"
+							class="absolute top-1.5 right-1.5 rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+						>
+							✕
+						</button>
+						<p class="pr-6 font-semibold text-stone-900">{heading}</p>
+						<div class="mt-2 max-h-64 overflow-y-auto border-t border-stone-100 pt-2">
+							<ul class="flex flex-col gap-1.5">
+								{#each notificationPopup.blocks as block, index (index)}
+									<li>
+										<p class="font-semibold text-stone-800">{block.title}</p>
+										{#if block.amount}
+											<p class="text-xs text-stone-600">{block.amount}</p>
+										{/if}
+										{#if block.validity}
+											<p class="text-xs text-stone-600">{block.validity}</p>
+										{/if}
+										{#if block.number}
+											<p class="text-xs text-stone-500">{block.number}</p>
+										{/if}
+									</li>
+								{/each}
+							</ul>
+							{#if notificationPopup.protection.length > 0}
+								<section
+									class="mt-2 border-t border-stone-100 pt-2"
+									aria-labelledby="notification-protection"
+								>
+									<p id="notification-protection" class="font-medium text-stone-800">
+										Looduskaitse
+									</p>
+									<ul class="text-stone-600">
+										{#each notificationPopup.protection as line, index (index)}
 											<li>{line}</li>
 										{/each}
 									</ul>

@@ -2,14 +2,18 @@ import { describe, expect, it } from 'vitest';
 import type { StandComposition, StandSpecies } from './api';
 import {
 	compositionFooter,
+	estonianDate,
+	notificationBlocks,
+	notificationHeading,
+	notificationLines,
 	popupStoreys,
-	observedDate,
 	protectionLines,
 	protectionRows,
 	relationText,
 	speciesLine,
 	standSummary
 } from './popup';
+import type { NotificationFeature, NotificationProperties } from './notifications';
 import type { ProtectionFeature, ProtectionProperties } from './protection';
 
 function species(overrides: Partial<StandSpecies>): StandSpecies {
@@ -365,9 +369,110 @@ describe('protectionLines', () => {
 	});
 });
 
-describe('observedDate', () => {
+describe('estonianDate', () => {
 	it('writes a date the Estonian way and keeps a year', () => {
-		expect(observedDate('2022-04-19')).toBe('19.04.2022');
-		expect(observedDate('2009')).toBe('2009');
+		expect(estonianDate('2022-04-19')).toBe('19.04.2022');
+		expect(estonianDate('2009')).toBe('2009');
+	});
+});
+
+/** A notification as the map endpoints give it: stand 7's clear-cut on 86301:004:0446. */
+function notification(overrides: Partial<NotificationProperties> = {}): NotificationFeature {
+	return {
+		type: 'Feature',
+		geometry: null,
+		properties: {
+			number: '50001248681',
+			cadastral_id: '86301:004:0446',
+			stand: '7',
+			work_type: 'lageraie',
+			work_code: 'LR',
+			group: 'clear_cut',
+			area_ha: 0.58,
+			volume_m3: 398,
+			decided: '2026-10-13',
+			valid_until: '2028-10-12',
+			...overrides
+		}
+	};
+}
+
+describe('notificationBlocks', () => {
+	it('gives the work type and stand, area and volume, validity and number', () => {
+		expect(notificationBlocks([notification()])).toEqual([
+			{
+				title: 'Lageraie · eraldis 7',
+				amount: '0,58 ha · 398 m³',
+				validity: 'Kehtib 12.10.2028-ni · otsus 13.10.2026',
+				number: 'Teatis nr 50001248681'
+			}
+		]);
+	});
+
+	it('leaves out a missing stand and volume', () => {
+		const [block] = notificationBlocks([
+			notification({ stand: null, work_type: 'trassiraie', work_code: 'TR', volume_m3: null })
+		]);
+		expect(block.title).toBe('Trassiraie');
+		expect(block.amount).toBe('0,58 ha');
+	});
+
+	it('writes large volumes and areas the Estonian way', () => {
+		const [block] = notificationBlocks([notification({ area_ha: 12.5, volume_m3: 12345 })]);
+		expect(block.amount).toMatch(/^12,50 ha · 12\s345 m³$/);
+	});
+
+	it('shows an unknown work type by its code, and copes without dates or number', () => {
+		const [block] = notificationBlocks([
+			notification({
+				work_type: null,
+				work_code: 'XX',
+				group: 'other',
+				valid_until: null,
+				number: null,
+				area_ha: null,
+				volume_m3: null
+			})
+		]);
+		expect(block).toEqual({
+			title: 'XX · eraldis 7',
+			amount: '',
+			validity: 'Otsus 13.10.2026',
+			number: ''
+		});
+	});
+
+	it('lists two at one point, clear-cuts first', () => {
+		const blocks = notificationBlocks([
+			notification({ number: '50001248942', work_type: 'sanitaarraie', group: 'tending' }),
+			notification({ number: '50001248941' })
+		]);
+		expect(blocks.map((b) => b.title)).toEqual([
+			'Lageraie · eraldis 7',
+			'Sanitaarraie · eraldis 7'
+		]);
+	});
+});
+
+describe('notificationHeading', () => {
+	it('is singular for one, plural for more', () => {
+		expect(notificationHeading(1)).toBe('Metsateatis');
+		expect(notificationHeading(2)).toBe('Metsateatised');
+	});
+});
+
+describe('notificationLines', () => {
+	it("gives the stand popup's lines", () => {
+		expect(
+			notificationLines([
+				notification({ work_type: 'harvendusraie', group: 'tending', valid_until: '2028-10-13' }),
+				notification(),
+				notification({ valid_until: null })
+			])
+		).toEqual([
+			'Lageraie, kehtib 12.10.2028-ni',
+			'Lageraie',
+			'Harvendusraie, kehtib 13.10.2028-ni'
+		]);
 	});
 });

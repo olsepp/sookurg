@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { fromLonLat } from 'ol/proj';
@@ -16,6 +16,7 @@ import type { NotificationCollection, NotificationGroup } from '#lib/map/notific
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { MapSplit } from '#lib/map/split.svelte.js';
 import { MapState } from '#lib/map/state.svelte.js';
+import { fakeFetch, json } from '#lib/testing.js';
 import MapPanel from './MapPanel.svelte';
 // The app's styles: the map only gets a size from them (and the measuring test clicks it).
 import '../../routes/layout.css';
@@ -1262,6 +1263,124 @@ describe('MapPanel', () => {
 			await expect
 				.element(page.getByRole('list', { name: 'Metsateatised' }))
 				.toHaveTextContent('Muu');
+		});
+
+		describe('clicks (spec 13 §8.4)', () => {
+			/** Two notifications and two protected areas over the whole unit at 26, 58. */
+			function onEverything() {
+				const both = notifications(['tending', 2.77], ['clear_cut', 0.58]);
+				for (const [i, feature] of both.features.entries()) {
+					Object.assign(feature, square(26, 58, { ...feature.properties }));
+					feature.properties.stand = '7';
+					feature.properties.work_type = i === 0 ? 'harvendusraie' : 'lageraie';
+					feature.properties.number = `5000124868${i}`;
+				}
+				const found = protection(
+					['strict_zone', 'sihtkaitsevöönd', 'overlaps'],
+					['protected_area', 'looduskaitseala', 'overlaps']
+				);
+				for (const feature of found.features)
+					Object.assign(feature, { geometry: square(26, 58, {}).geometry });
+				const map = new MapState(noStands, noStands, {
+					...nothingNear,
+					unit: async () => found,
+					notifications: async () => both
+				});
+				map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+				return map;
+			}
+
+			async function clickMiddle() {
+				const region = page.getByRole('region', { name: 'Kaart' });
+				const { width, height } = region.element().getBoundingClientRect();
+				await region.click({ position: { x: width / 2, y: height / 2 } });
+			}
+
+			const sectionLines = (dialog: ReturnType<typeof page.getByRole>, heading: string) =>
+				dialog
+					.getByRole('region', { name: heading })
+					.getByRole('listitem')
+					.elements()
+					.map((li) => li.textContent);
+
+			it('a stand first: its popup lists the notifications before the protection', async () => {
+				const composition = {
+					cadastral_id: '21401:001:0123',
+					stand: '7',
+					area_ha: 0.58,
+					mean_age: 60,
+					inventory_date: '2020-05-01',
+					storeys: []
+				};
+				vi.stubGlobal('fetch', fakeFetch(json(200, composition)).fetchFn);
+				try {
+					const map = onEverything();
+					map.apply(
+						event(
+							'stands',
+							UNIT,
+							collection(square(26, 58, { stand: '7', main_species: 'mänd', area_ha: 0.58 }))
+						)
+					);
+					await panel(map);
+					await expect.element(protectionBox()).toBeChecked();
+					await notificationsBox().click();
+
+					await clickMiddle();
+					const dialog = page.getByRole('dialog', { name: 'Eraldis 7' });
+					await expect.element(dialog).toBeVisible();
+					const headings = dialog
+						.getByRole('region')
+						.elements()
+						.map((section) => section.querySelector('p')?.textContent?.trim());
+					expect(headings).toEqual(['Metsateatised', 'Looduskaitse']);
+					expect(sectionLines(dialog, 'Metsateatised')).toEqual([
+						'Lageraie, kehtib 12.10.2028-ni',
+						'Harvendusraie, kehtib 12.10.2028-ni'
+					]);
+				} finally {
+					vi.unstubAllGlobals();
+				}
+			});
+
+			it('without stands, the notifications; with that layer off, the protection', async () => {
+				const map = onEverything();
+				await panel(map);
+				await expect.element(protectionBox()).toBeChecked();
+				await notificationsBox().click();
+
+				await clickMiddle();
+				const dialog = page.getByRole('dialog', { name: 'Metsateatised' });
+				const blocks = dialog.getByRole('list').first().getByRole('listitem');
+				await expect.element(blocks.nth(1)).toBeVisible();
+				expect(
+					blocks.elements().map((li) => [...li.querySelectorAll('p')].map((p) => p.textContent))
+				).toEqual([
+					[
+						'Lageraie · eraldis 7',
+						'0,58 ha',
+						'Kehtib 12.10.2028-ni · otsus 13.10.2026',
+						'Teatis nr 50001248681'
+					],
+					[
+						'Harvendusraie · eraldis 7',
+						'2,77 ha',
+						'Kehtib 12.10.2028-ni · otsus 13.10.2026',
+						'Teatis nr 50001248680'
+					]
+				]);
+				expect(sectionLines(dialog, 'Looduskaitse')).toEqual([
+					'Sihtkaitsevöönd: sihtkaitsevöönd 1',
+					'Looduskaitseala: looduskaitseala 2'
+				]);
+
+				await userEvent.keyboard('{Escape}');
+				expect(dialog.elements()).toHaveLength(0);
+				await notificationsBox().click(); // off: the protection popup instead
+				await clickMiddle();
+				await expect.element(page.getByRole('dialog', { name: 'Looduskaitse' })).toBeVisible();
+				expect(dialog.elements()).toHaveLength(0);
+			});
 		});
 
 		it('is not there in search scope', async () => {

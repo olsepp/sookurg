@@ -1,11 +1,18 @@
 import type { StandProperties } from '../chat/types';
 import type { StandComposition, StandSpecies } from './api';
+import {
+	groupOf,
+	NOTIFICATION_GROUPS,
+	type NotificationFeature,
+	type NotificationProperties
+} from './notifications';
 import { PROTECTION_KINDS, type ProtectionFeature, type ProtectionProperties } from './protection';
 import { formatHectares } from './species';
 
-/** What the stand popup shows: plain text, built here so it can be tested without a map. */
+/** What the map popups show: plain text, built here so it can be tested without a map. */
 
 const NUMBER = new Intl.NumberFormat('et-EE', { maximumFractionDigits: 1 });
+const WHOLE = new Intl.NumberFormat('et-EE', { maximumFractionDigits: 0 });
 
 /** "mänd · 1,10 ha" from the stand's map properties; missing parts are left out. */
 export function standSummary(props: Partial<StandProperties>): string {
@@ -90,10 +97,10 @@ export function protectionTitle(props: ProtectionProperties): string {
 	return props.name ? `${label}: ${props.name}` : label;
 }
 
-/** "2022-04-19" -> "19.04.2022"; a year alone stays a year. */
-export function observedDate(observed: string): string {
-	const [year, month, day] = observed.split('-');
-	return month && day ? `${day}.${month}.${year}` : observed;
+/** "2022-04-19" -> "19.04.2022"; a year alone stays a year (a species site's observation). */
+export function estonianDate(date: string): string {
+	const [year, month, day] = date.split('-');
+	return month && day ? `${day}.${month}.${year}` : date;
 }
 
 /**
@@ -145,7 +152,7 @@ export function protectionRows(
 			if (props.species_latin) parts.push(props.species_latin);
 			if (props.taxon) parts.push(props.taxon);
 			parts.push('III kategooria');
-			if (props.observed) parts.push(`vaadeldud ${observedDate(props.observed)}`);
+			if (props.observed) parts.push(`vaadeldud ${estonianDate(props.observed)}`);
 		} else if (props.kind === 'compensation_zone') {
 			if (props.area_type) parts.push(props.area_type);
 			if (props.in_listed_area === false) parts.push('ei ole avalikel kaitsealade kihtidel');
@@ -177,6 +184,67 @@ function zoneWidth(object: ProtectionProperties, all: readonly ProtectionFeature
 		(f) => f.properties.kind === 'object_zone' && f.properties.protected_area === object.name
 	);
 	return zone?.properties.zone_width_m ?? null;
+}
+
+/** One forest notification in the notification popup (spec 13 §8.4). */
+export interface NotificationBlock {
+	/** Bold: "Lageraie · eraldis 7"; the work type alone without a stand. */
+	title: string;
+	/** "0,58 ha · 398 m³"; the volume only when known. Empty when neither is. */
+	amount: string;
+	/** "Kehtib 12.10.2028-ni · otsus 13.10.2026"; missing parts are left out. */
+	validity: string;
+	/** "Teatis nr 50001248681"; empty without a number. */
+	number: string;
+}
+
+/** The popup's and its section's heading: "Metsateatis", or "Metsateatised" for several. */
+export function notificationHeading(count: number): string {
+	return count > 1 ? 'Metsateatised' : 'Metsateatis';
+}
+
+/** "Lageraie"; the code without a name, "Metsateatis" without either. */
+function workType(props: NotificationProperties): string {
+	return capitalize(props.work_type || props.work_code || 'Metsateatis');
+}
+
+/** "Kehtib 12.10.2028-ni"; empty without a date. */
+function validUntil(props: NotificationProperties, verb: string): string {
+	return props.valid_until ? `${verb} ${estonianDate(props.valid_until)}-ni` : '';
+}
+
+/** The notification popup's blocks for the notifications under the pointer (spec 13 §8.4). */
+export function notificationBlocks(features: readonly NotificationFeature[]): NotificationBlock[] {
+	return sortNotifications(features).map(({ properties: props }) => {
+		const amount: string[] = [];
+		if (typeof props.area_ha === 'number') amount.push(formatHectares(props.area_ha));
+		if (typeof props.volume_m3 === 'number') amount.push(`${WHOLE.format(props.volume_m3)} m³`);
+		const validity = [validUntil(props, 'Kehtib')];
+		if (props.decided) validity.push(`otsus ${estonianDate(props.decided)}`);
+		const title = workType(props);
+		return {
+			title: props.stand ? `${title} · eraldis ${props.stand}` : title,
+			amount: amount.join(' · '),
+			validity: capitalize(validity.filter(Boolean).join(' · ')),
+			number: props.number ? `Teatis nr ${props.number}` : ''
+		};
+	});
+}
+
+/** The stand popup's "Metsateatis" lines: "Lageraie, kehtib 12.10.2028-ni". */
+export function notificationLines(features: readonly NotificationFeature[]): string[] {
+	return sortNotifications(features).map(({ properties: props }) =>
+		[workType(props), validUntil(props, 'kehtib')].filter(Boolean).join(', ')
+	);
+}
+
+/** In legend order (clear-cuts first), then by number, so a point reads the same each time. */
+function sortNotifications(features: readonly NotificationFeature[]): NotificationFeature[] {
+	const rank = (f: NotificationFeature) => NOTIFICATION_GROUPS.indexOf(groupOf(f.properties.group));
+	return [...features].sort(
+		(a, b) =>
+			rank(a) - rank(b) || (a.properties.number ?? '').localeCompare(b.properties.number ?? '')
+	);
 }
 
 function capitalize(text: string): string {

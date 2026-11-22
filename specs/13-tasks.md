@@ -197,7 +197,18 @@
 
 ## Frontend
 
-### T6: `MapState` notifications (§8.1) · *needs T4*
+### T6: `MapState` notifications (§8.1) · *needs T4* · ✅ done (`223138e`)
+> Done. For T7/T8: `map.notifications` (`NotificationCollection | null`, null also when
+> empty), `map.notificationsVisible`, `map.notificationsStatus` (`LandLayerStatus`: idle,
+> loading, empty, error), `map.setNotificationsVisible(on)`. Types and `NOTIFICATION_GROUPS`
+> in `lib/map/notifications.ts`; `fetchNotifications` / `fetchPropertyNotifications` in
+> `api.ts`. The third constructor argument (now `LandFetchers`) takes `notifications` and
+> `propertyNotifications` next to protection's `unit` and `property`. Instead of copying
+> protection's loading code, both layers now use one `LandLayer` class
+> (`lib/map/land-layer.svelte.ts`: load once per scope, cancel, reset, retry on a tick);
+> protection only passes `anyOverlaps` to turn itself on. `MapState`'s protection fields are
+> now read-only getters; the behaviour and its tests are unchanged. The panel tests'
+> `nothingNear` also answers the notification requests.
 - `lib/map/notifications.ts`: the types (`NotificationCollection`, `NotificationProperties`
   as §5.2 + `group`) and the groups in legend order.
 - `lib/map/api.ts`: `fetchNotifications`, `fetchPropertyNotifications`.

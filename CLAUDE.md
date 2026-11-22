@@ -75,6 +75,13 @@ schema, Estonian `status_message`, `async run(input, deps) -> ToolOutput`) and i
   `/api/map/protection/{id}` and `/api/map/property-protection/{id}`, **never as a map event**
   (so nothing is stored; a reopened chat loads it again). A failed EELIS layer fails the whole
   lookup: no partial results.
+- **Forest notifications** (`tools/notifications.py`, `metsaregister:teatis`, spec 13) work the
+  same way: not a tool; `get_cadastral_unit` and `get_property` add a `notifications` summary;
+  the map loads the layer from `/api/map/notifications/{id}` and
+  `/api/map/property-notifications/{id}`, **never as a map event**. They are **found by shape,
+  not by cadastral number** (a `BBOX` request, then only rows reaching more than 5 m into the
+  land), so notifications filed under a former number are found too. Only valid ones; the
+  decision text is never fetched.
 - New tools must also be mentioned in `agent/prompts/system.md`.
 - Step-by-step guide: "How to add a tool" in `backend/README.md`.
 
@@ -131,8 +138,10 @@ app still starts and tools retry the load lazily (raw codes shown meanwhile). Ca
 **Frontend state** lives in runes classes, not components: `lib/chat/store.svelte.ts` (`ChatStore`:
 messages, streaming, sources, `conversationId`, `open()`) owns a `lib/map/state.svelte.ts`
 (`MapState`: `scope`, the unit outlines and their derived `units`, property boundary, stands,
-highlight, search matches, layer checkboxes, the protection layer, which it loads itself
-once per unit or property scope when the outlines arrive, and the measuring tools: lines and
+highlight, search matches, layer checkboxes, the protection and forest notification layers,
+which it loads itself once per unit or property scope when the outlines arrive, through
+`lib/map/land-layer.svelte.ts` (`LandLayer`); notifications stay off until the user ticks them,
+and the measuring tools: lines and
 areas whose points snap to the visible outlines, and border areas, closed along an outline
 on the side the user picks; a line is straight (`measure`, 2 points) or through several
 points (`path`, spec 12), both behind one distance button whose menu (in `MapPanel`) sets
@@ -147,7 +156,8 @@ provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHis
 survive navigation. SSR is off (`routes/+layout.ts`). Components only render. Large GeoJSON uses
 `$state.raw`. `lib/chat/api.ts` + `sse.ts` read the SSE stream via `fetch` (not `EventSource`) and
 skip unknown event types. Dependencies (`streamChat`, the history/auth APIs, `fetchStands`, the
-protection fetchers: `MapState`'s third argument; tests that apply a `parcel` pass fakes) are
+protection and notification fetchers: `MapState`'s third argument, `LandFetchers`; tests that
+apply a `parcel` pass fakes) are
 injectable for tests. JSON calls go through `lib/http.ts` (`ApiError` carries the backend's
 Estonian `detail` and the status). Imports use the `#lib/*` alias.
 

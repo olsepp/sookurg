@@ -177,6 +177,12 @@ kasvanud" (the ditch has overgrown), "noorendik vajab hooldust" (the young stand
 
 ## 4. Forest notifications (metsateatised)
 
+> **Mostly done in [spec 13](../specs/13-forest-notifications.md):** valid notifications in the
+> unit and property answers, and a "Metsateatised" map layer with a legend and popups. They
+> turned out to be found by shape, not by `katastri_nr` (see `docs/data-notes.md` §7), and
+> `raadatud_metsateatised` is not public (401). Still ideas: the **history** from
+> `teatis_arhiiv` and **search across land** (both below).
+
 A forest owner has to file a forest notification before most fellings; Keskkonnaamet decides
 on it and a valid one is in effect for a set time. The forest register publishes them, so
 Sookurg can show which cadastral units and properties have them, on the map and in answers.

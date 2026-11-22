@@ -154,6 +154,46 @@ Settings (`.env`, defaults in `config.py`): `EELIS_WFS_URL`, `PROTECTION_RADIUS_
 `PROTECTION_EDGE_M` (5), `MAX_PROTECTION_AREAS` (15), `MAX_PROTECTION_OBJECTS` (10),
 `MAX_PROTECTION_SPECIES` (10), `PROTECTION_LISTED_AREA_SHARE` (0.9).
 
+### Forest notifications (spec 13)
+
+`tools/notifications.py` looks up the valid forest notifications (metsateatised) on a unit or a
+property in `metsaregister:teatis` (the forest register WFS, `FOREST_WFS_URL`). Like protection,
+it is not a tool of its own. **Found by shape, not by number:** one `BBOX` request with the
+land's bounds (no radius, fixed float format, the same helpers as protection), then a row is
+kept only if its polygon reaches more than `PROTECTION_EDGE_M` (5 m) into the land, so
+neighbours' notifications that only touch the boundary are dropped, and notifications filed
+under a former cadastral number are still found (`filed_for`). Rows valid until before today
+are dropped. The request lists its fields, so the decision text (`otsuse_pohjendus`) is never
+fetched. See `docs/data-notes.md` §7.
+
+- `get_cadastral_unit` and `get_property` add a `notifications` summary to their result (after
+  `protection`), looked up at the same time as protection: `count`, `area_ha`, `volume_m3` (the
+  known volumes) and `volume_missing`, `by_work_type` (largest area first), `valid_until`
+  (first and last), and `items` (at most `MAX_NOTIFICATIONS`, then `items_truncated`; each
+  with `number`, `cadastral_id`, `filed_for` only when it differs, `stand`, `work_type`,
+  `area_ha`, `volume_m3`, `decided`, `valid_until`). Never geometry, the work code or the
+  decision text. Register down: `{"error": "service_unavailable", …}` and the tool still
+  answers; a property over `MAX_PROPERTY_UNITS`: `{"skipped": "too_many_units"}`; no
+  geometry: `null`. When something was found, the tool adds
+  `Citation("Keskkonnaagentuur, metsaregister")` after its own and before EELIS's.
+- The map gets the layer from two endpoints, never as a `map` event:
+
+```sh
+curl http://localhost:8000/api/map/notifications/86301:004:0446
+curl http://localhost:8000/api/map/property-notifications/86301:004:0445   # any unit of it
+# 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if none>}
+#     properties: number, cadastral_id, filed_for (only when set), stand, work_type,
+#     work_code, group (clear_cut | regeneration | tending | other), area_ha, volume_m3,
+#     decided, valid_until; the polygon is the notification's own
+# 422 invalid cadastral number, 409 the property has more than MAX_PROPERTY_UNITS units,
+# 503 the forest register or the cadastre did not respond (the detail says which)
+```
+
+  A tool run and the endpoint for the same land send the same request, so the register is
+  asked once.
+
+Setting: `MAX_NOTIFICATIONS` (30), the items listed for the model.
+
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
 once per minute); until then they show raw codes.
@@ -274,7 +314,9 @@ app/
     map.py           # GET /api/map/stands/{cadastral_id}[/{stand}],
                      # /api/map/property-stands/{cadastral_id}: stand polygons and one
                      # stand's composition for the map; /api/map/protection/{cadastral_id}
-                     # and /api/map/property-protection/{cadastral_id}: the protection layer
+                     # and /api/map/property-protection/{cadastral_id}: the protection layer;
+                     # /api/map/notifications/{cadastral_id} and
+                     # /api/map/property-notifications/{cadastral_id}: the notification layer
     deps.py          # shared dependencies (Anthropic client, ToolDeps, repos, current user,
                      # the Origin check); tests override them
   agent/             # UI-independent: yields events, knows nothing about HTTP
@@ -300,6 +342,7 @@ app/
     property_stands.py    # list_property_stands
     protection.py         # the EELIS protection lookup (not a tool): summary for the unit
                           # and property tools, FeatureCollection for the map endpoints
+    notifications.py      # the forest notification lookup (not a tool), the same way
   db/                # the only place with SQL
     engine.py        # async engine + session factory (created at startup, connects lazily)
     models.py        # users, sessions, conversations, messages
@@ -319,7 +362,8 @@ tests/               # no test calls the Anthropic API or the live services
                      # `conflict_next_append`, sync seeding (add_user/add_session/add_conversation)
   test_repo_contract.py  # one set of repo tests: the fakes always, Postgres with TEST_DATABASE_URL
   fixtures/kataster/ # saved cadastre responses
-  fixtures/metsaregister/  # saved forest register responses (stands, composition, kl_*)
+  fixtures/metsaregister/  # saved forest register responses (stands, composition, kl_*;
+                           # teatis_<sample>.json, for which the fake WFS emulates BBOX)
   fixtures/eelis/    # saved EELIS responses, <layer>_<sample>.json; the fake WFS emulates BBOX
 ```
 
@@ -338,7 +382,9 @@ Log lines (JSON on stdout): one `llm_call` per model request (with `iteration`, 
 event (`layer`, `scope`, `feature_count`, `bytes`; no coordinates), one `map_stands` per request
 to the stands endpoint, one `map_property_stands` per request to the property stands endpoint,
 one `map_stand` per request to the composition endpoint, and one `map_protection` /
-`map_property_protection` per request to the protection endpoints (with `feature_count`). Also one
+`map_property_protection` per request to the protection endpoints, and one `map_notifications` /
+`map_property_notifications` per request to the notification endpoints (both with
+`feature_count`). Also one
 `chat_request` per chat (`saved`, `conversation_id`, `message_count`); `auth_register`,
 `auth_login` and `auth_logout` with `user_id` and the status (never the email or the password);
 one `db_unavailable` per request that couldn't reach Postgres; and `history_save_failed` /

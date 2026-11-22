@@ -157,8 +157,11 @@ export function protectionLegend(features: readonly ProtectionFeature[]): Protec
 	}));
 }
 
-/** The CSS border of a legend swatch: dots, dashes or a solid line, like the map's outline. */
-export function legendBorder(style: ProtectionStyle): 'dotted' | 'dashed' | 'solid' {
+/**
+ * The CSS border of a legend swatch: dots, dashes or a solid line, like the map's outline. Also
+ * for the forest notifications' legend.
+ */
+export function legendBorder(style: { dash?: readonly number[] }): 'dotted' | 'dashed' | 'solid' {
 	if (!style.dash) return 'solid';
 	return style.dash[0] <= 1 ? 'dotted' : 'dashed';
 }

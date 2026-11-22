@@ -12,7 +12,7 @@ import {
 	type Outline,
 	type OutlineOwner
 } from '#lib/map/measure.js';
-import type { NotificationCollection } from '#lib/map/notifications.js';
+import type { NotificationCollection, NotificationGroup } from '#lib/map/notifications.js';
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { MapSplit } from '#lib/map/split.svelte.js';
 import { MapState } from '#lib/map/state.svelte.js';
@@ -1133,5 +1133,143 @@ describe('MapPanel', () => {
 		fake.answers[1].resolve(protection(['key_habitat', 'vääriselupaik', 'nearby']));
 		await expect.element(protectionBox()).toBeChecked();
 		expect(page.getByText('Laadimine ebaõnnestus').elements()).toHaveLength(0);
+	});
+
+	describe('the "Metsateatised" checkbox (spec 13 §8.2)', () => {
+		const notificationsBox = () => page.getByRole('checkbox', { name: /^Metsateatised/ });
+
+		/** A notification fetcher the test answers by hand. */
+		function pendingNotifications() {
+			const answers: {
+				resolve: (n: NotificationCollection) => void;
+				reject: (e: Error) => void;
+			}[] = [];
+			const fetchNotifications = () =>
+				new Promise<NotificationCollection>((resolve, reject) => answers.push({ resolve, reject }));
+			return { answers, fetchNotifications };
+		}
+
+		/** Notifications around 26, 58 of these groups and areas. */
+		function notifications(...found: [NotificationGroup, number][]): NotificationCollection {
+			return collection(
+				...found.map(([group, area_ha], i) =>
+					square(26 + i * 0.0005, 58, {
+						number: `5000124868${i}`,
+						cadastral_id: '86301:004:0446',
+						stand: String(i + 1),
+						work_type: group,
+						work_code: 'XX',
+						group,
+						area_ha,
+						volume_m3: null,
+						decided: '2026-10-13',
+						valid_until: '2028-10-12'
+					})
+				)
+			) as NotificationCollection;
+		}
+
+		it('sits between "Eraldised" and "Looduskaitse", and says while it loads', async () => {
+			const fake = pendingNotifications();
+			const map = new MapState(noStands, noStands, {
+				...nothingNear,
+				notifications: fake.fetchNotifications
+			});
+			map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+			await panel(map);
+
+			const names = page
+				.getByRole('checkbox')
+				.elements()
+				.map((box) => box.closest('label')?.textContent?.trim());
+			expect(names.slice(-3)).toEqual(['Eraldised', 'Metsateatised', 'Looduskaitse']);
+			await expect.element(notificationsBox()).toBeDisabled();
+			await expect.element(page.getByText('Laen metsateatisi…')).toBeInTheDocument();
+		});
+
+		it('stays off when they arrive; a tick shows the legend, a second hides it', async () => {
+			const fake = pendingNotifications();
+			const map = new MapState(noStands, noStands, {
+				...nothingNear,
+				propertyNotifications: fake.fetchNotifications
+			});
+			const scope = 'kinnistu:855106';
+			map.apply(
+				event('parcel', scope, collection(square(26, 58, { cadastral_id: '86301:004:0446' })))
+			);
+			await panel(map);
+			fake.answers[0].resolve(
+				notifications(
+					['tending', 2.77],
+					['clear_cut', 0.58],
+					['tending', 1.23],
+					['regeneration', 0.29],
+					['clear_cut', 0.84],
+					['tending', 0.82]
+				)
+			);
+
+			await expect.element(notificationsBox()).toBeEnabled();
+			await expect.element(notificationsBox()).not.toBeChecked();
+			const legend = page.getByRole('list', { name: 'Metsateatised' });
+			expect(legend.elements()).toHaveLength(0);
+
+			await notificationsBox().click();
+			await expect.element(notificationsBox()).toBeChecked();
+			const rows = legend.getByRole('listitem');
+			await expect.element(rows.nth(2)).toBeVisible();
+			expect(rows.elements().map((row) => row.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+				'Lageraie 2 · 1,42 ha',
+				'Muu uuendusraie 1 · 0,29 ha',
+				'Hooldusraie 3 · 4,82 ha'
+			]);
+			const attribution = document.querySelector('.ol-attribution');
+			await expect.poll(() => attribution?.textContent).toContain('Metsateatised');
+
+			await notificationsBox().click();
+			expect(map.notificationsVisible).toBe(false);
+			await expect.element(legend).not.toBeInTheDocument();
+		});
+
+		it('says when the land has none', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+			await panel(map);
+
+			await expect.element(page.getByText('Kehtivaid pole')).toBeVisible();
+			await expect.element(notificationsBox()).toBeDisabled();
+			await expect.element(notificationsBox()).not.toBeChecked();
+		});
+
+		it('says when loading failed, and a tick loads again and shows them', async () => {
+			const fake = pendingNotifications();
+			const map = new MapState(noStands, noStands, {
+				...nothingNear,
+				notifications: fake.fetchNotifications
+			});
+			map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+			await panel(map);
+			fake.answers[0].reject(new Error('503'));
+
+			await expect.element(page.getByText('Laadimine ebaõnnestus')).toBeVisible();
+			await expect.element(notificationsBox()).toBeEnabled();
+			await notificationsBox().click();
+			await expect.element(page.getByText('Laen metsateatisi…')).toBeInTheDocument();
+			expect(fake.answers).toHaveLength(2);
+
+			fake.answers[1].resolve(notifications(['other', 0.1]));
+			await expect.element(notificationsBox()).toBeChecked();
+			await expect
+				.element(page.getByRole('list', { name: 'Metsateatised' }))
+				.toHaveTextContent('Muu');
+		});
+
+		it('is not there in search scope', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			map.apply(event('matches', 'otsing:Kõnnu|', collection(square(26, 58, { n: 1 }))));
+			await panel(map);
+			await expect.element(page.getByRole('list', { name: 'Otsingu vasted' })).toBeVisible();
+			expect(notificationsBox().elements()).toHaveLength(0);
+		});
 	});
 });

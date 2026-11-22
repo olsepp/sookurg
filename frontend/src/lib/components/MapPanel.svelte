@@ -20,12 +20,13 @@
 	import View from 'ol/View';
 	import { defaults as defaultControls } from 'ol/control/defaults';
 	import { easeOut } from 'ol/easing';
+	import { DEVICE_PIXEL_RATIO } from 'ol/has';
 	import { tick, untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { fly, slide, type TransitionConfig } from 'svelte/transition';
 	import { on } from 'svelte/events';
-	import type { FeatureCollection, MapLayer, StandProperties } from '#lib/chat/types.js';
+	import type { MapLayer, StandProperties } from '#lib/chat/types.js';
 	import { fetchComposition, StandRequestError, type StandComposition } from '#lib/map/api.js';
 	import {
 		BASEMAP_ATTRIBUTION,
@@ -54,6 +55,16 @@
 		type PointHandle,
 		type Snapped
 	} from '#lib/map/measure.js';
+	import {
+		groupOf,
+		hatchBackground,
+		hatchTile,
+		NOTIFICATION_ATTRIBUTION,
+		NOTIFICATION_STYLES,
+		notificationLegend,
+		type NotificationGroup,
+		type NotificationStyle
+	} from '#lib/map/notifications.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import {
 		compositionFooter,
@@ -82,6 +93,7 @@
 		withAlpha,
 		type SpeciesGroupId
 	} from '#lib/map/species.js';
+	import type { LandLayerStatus } from '#lib/map/land-layer.svelte.js';
 	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
 	import type { LineTool, MapState, MapTool } from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
@@ -145,6 +157,18 @@
 
 	/** The legend of the stands on the map: species groups by total area. */
 	const legend = $derived(map.stands ? legendRows(map.stands.features) : []);
+	/**
+	 * A land layer's checkbox ("Metsateatised", "Looduskaitse") can't be ticked while it loads,
+	 * when the land has none, or before it has loaded. After an error a tick loads again.
+	 */
+	function landLayerDisabled(status: LandLayerStatus, data: object | null): boolean {
+		return status === 'loading' || status === 'empty' || (status === 'idle' && !data);
+	}
+
+	/** The legend of the forest notifications: one row per group present, with counts. */
+	const notificationLegendRows = $derived(
+		map.notifications ? notificationLegend(map.notifications.features) : []
+	);
 	/** The legend of the protection layer: one row per kind present. */
 	const protectionLegendRows = $derived(
 		map.protection ? protectionLegend(map.protection.features) : []
@@ -396,7 +420,7 @@
 	/** The backend sends EPSG:4326; the view (like the basemap tiles) is Web Mercator. */
 	const geojson = new GeoJSON({ dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' });
 
-	function setFeatures(source: VectorSource, collection: FeatureCollection | null) {
+	function setFeatures(source: VectorSource, collection: { type: 'FeatureCollection' } | null) {
 		source.clear();
 		if (collection) source.addFeatures(geojson.readFeatures(collection));
 	}
@@ -518,6 +542,47 @@
 			source: protectionObjectsSource,
 			visible: false,
 			style: protectionStyle
+		});
+
+		// Forest notifications (spec 13 §8.3), from `NOTIFICATION_STYLES`: above the stands and
+		// below the unit outlines. Hatched, with an outline and no other fill, so the species
+		// colours show through; the hatch also makes a click inside hit the notification. Each
+		// group's pattern and style are built once, not per feature.
+		const notificationStyles: Partial<Record<NotificationGroup, Style>> = {};
+		function hatchPattern(spec: NotificationStyle): CanvasPattern | string {
+			const tile = hatchTile(spec.hatch, DEVICE_PIXEL_RATIO);
+			const canvas = document.createElement('canvas');
+			canvas.width = canvas.height = tile.size;
+			const context = canvas.getContext('2d');
+			if (!context) return withAlpha(spec.color, 0.2);
+			context.strokeStyle = spec.color;
+			context.lineWidth = tile.lineWidth;
+			context.lineCap = 'square';
+			context.beginPath();
+			for (const [x1, y1, x2, y2] of tile.segments) {
+				context.moveTo(x1, y1);
+				context.lineTo(x2, y2);
+			}
+			context.stroke();
+			return context.createPattern(canvas, 'repeat') ?? withAlpha(spec.color, 0.2);
+		}
+		function notificationStyle(feature: FeatureLike): Style {
+			const group = groupOf(feature.get('group'));
+			const spec = NOTIFICATION_STYLES[group];
+			return (notificationStyles[group] ??= new Style({
+				fill: new Fill({ color: hatchPattern(spec) }),
+				stroke: new Stroke({
+					color: spec.color,
+					width: spec.width,
+					lineDash: spec.dash ? [...spec.dash] : undefined
+				})
+			}));
+		}
+		const notificationsSource = new VectorSource({ attributions: NOTIFICATION_ATTRIBUTION });
+		const notificationsLayer = new VectorLayer({
+			source: notificationsSource,
+			visible: false,
+			style: notificationStyle
 		});
 
 		// Unit outlines (spec 07 §8.4). One unit: a dark outline on a white halo, readable on the
@@ -998,6 +1063,7 @@
 				protectionAreasLayer,
 				unitLabelLayer,
 				standsLayer,
+				notificationsLayer,
 				parcelLayer,
 				propertyLayer,
 				matchesLayer,
@@ -1294,6 +1360,8 @@
 			protectionAreasLayer.setVisible(map.protectionVisible);
 			protectionObjectsLayer.setVisible(map.protectionVisible);
 		});
+		$effect(() => setFeatures(notificationsSource, map.notifications));
+		$effect(() => notificationsLayer.setVisible(map.notificationsVisible));
 		$effect(() => {
 			markerSource.clear();
 			markerSource.addFeatures(
@@ -2105,10 +2173,29 @@
 								<label class={LAYER_LABEL_CLASS}>
 									<input
 										type="checkbox"
+										checked={map.notificationsVisible}
+										disabled={landLayerDisabled(map.notificationsStatus, map.notifications)}
+										onchange={(event) => map.setNotificationsVisible(event.currentTarget.checked)}
+										class={CHECKBOX_CLASS}
+									/>
+									Metsateatised
+								</label>
+								<span class="text-xs" aria-live="polite">
+									{#if map.notificationsStatus === 'loading'}
+										<span in:smoothFade class="flex"><Spinner label="Laen metsateatisi…" /></span>
+									{:else if map.notificationsStatus === 'empty'}
+										<span in:smoothFade class="text-stone-500">Kehtivaid pole</span>
+									{:else if map.notificationsStatus === 'error'}
+										<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
+									{/if}
+								</span>
+							</div>
+							<div class={LAYER_ROW_CLASS}>
+								<label class={LAYER_LABEL_CLASS}>
+									<input
+										type="checkbox"
 										checked={map.protectionVisible}
-										disabled={map.protectionStatus === 'loading' ||
-											map.protectionStatus === 'empty' ||
-											(map.protectionStatus === 'idle' && !map.protection)}
+										disabled={landLayerDisabled(map.protectionStatus, map.protection)}
 										onchange={(event) => map.setProtectionVisible(event.currentTarget.checked)}
 										class={CHECKBOX_CLASS}
 									/>
@@ -2143,6 +2230,28 @@
 								></span>
 								<span class="flex-1">{row.group.label}</span>
 								<span class="text-stone-500 tabular-nums">{row.area}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+
+				{#if map.notificationsVisible && notificationLegendRows.length > 0}
+					<ul
+						transition:smoothSlide
+						class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
+						aria-label="Metsateatised"
+					>
+						{#each notificationLegendRows as row (row.group)}
+							<li class="flex items-center gap-2">
+								<span
+									class="size-4 shrink-0 rounded-sm border-2 bg-white"
+									style:border-color={row.style.color}
+									style:border-style={legendBorder(row.style)}
+									style:background-image={hatchBackground(row.style)}
+									aria-hidden="true"
+								></span>
+								<span class="flex-1">{row.label}</span>
+								<span class="text-stone-500 tabular-nums">{row.count} · {row.area}</span>
 							</li>
 						{/each}
 					</ul>

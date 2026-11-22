@@ -222,7 +222,18 @@
   `empty`, `error` and retry; a scope switch while loading drops the answer; no `fitTarget`,
   no `unseen`; search scope loads nothing; replaying a chat's events loads it (still off).
 
-### T7: Layer, checkbox and legend (§8.2, §8.3) · *needs T6*
+### T7: Layer, checkbox and legend (§8.2, §8.3) · *needs T6* · ✅ done (`2f39133`)
+> Done; the styles await Oliver's check by eye. For T8: the layer is `notificationsLayer`
+> (source `notificationsSource`) in `MapPanel`, between `standsLayer` and `parcelLayer`; its
+> hatch fill makes a click anywhere inside hit a feature. It is not a snap layer. In
+> `lib/map/notifications.ts`: `NOTIFICATION_STYLES` (colour, outline width and dash, hatch
+> direction `up`/`down`/`cross`, spacing, line width), `notificationLegend(features)` (rows
+> with `label`, `count`, `area`), `groupOf` (unknown → `other`), `hatchTile` (the pattern tile,
+> scaled to the device pixel ratio), `hatchBackground` (the legend swatch's CSS) and
+> `NOTIFICATION_ATTRIBUTION`. The legend sits between the species and protection legends,
+> like those after the checkbox list; a row reads "Lageraie" and, right-aligned, "2 · 1,42 ha".
+> Both land checkboxes share `landLayerDisabled(status, data)` in the panel. Protection's
+> `legendBorder` now takes any style with a `dash`.
 - `lib/map/notifications.ts`: the group styles (pure parameters: hatch angle, spacing, line
   width, outline width, dash), the legend rows (group, count, area in Estonian format) and the
   attribution.

@@ -143,7 +143,13 @@
   - one failed request → `WfsError` from the lookup, `unavailable()` from `for_tool`;
   - no geometry, `work_code`, `sys_id` or decision text in the summary.
 
-### T3: Notifications in `get_cadastral_unit` and `get_property` (§6) · *needs T2*
+### T3: Notifications in `get_cadastral_unit` and `get_property` (§6) · *needs T2* · ✅ done (`90faae7`)
+> Done as specified. Both tools run the lookup in one `asyncio.gather` with protection (and
+> the unit's property count); `notifications` follows `protection`. The citation order lives in
+> `notifications.citations(own, notified, protected)`, used by both tools. Test helpers:
+> `conftest.with_land_lookups(handler)` (replaces `with_eelis`: EELIS and `teatis` from the
+> fixtures), `is_teatis`, `is_land_lookup`. No fixture sample has both notifications and
+> protection nearby, so the full order (cadastre, metsaregister, EELIS) is tested on the helper.
 - `get_cadastral_unit`: the lookup on the unit's outline, in the same `asyncio.gather` as the
   property count and protection; `notifications` after `protection` (add it to `RESULT_KEYS`);
   `null` without geometry.
@@ -159,7 +165,14 @@
   `notifications.error`, and the tool still succeeds; over the unit limit → `skipped`. The
   existing tests change only by the new field.
 
-### T4: Map endpoints (§7) · *needs T2*
+### T4: Map endpoints (§7) · *needs T2* · ✅ done (`08ea004`)
+> Done. For T6: `GET /api/map/notifications/{id}` and `/api/map/property-notifications/{id}`
+> → `{cadastral_id, geojson}`; the features' properties are T2's map keys (`number`,
+> `cadastral_id`, `filed_for` only when set, `stand`, `work_type`, `work_code`, `group`,
+> `area_ha`, `volume_m3`, `decided`, `valid_until`). Errors: 422, 503 "Metsaregistri teenus ei
+> vastanud. Proovi hiljem uuesti." or the cadastre's message, 409. `unit_land` /
+> `property_land` now return a `MapLand(geometry, units)`; protection and notifications share
+> `land_layer(...)`, and the protection endpoints behave as before.
 - `GET /api/map/notifications/{cadastral_id}` and
   `GET /api/map/property-notifications/{cadastral_id}` in `api/map.py`. The land comes from
   `unit_land` / `property_land`, logged as `map_notifications` / `map_property_notifications`.
@@ -169,7 +182,10 @@
   the cadastre, each with its message; 409 for too many units. A tool run and the endpoint for
   the same land send the `teatis` request once (cache).
 
-### T5: System prompt (§10) · *needs T3*
+### T5: System prompt (§10) · *needs T3* · ✅ done (`fe2cc5e`)
+> Done. One difference from spec §1: tool results are not kept between answers, so for a
+> follow-up such as "Kas eraldisel 2 on raieteatis?" the prompt says to answer from `items`,
+> or to call the tool again when the result is gone. Check this in T9's manual run.
 - A new section "Forest notifications" in `agent/prompts/system.md`, after "Nature
   protection". Also update: the capability line, the map paragraph (the "Metsateatised"
   checkbox, off until ticked), the "doesn't cover" list (remove forest notifications, add old

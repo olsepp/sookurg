@@ -269,7 +269,11 @@
 
 ## Finish
 
-### T9: Docs and checks (§12) · *needs T1–T8*
+### T9: Docs and checks (§12) · *needs T1–T8* · ✅ done (`212e3b8`), manual run *pending*
+> Docs done as listed. The full check list passes without `TEST_DATABASE_URL` (backend 878
+> passed, 18 skipped for Postgres; frontend check, lint and 490 tests). Manual run:
+> *pending*, Oliver runs it himself (2026-11-22). The map styles were checked by eye and
+> accepted.
 - Backend README: notifications in the two tools, the endpoints, `MAX_NOTIFICATIONS`.
   CLAUDE.md: notifications are loaded by the map from their endpoints like protection, never
   as a map event, and found by shape. `docs/future-ideas.md` idea 4: points to spec 13, with

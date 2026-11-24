@@ -81,7 +81,11 @@
 
 ## Frontend
 
-### T2: The note model (§4) · *needs nothing*
+### T2: The note model (§4) · *needs nothing* · ✅ done
+> Committed together with T3. `noteDate` uses `Intl.DateTimeFormat('et-EE')` with 2-digit day
+> and month, which gives "24.11.2026" in Node and Chromium. `MapState`'s sketch and its
+> `savedMeasurements()` pass no notes until T4. 6 tests in `notes.spec.ts`, 1 in
+> `measure.spec.ts`.
 - `lib/map/notes.ts` (new):
   - `MapNote` (§4.1), `MAX_NOTES = 50`, `MAX_NOTE_CHARS = 500`, each with a comment naming
     its backend mirror;
@@ -104,7 +108,11 @@
     test, or use noon UTC dates);
   - `measure.spec.ts`: `movePoint` for a note, and for a missing note id.
 
-### T3: `saved.ts` version 3 (§7.1) · *needs T2*
+### T3: `saved.ts` version 3 (§7.1) · *needs T2* · ✅ done
+> `fromSaved` gives a note's dates as `toISOString()` (UTC, `…T09:12:03.512Z`), whatever form
+> the server sent (`…512000Z`, `+00:00`, `+02:00`). Notes in a version 2 object are ignored.
+> 22 new `saved.spec.ts` cases; `state.spec.ts` checks version 3 and uses 4 as the unknown
+> version. Frontend: 519 tests passed (444 node, 75 browser).
 - `SAVED_VERSION = 3`; `SavedNote = { point, text, created, edited }`; `SavedMeasurements`
   gets `notes`.
 - `toSaved(scope, measurements, areas, notes)`: notes without their `id`s.

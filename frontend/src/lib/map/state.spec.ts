@@ -1792,10 +1792,11 @@ describe('MapState saving measurements (spec 11)', () => {
 		measuring.setTool('measure');
 		measuring.addLinePoint(SE); // work in progress isn't saved
 		expect(measuring.savedMeasurements()).toEqual({
-			version: 2,
+			version: 3,
 			scope: `ky:${A}`,
 			lines: [{ points: [SW, NE] }],
-			areas: [{ points: [SW, SE, NE, NW] }]
+			areas: [{ points: [SW, SE, NE, NW] }],
+			notes: []
 		});
 	});
 
@@ -1827,7 +1828,7 @@ describe('MapState saving measurements (spec 11)', () => {
 		square(map);
 		const areas = map.areas;
 		map.restoreMeasurements(saved);
-		map.restoreMeasurements({ ...saved, scope: `ky:${B}`, version: 3 });
+		map.restoreMeasurements({ ...saved, scope: `ky:${B}`, version: 4 });
 		map.restoreMeasurements(null);
 		map.restoreMeasurements('x');
 		expect(map.measurements).toEqual([]);

@@ -796,7 +796,7 @@ export class MapState {
 	 */
 	savedMeasurements(): SavedMeasurements | null {
 		if (this.scope === null) return null;
-		return toSaved(this.scope, this.measurements, this.areas);
+		return toSaved(this.scope, this.measurements, this.areas, []); // the notes come in spec 14 T4
 	}
 
 	/**
@@ -837,7 +837,8 @@ export class MapState {
 			measurements: this.measurements,
 			linePoints: this.linePoints,
 			areas: this.areas,
-			areaPoints: this.areaPoints
+			areaPoints: this.areaPoints,
+			notes: [] // the notes come in spec 14 T4
 		};
 	}
 

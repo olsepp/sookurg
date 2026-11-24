@@ -20,6 +20,7 @@ import {
 	type Outline,
 	type Sketch
 } from './measure';
+import type { MapNote } from './notes';
 
 describe('distanceMeters', () => {
 	it('measures on the ground, not on the Web Mercator view', () => {
@@ -173,11 +174,20 @@ describe('movePoint', () => {
 	const line = makeLine(1, [SW, SE]);
 	const path = makeLine(5, [SW, SE, NE, NW]);
 	const square = makeArea(2, [SW, SE, NE, NW]);
+	const note: MapNote = {
+		id: 3,
+		point: SW,
+		text: 'tormimurd',
+		created: '2026-11-24T09:12:03.512Z',
+		edited: '2026-11-25T14:40:51.008Z'
+	};
+	const other: MapNote = { ...note, id: 4, point: NE, edited: null };
 	const sketch: Sketch = {
 		measurements: [line, path],
 		linePoints: [NW, NE],
 		areas: [square],
-		areaPoints: [SW, SE, NE]
+		areaPoints: [SW, SE, NE],
+		notes: [note, other]
 	};
 
 	it("moves a straight line's end and measures it again", () => {
@@ -234,7 +244,19 @@ describe('movePoint', () => {
 		expect(movePoint(four, { kind: 'drawing', index: 3 }, [26.005, 57.99])?.valid).toBe(false);
 	});
 
+	it('moves a note, keeping its text and dates, always valid', () => {
+		const moved = movePoint(sketch, { kind: 'note', id: 3 }, NW);
+		expect(moved?.valid).toBe(true);
+		expect(moved?.sketch.notes).toEqual([{ ...note, point: NW }, other]);
+		expect(moved?.sketch.notes[1]).toBe(other);
+		expect(moved?.sketch.measurements).toBe(sketch.measurements);
+		expect(moved?.sketch.areas).toBe(sketch.areas);
+		expect(sketch.notes[0].point).toEqual(SW); // the old sketch is unchanged
+	});
+
 	it('is null for a point that is not there', () => {
+		expect(movePoint(sketch, { kind: 'note', id: 9 }, NW)).toBeNull();
+		expect(movePoint({ ...sketch, notes: [] }, { kind: 'note', id: 3 }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'line', id: 9, index: 0 }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'line', id: 1, index: 2 }, NW)).toBeNull();
 		expect(movePoint(sketch, { kind: 'lineDrawing', index: 2 }, NW)).toBeNull();
@@ -552,7 +574,13 @@ describe('makeBorderArea', () => {
 describe('movePoint on border areas', () => {
 	const border = { name: 'eraldis 1', ring: RING, start: on(S), end: on(N) };
 	const area = makeBorderArea(4, [S, M, N], { ...border, direction: 'forward' });
-	const sketch: Sketch = { measurements: [], linePoints: [], areas: [area], areaPoints: [] };
+	const sketch: Sketch = {
+		measurements: [],
+		linePoints: [],
+		areas: [area],
+		areaPoints: [],
+		notes: []
+	};
 
 	it('slides an end along the ring, however far from it it is dragged', () => {
 		// Far east of the ring: the end goes onto the east side, at the same latitude.

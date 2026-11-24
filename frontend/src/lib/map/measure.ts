@@ -7,6 +7,7 @@
 import Polygon from 'ol/geom/Polygon';
 import { fromLonLat, toLonLat } from 'ol/proj';
 import { getArea, getDistance } from 'ol/sphere';
+import type { MapNote } from './notes';
 
 /** `[lon, lat]`. */
 export type LonLat = [number, number];
@@ -291,6 +292,7 @@ export interface Sketch {
 	areas: readonly AreaMeasurement[];
 	/** The points of the area being drawn. */
 	areaPoints: readonly LonLat[];
+	notes: readonly MapNote[];
 }
 
 /** One point that can be dragged. */
@@ -304,13 +306,15 @@ export type PointHandle =
 	/** A drawn point of a border area (the outline's corners have no handle). */
 	| { kind: 'border'; id: number; index: number }
 	/** A point of the area being drawn. */
-	| { kind: 'drawing'; index: number };
+	| { kind: 'drawing'; index: number }
+	/** A note's marker (spec 14 §6.5); the draft has none. */
+	| { kind: 'note'; id: number };
 
 /**
  * `sketch` with the point `handle` moved to `to`, its lengths and areas measured again. A
- * line's move is always valid (a line may cross itself). `valid` is false when the move makes an area's sides cross (the area being drawn: its
- * sides so far); the moved sketch is still returned, to show it. Null if there is no such
- * point.
+ * line's or note's move is always valid (a line may cross itself; a note's `edited` stays).
+ * `valid` is false when the move makes an area's sides cross (the area being drawn: its sides
+ * so far); the moved sketch is still returned, to show it. Null if there is no such point.
  *
  * A border area's end slides along its ring copy to the point nearest `to`, however far;
  * its other drawn points move freely. Its shape is closed along the ring again, the same way
@@ -371,6 +375,12 @@ export function movePoint(
 			if (handle.index >= sketch.areaPoints.length) return null;
 			const areaPoints = replaced(sketch.areaPoints, handle.index, to);
 			return { sketch: { ...sketch, areaPoints }, valid: !selfCrosses(areaPoints, false) };
+		}
+		case 'note': {
+			const note = sketch.notes.find((n) => n.id === handle.id);
+			if (!note) return null;
+			const notes = sketch.notes.map((n) => (n === note ? { ...note, point: to } : n));
+			return { sketch: { ...sketch, notes }, valid: true };
 		}
 	}
 }

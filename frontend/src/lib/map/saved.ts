@@ -1,8 +1,8 @@
 /**
- * The finished lines and areas of a saved chat, as stored with the conversation (spec 11
- * §4.1, spec 12 §7.1), and how they are rebuilt from it. Only the geometry is stored: lengths, areas and a
- * border area's full outline are measured again on restore, so a stored value can't disagree
- * with the geometry.
+ * The finished lines, areas and notes of a saved chat, as stored with the conversation (spec
+ * 11 §4.1, spec 12 §7.1, spec 14 §7.1), and how they are rebuilt from it. Only the geometry
+ * is stored, and a note's text and dates: lengths, areas and a border area's full outline are
+ * measured again on restore, so a stored value can't disagree with the geometry.
  */
 import type { MapScope } from '../chat/types';
 import {
@@ -21,12 +21,14 @@ import {
 	type LonLat,
 	type Measurement
 } from './measure';
+import { MAX_NOTES, noteText, type MapNote } from './notes';
 
 /**
  * The stored shape's version, written by `toSaved`. `fromSaved` also reads version 1 (lines
- * as `{ from, to }`, from chats saved before spec 12); anything else restores nothing.
+ * as `{ from, to }`, from chats saved before spec 12) and version 2 (no notes, before spec
+ * 14); anything else restores nothing.
  */
-export const SAVED_VERSION = 2;
+export const SAVED_VERSION = 3;
 
 /** A finished line: its points, `[lon, lat]`, 2 to `MAX_LINE_POINTS`. */
 export interface SavedLine {
@@ -49,20 +51,25 @@ export interface SavedBorderArea {
 
 export type SavedArea = SavedPlainArea | SavedBorderArea;
 
-/** What is stored for one conversation: the measurements of one scope, oldest first. */
+/** A note without its id. The server may give its dates in another ISO form (`+00:00`). */
+export type SavedNote = Omit<MapNote, 'id'>;
+
+/** What is stored for one conversation: the measurements and notes of one scope, oldest first. */
 export interface SavedMeasurements {
 	version: typeof SAVED_VERSION;
 	/** The map scope they were measured in; they are restored only in that scope. */
 	scope: MapScope;
 	lines: SavedLine[];
 	areas: SavedArea[];
+	notes: SavedNote[];
 }
 
-/** The stored shape of the finished `measurements` and `areas` of `scope`. */
+/** The stored shape of the finished `measurements`, the `areas` and the `notes` of `scope`. */
 export function toSaved(
 	scope: MapScope,
 	measurements: readonly Measurement[],
-	areas: readonly AreaMeasurement[]
+	areas: readonly AreaMeasurement[],
+	notes: readonly MapNote[]
 ): SavedMeasurements {
 	return {
 		version: SAVED_VERSION,
@@ -82,26 +89,36 @@ export function toSaved(
 					end: { ...end }
 				}
 			};
-		})
+		}),
+		notes: notes.map(({ point, text, created, edited }) => ({
+			point: pair(point),
+			text,
+			created,
+			edited
+		}))
 	};
 }
 
 /**
- * The lines and areas of a stored object, measured again, with new ids from `nextId`. Null
- * for anything but an object of version 1 or 2 with a scope and both lists. A single bad
- * entry is dropped and the rest kept: a malformed one, a line of fewer than 2 or more than
- * `MAX_LINE_POINTS` points (version 2), an ordinary area whose sides
- * cross, or a border area whose side, closed along its ring again, isn't valid. At most
- * `MAX_MEASUREMENTS` lines and `MAX_AREAS` areas are kept, the oldest.
+ * The lines, areas and notes of a stored object, the lines and areas measured again, with new
+ * ids from `nextId`. Null for anything but an object of version 1, 2 or 3 with a scope and its
+ * lists (version 3: `notes` too; 1 and 2 restore no notes). A single bad entry is dropped and
+ * the rest kept: a malformed one, a line of fewer than 2 or more than `MAX_LINE_POINTS` points
+ * (version 2 and up), an ordinary area whose sides cross, a border area whose side, closed
+ * along its ring again, isn't valid, or a note whose text is blank or too long or whose dates
+ * aren't dates. At most `MAX_MEASUREMENTS` lines, `MAX_AREAS` areas and `MAX_NOTES` notes are
+ * kept, the oldest.
  */
 export function fromSaved(
 	raw: unknown,
 	nextId: () => number
-): { measurements: Measurement[]; areas: AreaMeasurement[] } | null {
+): { measurements: Measurement[]; areas: AreaMeasurement[]; notes: MapNote[] } | null {
 	if (!isRecord(raw) || typeof raw.scope !== 'string') return null;
 	const { version } = raw;
-	if (version !== 1 && version !== SAVED_VERSION) return null;
+	if (version !== 1 && version !== 2 && version !== SAVED_VERSION) return null;
 	if (!Array.isArray(raw.lines) || !Array.isArray(raw.areas)) return null;
+	const rawNotes = version === SAVED_VERSION ? raw.notes : [];
+	if (!Array.isArray(rawNotes)) return null;
 
 	const measurements: Measurement[] = [];
 	for (const entry of raw.lines) {
@@ -116,7 +133,35 @@ export function fromSaved(
 		const area = restoreArea(entry, nextId);
 		if (area !== null) areas.push(area);
 	}
-	return { measurements, areas };
+
+	const notes: MapNote[] = [];
+	for (const entry of rawNotes) {
+		if (notes.length === MAX_NOTES) break;
+		const note = restoreNote(entry);
+		if (note !== null) notes.push({ id: nextId(), ...note });
+	}
+	return { measurements, areas, notes };
+}
+
+/** A version 3 note, its text trimmed and its dates in UTC (`toISOString`). */
+function restoreNote(entry: unknown): SavedNote | null {
+	if (!isRecord(entry)) return null;
+	const { point, text, created, edited } = entry;
+	if (!isLonLat(point) || typeof text !== 'string') return null;
+	const trimmed = noteText(text);
+	const createdAt = isoDate(created);
+	if (trimmed === null || createdAt === null) return null;
+	if (edited === null) return { point: pair(point), text: trimmed, created: createdAt, edited };
+	const editedAt = isoDate(edited);
+	if (editedAt === null) return null;
+	return { point: pair(point), text: trimmed, created: createdAt, edited: editedAt };
+}
+
+/** `value` as a UTC ISO string, if it is a string `Date.parse` reads; else null. */
+function isoDate(value: unknown): string | null {
+	if (typeof value !== 'string') return null;
+	const time = Date.parse(value);
+	return Number.isNaN(time) ? null : new Date(time).toISOString();
 }
 
 /** A version 1 line's points: `{ from, to }`. */

@@ -805,10 +805,11 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(saves).toHaveLength(2);
 		expect(saves[1].measurements).toEqual(chat.map.savedMeasurements());
 		expect(saves[1].measurements).toEqual({
-			version: 2,
+			version: 3,
 			scope: `ky:${PARCEL}`,
 			lines: [{ points: [P1, P3] }, { points: [P1, P2] }],
-			areas: []
+			areas: [],
+			notes: []
 		});
 		saves[1].resolve();
 		await settle();
@@ -906,10 +907,11 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(chat.map.measurements).toEqual([]);
 		expect(saves).toHaveLength(2);
 		expect(saves[1].measurements).toEqual({
-			version: 2,
+			version: 3,
 			scope: `ky:${UNIT_B}`,
 			lines: [],
-			areas: []
+			areas: [],
+			notes: []
 		});
 		saves[1].resolve();
 
@@ -923,7 +925,7 @@ describe('ChatStore measurements (spec 11)', () => {
 
 	it('restores from the server in a fresh store, and saves nothing on opening', async () => {
 		const line = { ...makeLine(1, [P1, P2]), meters: 0 };
-		const server = toSaved(`ky:${PARCEL}`, [line], []);
+		const server = toSaved(`ky:${PARCEL}`, [line], [], []);
 		const { chat, saves } = savedChat(JSON.parse(JSON.stringify(server)));
 		await chat.open(ID);
 		expect(lines(chat)).toEqual([[P1, P2]]);
@@ -941,7 +943,7 @@ describe('ChatStore measurements (spec 11)', () => {
 	});
 
 	it('restores nothing from the server for another scope than the map shows', async () => {
-		const server = toSaved(`ky:${UNIT_B}`, [makeLine(1, [P1, P2])], []);
+		const server = toSaved(`ky:${UNIT_B}`, [makeLine(1, [P1, P2])], [], []);
 		const { chat, saves } = savedChat(server);
 		await chat.open(ID);
 		expect(chat.map.scope).toBe(`ky:${PARCEL}`);
@@ -957,7 +959,7 @@ describe('ChatStore measurements (spec 11)', () => {
 					[{ content: 'Q' }, { content: 'A' }],
 					[parcelEvent(UNIT_B), parcelEvent()],
 					ID,
-					toSaved(`ky:${PARCEL}`, [makeLine(1, [P1, P2])], [])
+					toSaved(`ky:${PARCEL}`, [makeLine(1, [P1, P2])], [], [])
 				)
 			},
 			undefined,
@@ -971,7 +973,7 @@ describe('ChatStore measurements (spec 11)', () => {
 	});
 
 	it('shows nothing after "Eemalda kõik" while that save is on its way', async () => {
-		const server = toSaved(`ky:${PARCEL}`, [makeLine(1, [P1, P2])], []);
+		const server = toSaved(`ky:${PARCEL}`, [makeLine(1, [P1, P2])], [], []);
 		const { chat, saves } = savedChat(server);
 		await chat.open(ID);
 		expect(lines(chat)).toHaveLength(1);

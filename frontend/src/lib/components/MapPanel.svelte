@@ -67,7 +67,7 @@
 		type NotificationProperties,
 		type NotificationStyle
 	} from '#lib/map/notifications.js';
-	import { MAX_NOTES, noteDate, type MapNote } from '#lib/map/notes.js';
+	import { MAX_NOTES, noteDate, noteText, type MapNote } from '#lib/map/notes.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import {
 		compositionFooter,
@@ -104,6 +104,7 @@
 	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
 	import type { LineTool, MapState, MapTool } from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
+	import NoteDialog from './NoteDialog.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Spinner from './Spinner.svelte';
 
@@ -418,9 +419,70 @@
 		closePopup();
 	}
 
-	/** "Muuda" in the note popup: it closes (the note box comes in spec 14 T7). */
+	/** "Muuda" in the note popup: it closes and the note box opens with the note's text. */
 	function editOpenNote() {
+		const note = openNote;
 		closePopup();
+		if (note) noteBox = { id: note.id, text: note.text };
+	}
+
+	/**
+	 * The open note box (spec 14 §6.3): for the draft or for the note `id`, with the text it
+	 * started with. Null when it is closed.
+	 */
+	let noteBox = $state<{ id: number | 'draft'; text: string } | null>(null);
+	/** The map element, which gets the focus back when the note box closes. */
+	let mapElement: HTMLElement | null = null;
+
+	/** A note was placed: the box opens for the draft, empty (spec 14 §5.2). */
+	function openDraftBox() {
+		closePopup();
+		noteBox = { id: 'draft', text: '' };
+	}
+
+	/** The box closes and the focus goes back to the map, `then` the note's popup opens. */
+	function closeNoteBox(then: number | null = null) {
+		noteBox = null;
+		mapElement?.focus({ preventScroll: true });
+		if (then !== null) openNotePopup(then);
+	}
+
+	/**
+	 * "Salvesta" (or Ctrl/⌘+Enter): the draft becomes a note, or the note gets the new text;
+	 * then its popup opens. A blank text changes nothing and the box stays (the button is
+	 * disabled for it anyway).
+	 */
+	function saveNoteBox(text: string) {
+		const box = noteBox;
+		if (!box) return;
+		if (box.id === 'draft') {
+			if (!map.saveDraftNote(text)) return;
+			closeNoteBox(map.notes[map.notes.length - 1].id);
+		} else if (map.editNote(box.id, text)) {
+			closeNoteBox(box.id);
+		}
+	}
+
+	/** "Loobu" or Escape: a draft is dropped; a note's popup opens again, unchanged. */
+	function cancelNoteBox() {
+		const box = noteBox;
+		if (!box) return;
+		if (box.id === 'draft') {
+			map.cancelDraftNote();
+			closeNoteBox();
+		} else {
+			closeNoteBox(box.id);
+		}
+	}
+
+	/**
+	 * A click on the dim layer: as "Salvesta" with a text that isn't blank, so a stray click
+	 * loses nothing written (spec 14 §10.1); else as "Loobu". An unchanged note's text saves
+	 * nothing (`editNote`), so its popup just opens again.
+	 */
+	function noteBoxBackdrop(text: string) {
+		if (noteText(text) !== null) saveNoteBox(text);
+		else cancelNoteBox();
 	}
 
 	function closePopup() {
@@ -1394,7 +1456,10 @@
 			}
 			if (map.tool === 'note') {
 				// Not on a measuring point: it is there to be grabbed. Not snapped.
-				if (!handleAt(event.pixel)) map.placeNote(lonLat(event.coordinate));
+				if (handleAt(event.pixel)) return;
+				map.placeNote(lonLat(event.coordinate));
+				// Nothing is placed when the notes are full.
+				if (map.draftNote) openDraftBox();
 				return;
 			}
 			if (map.tool === 'measure' || map.tool === 'path') {
@@ -1634,7 +1699,8 @@
 		});
 		$effect(() => {
 			noteSource.clear();
-			const open = notePopup;
+			// The note being edited is drawn larger too.
+			const open = notePopup ?? (typeof noteBox?.id === 'number' ? noteBox.id : null);
 			noteSource.addFeatures(
 				map.sketch.notes.map(
 					({ id, point }) =>
@@ -1655,6 +1721,15 @@
 				if (note) popupOverlay?.setPosition(fromLonLat(note.point));
 				else closePopup();
 			});
+		});
+		// The note box closes, without saving, when its draft or note is gone: a scope switch,
+		// `clear()`, another chat (spec 14 §6.3).
+		$effect(() => {
+			const box = noteBox;
+			if (!box) return;
+			const gone =
+				box.id === 'draft' ? map.draftNote === null : !map.notes.some(({ id }) => id === box.id);
+			if (gone) untrack(() => closeNoteBox());
 		});
 		// What follows the pointer changes with the tool and the points too.
 		$effect(() => {
@@ -1716,7 +1791,11 @@
 		});
 
 		olMap = created;
+		mapElement = target;
 		return () => {
+			// The map panel closes: so does the note box, and its draft is dropped.
+			if (untrack(() => map.draftNote)) map.cancelDraftNote();
+			mapElement = null;
 			stopDraft();
 			stopAltDown();
 			stopAltUp();
@@ -1786,6 +1865,14 @@
 	}
 
 	function onkeydown(event: KeyboardEvent) {
+		if (noteBox) {
+			// The note box first: Escape cancels it; no other key reaches the map meanwhile.
+			if (event.key === 'Escape') {
+				event.preventDefault(); // not the history drawer behind it too
+				cancelNoteBox();
+			}
+			return;
+		}
 		if (event.key === 'Backspace') {
 			if (map.drag || typing(event)) return;
 			if (map.tool === 'path' && drawingLine) {
@@ -1806,7 +1893,7 @@
 			return;
 		}
 		if (event.key !== 'Escape') return;
-		// An open tool menu first, then a dragged point (back where it was), then a line or area
+		// (After the note box, above.) An open tool menu first, then a dragged point (back where it was), then a line or area
 		// being drawn, then the popup, the panel on the next Escape.
 		if (lineMenuOpen) closeLineMenu(true);
 		else if (map.drag) map.cancelDrag();
@@ -1966,7 +2053,15 @@
 		</header>
 
 		<div class="relative min-h-0 flex-1">
-			<div {@attach createMap} class="map h-full w-full" role="region" aria-label="Kaart"></div>
+			<!-- `tabindex="-1"`: it gets the focus back when the note box closes (and then takes
+			     OpenLayers' arrow keys); it isn't a Tab stop. -->
+			<div
+				{@attach createMap}
+				class="map h-full w-full outline-none"
+				role="region"
+				aria-label="Kaart"
+				tabindex="-1"
+			></div>
 
 			<!-- A fixed width, so the box doesn't jump as its content changes. -->
 			<div
@@ -2866,6 +2961,17 @@
 					</div>
 				{/if}
 			</div>
+
+			<!-- The note box over the whole map, its controls included (spec 14 §6.3). -->
+			{#if noteBox}
+				<NoteDialog
+					heading={noteBox.id === 'draft' ? 'Uus märge' : 'Muuda märget'}
+					text={noteBox.text}
+					onsave={saveNoteBox}
+					oncancel={cancelNoteBox}
+					onbackdrop={noteBoxBackdrop}
+				/>
+			{/if}
 		</div>
 	</div>
 </aside>

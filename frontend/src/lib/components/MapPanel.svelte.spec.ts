@@ -12,7 +12,7 @@ import {
 	type Outline,
 	type OutlineOwner
 } from '#lib/map/measure.js';
-import { MAX_NOTES, type MapNote } from '#lib/map/notes.js';
+import { MAX_NOTES, noteDate, type MapNote } from '#lib/map/notes.js';
 import type { NotificationCollection, NotificationGroup } from '#lib/map/notifications.js';
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { toSaved } from '#lib/map/saved.js';
@@ -842,7 +842,7 @@ describe('MapPanel', () => {
 
 		const region = () => page.getByRole('region', { name: 'Kaart' });
 		const noteButton = () => page.getByRole('button', { name: 'Lisa märge' });
-		const notePopup = () => page.getByRole('dialog', { name: 'Märge' });
+		const notePopup = () => page.getByRole('dialog', { name: 'Märge', exact: true });
 
 		/** A map of the unit with these notes, restored as from a saved chat. */
 		function withNotes(...notes: Omit<MapNote, 'id'>[]) {
@@ -865,6 +865,26 @@ describe('MapPanel', () => {
 		}
 
 		const cursor = () => region().element().style.cursor;
+		const noteBox = (name: 'Uus märge' | 'Muuda märget' = 'Uus märge') =>
+			page.getByRole('dialog', { name });
+		const noteField = () => page.getByRole('textbox', { name: 'Märke tekst' });
+		const saveButton = () => page.getByRole('button', { name: 'Salvesta' });
+		const backdrop = () => page.getByTestId('note-backdrop');
+
+		/** The note tool, then a click at `point`: the draft is placed and its box is open. */
+		async function placeDraft(point: LonLat = R) {
+			await noteButton().click();
+			const [x, y] = pixelOf(point, EXTENT);
+			await region().click({ position: { x, y } });
+			await expect.element(noteBox()).toBeVisible();
+		}
+
+		/** A click on the dim layer at the page point `[x, y]` (by default near its corner). */
+		async function clickBackdrop(at?: [number, number]) {
+			const { left, top } = backdrop().element().getBoundingClientRect();
+			const position = at ? { x: at[0] - left, y: at[1] - top } : { x: 8, y: 8 };
+			await backdrop().click({ position });
+		}
 		const outwaitDoubleClick = () => new Promise((resolve) => setTimeout(resolve, 300));
 
 		it('has a note button that places a draft with a click, then is back to "Vali"', async () => {
@@ -981,7 +1001,7 @@ describe('MapPanel', () => {
 			await expect.element(notePopup()).not.toBeInTheDocument();
 		});
 
-		it('"Kustuta" removes the note at once and closes the popup; "Muuda" closes it', async () => {
+		it('"Kustuta" removes the note at once and closes the popup; "Muuda" opens the box', async () => {
 			const map = withNotes(
 				{ point: P, text: 'üks', created: CREATED, edited: null },
 				{ point: Q, text: 'kaks', created: CREATED, edited: null }
@@ -998,6 +1018,7 @@ describe('MapPanel', () => {
 			await region().click({ position: onMarker(Q) });
 			await notePopup().getByRole('button', { name: 'Muuda' }).click();
 			await expect.element(notePopup()).not.toBeInTheDocument();
+			await expect.element(noteBox('Muuda märget')).toBeVisible();
 			expect(map.notes).toHaveLength(1);
 		});
 
@@ -1034,6 +1055,193 @@ describe('MapPanel', () => {
 			await expect.element(notePopup()).toBeVisible();
 			map.apply(event('parcel', 'ky:10501:001:0003', collection(square(27, 59, {}))));
 			await expect.element(notePopup()).not.toBeInTheDocument();
+			expect(map.notes).toEqual([]);
+		});
+
+		it('placing a note opens the box: "Uus märge", the text box focused, "Salvesta" off while blank', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft();
+			await expect.element(noteBox()).toHaveAttribute('aria-modal', 'true');
+			await expect.element(noteField()).toHaveFocus();
+			await expect.element(noteField()).toHaveValue('');
+			await expect.element(noteField()).toHaveAttribute('maxlength', '500');
+			await expect.element(saveButton()).toBeDisabled();
+			await noteField().fill('   \n ');
+			await expect.element(saveButton()).toBeDisabled();
+
+			// The counter shows near the limit only.
+			await noteField().fill('x'.repeat(400));
+			expect(page.getByText('/ 500').elements()).toHaveLength(0);
+			await noteField().fill('x'.repeat(401));
+			await expect.element(page.getByText('401 / 500')).toBeVisible();
+			await expect.element(saveButton()).toBeEnabled();
+			expect(map.notes).toEqual([]);
+		});
+
+		it('"Salvesta" adds the note and opens its popup; Ctrl+Enter saves, plain Enter breaks the line', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft(P);
+			await noteField().fill('  tormimurd  ');
+			await saveButton().click();
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.draftNote).toBeNull();
+			expect(map.notes.map(({ text }) => text)).toEqual(['tormimurd']);
+			await expect.element(notePopup()).toHaveTextContent(/tormimurd/);
+			await expect
+				.element(notePopup().getByText(noteDate(map.notes[0]), { exact: true }))
+				.toBeVisible();
+			await expect.element(region()).toHaveFocus();
+
+			await placeDraft(Q);
+			await userEvent.keyboard('rida 1{Enter}rida 2');
+			await expect.element(noteBox()).toBeVisible(); // Enter is a line break
+			await userEvent.keyboard('{Control>}{Enter}{/Control}');
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.notes.map(({ text }) => text)).toEqual(['tormimurd', 'rida 1\nrida 2']);
+			const text = notePopup().getByText('rida 1', { exact: false });
+			expect(text.element().textContent).toBe('rida 1\nrida 2');
+		});
+
+		it('Escape and "Loobu" drop the draft', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft();
+			await noteField().fill('kraav');
+			await userEvent.keyboard('{Escape}');
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.draftNote).toBeNull();
+			expect(map.notes).toEqual([]);
+			expect(notePopup().elements()).toHaveLength(0);
+			await expect.element(region()).toHaveFocus();
+
+			await placeDraft();
+			await noteField().fill('kraav');
+			await page.getByRole('button', { name: 'Loobu' }).click();
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.draftNote).toBeNull();
+			expect(map.notes).toEqual([]);
+		});
+
+		it('a click on the dim layer saves a written draft and drops a blank one', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft();
+			await clickBackdrop();
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.draftNote).toBeNull();
+			expect(map.notes).toEqual([]);
+
+			await placeDraft();
+			await noteField().fill('kraav kinni');
+			// A press in the box that ends on the dim layer (selecting text) isn't a click on it.
+			await userEvent.dragAndDrop(noteField(), backdrop(), {
+				sourcePosition: { x: 4, y: 4 },
+				targetPosition: { x: 8, y: 8 }
+			});
+			expect(map.draftNote).not.toBeNull();
+			await expect.element(noteBox()).toBeVisible();
+
+			await clickBackdrop();
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.notes.map(({ text }) => text)).toEqual(['kraav kinni']);
+			await expect.element(notePopup()).toHaveTextContent(/kraav kinni/);
+		});
+
+		it('"Muuda" opens the box with the text; Escape keeps it, "Salvesta" changes it', async () => {
+			const map = withNotes({ point: P, text: 'tormimurd', created: CREATED, edited: null });
+			await panel(map);
+			await region().click({ position: onMarker(P) });
+			await notePopup().getByRole('button', { name: 'Muuda' }).click();
+			await expect.element(noteBox('Muuda märget')).toBeVisible();
+			await expect.element(noteField()).toHaveValue('tormimurd');
+			await expect.element(noteField()).toHaveFocus();
+			// The cursor after the text: typing adds to it.
+			await userEvent.keyboard(', ~20 puud');
+			await expect.element(noteField()).toHaveValue('tormimurd, ~20 puud');
+
+			// Escape: the old text, its popup open again.
+			await userEvent.keyboard('{Escape}');
+			await expect.element(noteBox('Muuda märget')).not.toBeInTheDocument();
+			expect(map.notes[0].text).toBe('tormimurd');
+			await expect.element(notePopup().getByText('24.11.2026', { exact: true })).toBeVisible();
+
+			await notePopup().getByRole('button', { name: 'Muuda' }).click();
+			await noteField().fill('tormimurd, ~20 puud');
+			await saveButton().click();
+			await expect.element(noteBox('Muuda märget')).not.toBeInTheDocument();
+			expect(map.notes[0].text).toBe('tormimurd, ~20 puud');
+			await expect.element(notePopup()).toHaveTextContent(/~20 puud/);
+			await expect.element(notePopup().getByText(/muudetud/)).toBeVisible();
+
+			// The dim layer with the text unchanged: nothing saved, the popup again.
+			const edited = map.notes[0].edited;
+			await notePopup().getByRole('button', { name: 'Muuda' }).click();
+			await clickBackdrop();
+			await expect.element(notePopup()).toBeVisible();
+			expect(map.notes[0].edited).toBe(edited);
+		});
+
+		it('while the box is open, the dim layer covers the tool bar and the other controls', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft();
+			const centre = (name: string): [number, number] => {
+				const { left, top, width, height } = page
+					.getByRole('button', { name, exact: true })
+					.element()
+					.getBoundingClientRect();
+				return [left + width / 2, top + height / 2];
+			};
+			for (const name of ['Vali', 'Mõõda pindala', 'Lisa märge', 'Suurenda']) {
+				const hit = document.elementFromPoint(...centre(name));
+				expect(hit !== null && backdrop().element().contains(hit), name).toBe(true);
+			}
+			const basemap = page.getByRole('group', { name: 'Aluskaart' }).element();
+			const { left, top } = basemap.getBoundingClientRect();
+			const hit = document.elementFromPoint(left + 10, top + 10);
+			expect(hit !== null && backdrop().element().contains(hit)).toBe(true);
+
+			// A click where "Mõõda pindala" is lands on the dim layer: the draft (blank) is
+			// dropped and the tool stays "Vali".
+			await clickBackdrop(centre('Mõõda pindala'));
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.tool).toBe('select');
+			expect(map.draftNote).toBeNull();
+		});
+
+		it('Tab stays in the box: from "Loobu" back to the text box, Shift+Tab the other way', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft();
+			const cancel = page.getByRole('button', { name: 'Loobu' });
+			// Blank: "Salvesta" is disabled and skipped.
+			await userEvent.tab();
+			await expect.element(cancel).toHaveFocus();
+			await userEvent.tab();
+			await expect.element(noteField()).toHaveFocus();
+			await userEvent.tab({ shift: true });
+			await expect.element(cancel).toHaveFocus();
+
+			await noteField().fill('kraav');
+			noteField().element().focus();
+			await userEvent.tab();
+			await expect.element(saveButton()).toHaveFocus();
+			await userEvent.tab();
+			await expect.element(cancel).toHaveFocus();
+			await userEvent.tab();
+			await expect.element(noteField()).toHaveFocus();
+		});
+
+		it('a scope switch while the box is open closes it and drops the draft', async () => {
+			const map = withNotes();
+			await panel(map);
+			await placeDraft();
+			await noteField().fill('kraav');
+			map.apply(event('parcel', 'ky:10501:001:0003', collection(square(27, 59, {}))));
+			await expect.element(noteBox()).not.toBeInTheDocument();
+			expect(map.draftNote).toBeNull();
 			expect(map.notes).toEqual([]);
 		});
 	});

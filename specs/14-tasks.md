@@ -237,7 +237,17 @@
   - a click on a stand while a note popup is open opens the stand popup instead;
   - a scope switch closes the popup.
 
-### T7: The note box (§5.2, §6.3, §6.6) · *needs T6*
+### T7: The note box (§5.2, §6.3, §6.6) · *needs T6* · ✅ done
+> The dim layer is the last child of the map's wrapper, with `z-10`: it covers the control
+> box, the zoom buttons and the tool bar (none has a z-index), not the header, so "Sulge
+> kaart" stays usable; closing the panel drops the draft. On a touch screen
+> (`pointer-coarse`) the box sits near the top instead of the middle, so the on-screen
+> keyboard can't cover "Salvesta". The focus goes back to the map element (now
+> `tabindex="-1"`, so it also takes OpenLayers' arrow keys). A click on the dim layer counts
+> only when the press started there too (a text selection ending outside isn't one). While
+> the box is open no other key reaches the map, and its Escape is `preventDefault`ed so the
+> history drawer stays open. The note being edited is drawn larger, as the open one. 8 new
+> panel tests (frontend: 552 passed, 462 node, 90 browser).
 - `components/NoteDialog.svelte` (new):
   - props: `heading`, `text` (the starting text), `onsave(text)`, `oncancel()`,
     `onbackdrop(text)`;

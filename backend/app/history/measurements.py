@@ -1,23 +1,35 @@
-"""The measurements saved with a conversation (spec 11 §4, spec 12 §7): shape and limits.
+"""The measurements saved with a conversation (spec 11 §4, spec 12 §7, spec 14 §7): shape
+and limits.
 
-The frontend (``lib/map/saved.ts``) builds this object from the finished lines and areas on
-the map and rebuilds them from it. The backend checks the shape, the types and the limits
-only, not the geometry (crossings, areas): the frontend checks that on restore.
+The frontend (``lib/map/saved.ts``) builds this object from the finished lines, areas and
+notes on the map and rebuilds them from it. The backend checks the shape, the types and the
+limits only, not the geometry (crossings, areas): the frontend checks that on restore.
 
-Version 2 stores each line as its points (2 or more). ``PUT`` accepts version 2 only; objects
-of version 1 (lines as ``from`` / ``to``) stored before spec 12 stay in the database and are
-returned by ``GET`` as they are, and the frontend still reads them.
+Version 3 (spec 14) adds the notes: a point, a text and two dates. Each line is stored as its
+points (2 or more), as in version 2. ``PUT`` accepts version 3 only; objects of version 1
+(lines as ``from`` / ``to``, before spec 12) and version 2 (no notes, before spec 14) stay in
+the database and are returned by ``GET`` as they are, and the frontend still reads them.
 """
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
-# Mirror the frontend's MAX_MEASUREMENTS, MAX_AREAS and MAX_LINE_POINTS (lib/map/measure.ts):
-# keep in step.
+# Mirror the frontend's MAX_MEASUREMENTS, MAX_AREAS and MAX_LINE_POINTS (lib/map/measure.ts)
+# and MAX_NOTES and MAX_NOTE_CHARS (lib/map/notes.ts): keep in step.
 MAX_LINES = 5
 MAX_AREAS = 3
 MAX_LINE_POINTS = 100
+MAX_NOTES = 50
+MAX_NOTE_CHARS = 500  # code points; the browser's maxlength counts UTF-16 units, never fewer
 
 MAX_AREA_POINTS = 1000  # far above real use; drawing has no cap
 MAX_RING_CORNERS = 20_000  # a kinnistu boundary can have thousands
@@ -71,11 +83,27 @@ class BorderArea(_Strict):
     border: AreaBorder
 
 
+class Note(_Strict):
+    point: Pair
+    # As typed, with the ends trimmed by the frontend; may hold line breaks.
+    text: Annotated[str, StringConstraints(min_length=1, max_length=MAX_NOTE_CHARS)]
+    created: AwareDatetime
+    edited: AwareDatetime | None
+
+    @field_validator("text")
+    @classmethod
+    def not_blank(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("blank text")
+        return text
+
+
 class Measurements(_Strict):
-    version: Literal[2]
+    version: Literal[3]
     scope: str
     lines: Annotated[list[Line], Field(max_length=MAX_LINES)]
     areas: Annotated[list[OrdinaryArea | BorderArea], Field(max_length=MAX_AREAS)]
+    notes: Annotated[list[Note], Field(max_length=MAX_NOTES)]
 
     @model_validator(mode="after")
     def known_scope(self) -> Measurements:
@@ -86,8 +114,9 @@ class Measurements(_Strict):
 
     @property
     def empty(self) -> bool:
-        return not self.lines and not self.areas
+        return not self.lines and not self.areas and not self.notes
 
     def stored(self) -> dict[str, Any]:
-        """The object to store: as received."""
+        """The object to store: as received, but the dates as Pydantic writes them (UTC as
+        ``Z``, microseconds), which may differ from the strings sent."""
         return self.model_dump(mode="json")

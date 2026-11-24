@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.db.repo import PLACEHOLDER_ERROR, StoredMessage
-from app.history.measurements import MAX_LINE_POINTS
+from app.history.measurements import MAX_LINE_POINTS, MAX_NOTE_CHARS, MAX_NOTES
 from tests.conftest import log_in
 from tests.fakes import FakeDb
 
@@ -280,15 +280,25 @@ def test_database_down_is_503(api: TestClient, fake_db: FakeDb) -> None:
 # --- Measurements (spec 11 §5.2) ------------------------------------------------------------
 
 
+# The date in the form Pydantic writes it, so the stored object equals the body.
+NOTE = {
+    "point": [24.5132, 58.0641],
+    "text": "tormimurd, ~20 puud\nkevadel koristada",
+    "created": "2026-11-24T09:12:03.512000Z",
+    "edited": None,
+}
+
+
 def measured(scope: str = "ky:21401:001:0123") -> dict:
     return {
-        "version": 2,
+        "version": 3,
         "scope": scope,
         "lines": [
             {"points": [[24.123456789012345, 58.06], [24.52, 58.07]]},
             {"points": [[24.51, 58.06], [24.515, 58.063], [24.52, 58.07]]},
         ],
         "areas": [{"points": [[24.51, 58.06], [24.52, 58.06], [24.52, 58.07]]}],
+        "notes": [NOTE],
     }
 
 
@@ -312,7 +322,10 @@ def test_put_measurements_then_open(api: TestClient, fake_db: FakeDb) -> None:
     # Overwritten by the next set; the empty set stores none.
     api.put(measurements_url(conv.id), json={**measured(), "lines": []})
     assert api.get(f"/api/conversations/{conv.id}").json()["measurements"]["lines"] == []
-    empty = {**measured(), "lines": [], "areas": []}
+    only_notes = {**measured(), "lines": [], "areas": []}
+    assert api.put(measurements_url(conv.id), json=only_notes).status_code == 204
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] == only_notes
+    empty = {**measured(), "lines": [], "areas": [], "notes": []}
     assert api.put(measurements_url(conv.id), json=empty).status_code == 204
     assert fake_db.conversations[conv.id].measurements is None
     assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] is None
@@ -346,10 +359,14 @@ def test_put_measurements_missing_or_malformed_id_is_404(api: TestClient, fake_d
         b'{"version": 1, "scope": "ky:A", "lines": [], "areas": []}',
         b'{"version": 1, "scope": "ky:A", "lines": [{"from": [24, 58], "to": [25, 58]}], '
         b'"areas": []}',
+        b'{"version": 2, "scope": "ky:A", "lines": [], "areas": []}',
+        b'{"version": 2, "scope": "ky:A", "lines": [], "areas": [], "notes": []}',
         b'{"version": 3, "scope": "ky:A", "lines": [], "areas": []}',
-        b'{"version": 2, "scope": "ky:A", "lines": [{"points": [[NaN, 58], [24, 58]]}], '
-        b'"areas": []}',
-        b'{"version": 2, "scope": "ky:A", "lines": [{"points": [[24, 58]]}], "areas": []}',
+        b'{"version": 4, "scope": "ky:A", "lines": [], "areas": [], "notes": []}',
+        b'{"version": 3, "scope": "ky:A", "lines": [{"points": [[NaN, 58], [24, 58]]}], '
+        b'"areas": [], "notes": []}',
+        b'{"version": 3, "scope": "ky:A", "lines": [{"points": [[24, 58]]}], "areas": [], '
+        b'"notes": []}',
     ],
     ids=[
         "empty",
@@ -357,7 +374,10 @@ def test_put_measurements_missing_or_malformed_id_is_404(api: TestClient, fake_d
         "array",
         "version 1",
         "version 1 line",
-        "version 3",
+        "version 2",
+        "version 2 with notes",
+        "version 3 without notes",
+        "version 4",
         "NaN",
         "1 point",
     ],
@@ -398,6 +418,10 @@ def border_with(**changes: object) -> dict:
         border_with(end={"key": "property#0.0", "edge": 1, "fraction": 1}),
         {"scope": "kuskil"},
         {"meters": 12},
+        {"notes": [{**NOTE, "text": "x" * (MAX_NOTE_CHARS + 1)}]},
+        {"notes": [{**NOTE, "text": " \n "}]},
+        {"notes": [NOTE] * (MAX_NOTES + 1)},
+        {"notes": [{**NOTE, "created": "2026-11-24T09:12:03"}]},
     ],
     ids=[
         "lines",
@@ -409,6 +433,10 @@ def border_with(**changes: object) -> dict:
         "fraction",
         "scope",
         "extra key",
+        "note text",
+        "blank note",
+        "notes",
+        "note date",
     ],
 )
 def test_put_measurements_outside_the_shape_is_422(
@@ -530,3 +558,26 @@ def test_a_stored_version_1_object_is_returned_unchanged(api: TestClient, fake_d
     }
     fake_db.conversations[conv.id].measurements = copy.deepcopy(old)
     assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] == old
+
+
+def test_a_stored_version_2_object_is_returned_unchanged(api: TestClient, fake_db: FakeDb) -> None:
+    """Chats saved before spec 14 keep their version 2 object (no notes)."""
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id, "Katastriüksus", saved_turns())
+    old = {
+        "version": 2,
+        "scope": "ky:21401:001:0123",
+        "lines": [{"points": [[24.123456789012345, 58.06], [24.52, 58.07]]}],
+        "areas": [],
+    }
+    fake_db.conversations[conv.id].measurements = copy.deepcopy(old)
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] == old
+
+
+def test_notes_of_max_count_and_length_are_stored(api: TestClient, fake_db: FakeDb) -> None:
+    user = log_in(api, fake_db)
+    conv = fake_db.add_conversation(user.id, "Katastriüksus", saved_turns())
+    notes = [{**NOTE, "text": "õ" * MAX_NOTE_CHARS}] * MAX_NOTES
+    body = {**measured(), "notes": notes}
+    assert api.put(measurements_url(conv.id), json=body).status_code == 204
+    assert api.get(f"/api/conversations/{conv.id}").json()["measurements"] == body

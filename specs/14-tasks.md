@@ -50,7 +50,12 @@
 
 ## Backend
 
-### T1: Saved shape version 3 with notes (§7.2) · *needs nothing*
+### T1: Saved shape version 3 with notes (§7.2) · *needs nothing* · ✅ done
+> Strict mode takes an ISO string from JSON and refuses one without a time zone, a date
+> alone, a number and "eile". `stored()` writes UTC as `…T09:12:03.512000Z` (microseconds,
+> `Z`) and keeps other offsets (`+02:00`). A version 3 object without `notes` is refused, as
+> are versions 2 and 4. 32 new validation cases and 9 new API cases (backend: 918 passed,
+> 18 Postgres skipped).
 - `history/measurements.py`:
   - `Note`: `point: Pair`; `text`: 1 to `MAX_NOTE_CHARS`, refused when only whitespace (a
     validator); `created: AwareDatetime`; `edited: AwareDatetime | None`. Check that strict

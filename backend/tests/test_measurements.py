@@ -1,4 +1,4 @@
-"""The shape and limits of saved measurements (spec 11 §4, spec 12 §7)."""
+"""The shape and limits of saved measurements (spec 11 §4, spec 12 §7, spec 14 §7)."""
 
 import copy
 import json
@@ -14,6 +14,8 @@ from app.history.measurements import (
     MAX_LINE_POINTS,
     MAX_LINES,
     MAX_NAME_CHARS,
+    MAX_NOTE_CHARS,
+    MAX_NOTES,
     MAX_RING_CORNERS,
     Measurements,
 )
@@ -52,12 +54,23 @@ def ordinary(points: int = 3) -> dict:
     return {"points": [[24.51 + i / 1000, 58.06 + (i % 2) / 1000] for i in range(points)]}
 
 
+def note(text: str = "tormimurd, ~20 puud\nkevadel koristada", **changes: Any) -> dict:
+    return {
+        "point": [24.5132, 58.0641],
+        "text": text,
+        "created": "2026-11-24T09:12:03.512000Z",
+        "edited": "2026-11-25T14:40:51.008000Z",
+        **changes,
+    }
+
+
 def valid(scope: str = "ky:21401:001:0123") -> dict:
     return {
-        "version": 2,
+        "version": 3,
         "scope": scope,
         "lines": [line(), line(4)],
         "areas": [ordinary(), border_area()],
+        "notes": [note(), note("kraav", edited=None)],
     }
 
 
@@ -86,7 +99,28 @@ def test_integer_coordinates_are_numbers_too() -> None:
 
 
 def test_the_empty_set() -> None:
-    assert parse({"version": 2, "scope": "ky:A", "lines": [], "areas": []}).empty
+    assert parse({"version": 3, "scope": "ky:A", "lines": [], "areas": [], "notes": []}).empty
+
+
+def test_only_notes_is_not_empty() -> None:
+    body = {"version": 3, "scope": "ky:A", "lines": [], "areas": [], "notes": [note()]}
+    assert not parse(body).empty
+
+
+def test_dates_are_stored_as_iso_strings() -> None:
+    """Pydantic writes the dates in its own form; the frontend reads both."""
+    body = changed(
+        lambda b: b.update(
+            notes=[note(created="2026-11-24T09:12:03.512Z", edited="2026-11-25T16:40:51+02:00")]
+        )
+    )
+    stored = parse(body).stored()["notes"][0]
+    assert stored["created"] == "2026-11-24T09:12:03.512000Z"
+    assert stored["edited"] == "2026-11-25T16:40:51+02:00"
+
+
+def set_note(**changes: Any) -> Callable[[dict], object]:
+    return lambda b: b["notes"][0].update(changes)
 
 
 def set_border(**changes: Any) -> Callable[[dict], object]:
@@ -106,6 +140,13 @@ INSIDE = [
     set_border(name="x" * MAX_NAME_CHARS),
     set_border(direction="backward"),
     set_border(end={"key": KEY, "edge": 3, "fraction": 0.9999999}),
+    lambda b: b.update(notes=[note()] * MAX_NOTES),
+    set_note(text="x" * MAX_NOTE_CHARS),
+    set_note(text="õ" * MAX_NOTE_CHARS),
+    set_note(text="x"),
+    set_note(edited=None),
+    set_note(point=[24, 58]),
+    set_note(created="2026-11-24T11:12:03+02:00"),
 ]
 
 OUTSIDE = {
@@ -134,7 +175,26 @@ OUTSIDE = {
     "version 1 whole": lambda b: b.update(
         version=1, lines=[{"from": [24.5, 58.0], "to": [24.6, 58.1]}]
     ),
-    "version 3": lambda b: b.update(version=3),
+    "version 2": lambda b: b.update(version=2),
+    "version 2 whole": lambda b: (b.update(version=2), b.pop("notes")),
+    "version 4": lambda b: b.update(version=4),
+    "no notes": lambda b: b.pop("notes"),
+    "too many notes": lambda b: b.update(notes=[note()] * (MAX_NOTES + 1)),
+    "long note": set_note(text="x" * (MAX_NOTE_CHARS + 1)),
+    "empty note": set_note(text=""),
+    "blank note": set_note(text="  \n\t \n"),
+    "note text not a string": set_note(text=12),
+    "note point of 3": set_note(point=[24.5, 58.0, 0]),
+    "note point string": set_note(point=["24.5", 58.0]),
+    "no time zone": set_note(created="2026-11-24T09:12:03.512"),
+    "edited no time zone": set_note(edited="2026-11-25T14:40:51"),
+    "date only": set_note(created="2026-11-24"),
+    "not a date": set_note(created="eile"),
+    "date a number": set_note(created=1764000000),
+    "no created": lambda b: b["notes"][0].pop("created"),
+    "no edited": lambda b: b["notes"][0].pop("edited"),
+    "extra note key": set_note(id=1),
+    "note stand": set_note(stand="14"),
     "no version": lambda b: b.pop("version"),
     "unknown scope": lambda b: b.update(scope="vald:Tõrva"),
     "bare prefix": lambda b: b.update(scope="ky:"),
@@ -178,6 +238,14 @@ def test_a_non_finite_point_in_a_multi_point_line_is_refused(literal: str) -> No
     body = changed(lambda b: b.update(lines=[line(4)]))
     body["lines"][0]["points"][2][0] = 1.25  # a marker to replace
     text = json.dumps(body).replace("1.25", literal, 1)
+    with pytest.raises(ValidationError):
+        Measurements.model_validate_json(text)
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_note_point_is_refused(literal: str) -> None:
+    text = json.dumps(valid()).replace("24.5132", literal, 1)
+    assert literal in text
     with pytest.raises(ValidationError):
         Measurements.model_validate_json(text)
 

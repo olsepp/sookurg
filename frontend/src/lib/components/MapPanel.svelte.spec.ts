@@ -12,8 +12,10 @@ import {
 	type Outline,
 	type OutlineOwner
 } from '#lib/map/measure.js';
+import { MAX_NOTES, type MapNote } from '#lib/map/notes.js';
 import type { NotificationCollection, NotificationGroup } from '#lib/map/notifications.js';
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
+import { toSaved } from '#lib/map/saved.js';
 import { MapSplit } from '#lib/map/split.svelte.js';
 import { MapState } from '#lib/map/state.svelte.js';
 import { fakeFetch, json } from '#lib/testing.js';
@@ -378,13 +380,14 @@ describe('MapPanel', () => {
 
 		const tools = page.getByRole('group', { name: 'Tööriist' });
 		const buttons = tools.getByRole('button');
-		await expect.element(buttons.nth(2)).toBeVisible();
+		await expect.element(buttons.nth(3)).toBeVisible();
 		expect(buttons.elements().map((b) => b.getAttribute('aria-label'))).toEqual([
 			'Vali',
 			'Mõõda kaugust',
-			'Mõõda pindala'
+			'Mõõda pindala',
+			'Lisa märge'
 		]);
-		expect(buttons.elements().map((b) => b.textContent?.trim())).toEqual(['', '', '']);
+		expect(buttons.elements().map((b) => b.textContent?.trim())).toEqual(['', '', '', '']);
 
 		const box = tools.element().getBoundingClientRect();
 		const mapBox = page.getByRole('region', { name: 'Kaart' }).element().getBoundingClientRect();
@@ -825,6 +828,215 @@ describe('MapPanel', () => {
 			height / 2 - (y - (y0 + y1) / 2) / resolution
 		];
 	}
+
+	describe('notes (spec 14)', () => {
+		/** The unit's square: the panel zooms to it on opening. */
+		const EXTENT = [26, 58, 26.002, 58.002];
+		// In the lower half of the unit: below the control box, apart on the screen.
+		const P: LonLat = [26.0006, 58.0004];
+		const Q: LonLat = [26.0014, 58.0004];
+		const R: LonLat = [26.001, 58.0011];
+		// Noon UTC: the same day in any time zone.
+		const CREATED = '2026-11-24T12:00:00.000Z';
+		const EDITED = '2026-11-25T12:00:00.000Z';
+
+		const region = () => page.getByRole('region', { name: 'Kaart' });
+		const noteButton = () => page.getByRole('button', { name: 'Lisa märge' });
+		const notePopup = () => page.getByRole('dialog', { name: 'Märge' });
+
+		/** A map of the unit with these notes, restored as from a saved chat. */
+		function withNotes(...notes: Omit<MapNote, 'id'>[]) {
+			const map = new MapState(noStands, noStands, nothingNear);
+			map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+			const saved = toSaved(
+				UNIT,
+				[],
+				[],
+				notes.map((note, id) => ({ id, ...note }))
+			);
+			map.restoreMeasurements(JSON.parse(JSON.stringify(saved)));
+			return map;
+		}
+
+		/** Where a note's marker is grabbed and clicked: on the pin's head, above its tip. */
+		function onMarker(point: LonLat) {
+			const [x, y] = pixelOf(point, EXTENT);
+			return { x, y: y - 22 };
+		}
+
+		const cursor = () => region().element().style.cursor;
+		const outwaitDoubleClick = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+		it('has a note button that places a draft with a click, then is back to "Vali"', async () => {
+			const map = withNotes();
+			await panel(map);
+			await expect
+				.element(noteButton())
+				.toHaveAttribute('title', 'Lisa märge: klõpsa kaardil kohta');
+			await noteButton().click();
+			await expect.element(noteButton()).toHaveAttribute('aria-pressed', 'true');
+			await expect
+				.element(page.getByText('Klõpsa kaardil kohta, kuhu märge lisada.'))
+				.toBeVisible();
+			expect(page.getByRole('checkbox', { name: 'Haaku piiridele' }).elements()).toHaveLength(0);
+
+			const [x, y] = pixelOf(P, EXTENT);
+			await region().hover({ position: { x, y } });
+			await expect.poll(cursor).toBe('crosshair');
+			await region().click({ position: { x, y } });
+			await expect.poll(() => map.draftNote).not.toBeNull();
+			expect(map.draftNote![0]).toBeCloseTo(P[0], 4);
+			expect(map.draftNote![1]).toBeCloseTo(P[1], 4);
+			await expect.element(noteButton()).toHaveAttribute('aria-pressed', 'false');
+			await expect
+				.element(page.getByRole('button', { name: 'Vali' }))
+				.toHaveAttribute('aria-pressed', 'true');
+			expect(map.notes).toEqual([]);
+		});
+
+		it('says when the notes are full, and places none then', async () => {
+			const notes = Array.from({ length: MAX_NOTES }, (_, i) => ({
+				point: P,
+				text: `${i}`,
+				created: CREATED,
+				edited: null
+			}));
+			const map = withNotes(...notes);
+			await panel(map);
+			await noteButton().click();
+			await expect
+				.element(page.getByText('Kõige rohkem 50 märget. Uue jaoks kustuta mõni.'))
+				.toBeVisible();
+			const [x, y] = pixelOf(Q, EXTENT);
+			await region().hover({ position: { x, y } });
+			await expect.poll(cursor).toBe('');
+			map.removeNote(map.notes[0].id);
+			await expect
+				.element(page.getByText('Klõpsa kaardil kohta, kuhu märge lisada.'))
+				.toBeVisible();
+		});
+
+		it('draws a marker per note and for the draft; a note is grabbed in any tool, the draft not', async () => {
+			const map = withNotes(
+				{ point: P, text: 'üks', created: CREATED, edited: EDITED },
+				{ point: Q, text: 'kaks', created: CREATED, edited: null }
+			);
+			map.placeNote(R);
+			await panel(map);
+
+			for (const point of [P, Q]) {
+				await region().hover({ position: onMarker(point) });
+				await expect.poll(cursor).toBe('grab');
+			}
+			await region().hover({ position: onMarker(R) });
+			await expect.poll(cursor).toBe('');
+			map.cancelDraftNote();
+
+			// Dragged in the area tool: moved, its dates kept, no corner placed.
+			await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+			const [before] = map.notes;
+			const { x, y } = onMarker(P);
+			await userEvent.dragAndDrop(region(), region(), {
+				sourcePosition: { x, y },
+				targetPosition: { x: x + 30, y: y + 20 }
+			});
+			// The tip keeps its distance to the pointer: 30 px right and 20 px down.
+			const [tipX, tipY] = pixelOf(P, EXTENT);
+			await expect.poll(() => map.notes[0].point[0]).toBeGreaterThan(P[0]);
+			const [movedX, movedY] = pixelOf(map.notes[0].point, EXTENT);
+			expect(movedX - tipX).toBeCloseTo(30, -0.5);
+			expect(movedY - tipY).toBeCloseTo(20, -0.5);
+			expect(map.notes[0]).toEqual({ ...before, point: map.notes[0].point });
+			expect(map.areaPoints).toEqual([]);
+			expect(map.tool).toBe('area');
+		});
+
+		it('opens the popup of a clicked marker with the text and the date, in any tool', async () => {
+			const map = withNotes(
+				{
+					point: P,
+					text: 'tormimurd, ~20 puud\nkevadel koristada',
+					created: CREATED,
+					edited: null
+				},
+				{ point: Q, text: 'kraav', created: CREATED, edited: EDITED }
+			);
+			await panel(map);
+			await region().click({ position: onMarker(P) });
+			await expect.element(notePopup()).toBeVisible();
+			const text = notePopup().getByText('tormimurd, ~20 puud', { exact: false });
+			await expect.element(text).toHaveClass(/whitespace-pre-wrap/);
+			// As written: the line break kept, nothing around it.
+			expect(text.element().textContent).toBe('tormimurd, ~20 puud\nkevadel koristada');
+			await expect.element(notePopup().getByText('24.11.2026', { exact: true })).toBeVisible();
+
+			// In the area tool too, and a click places no corner.
+			map.setTool('area');
+			await region().click({ position: onMarker(Q) });
+			await expect.element(notePopup().getByText('24.11.2026 · muudetud 25.11.2026')).toBeVisible();
+			await expect.element(notePopup()).toHaveTextContent(/kraav/);
+			expect(map.areaPoints).toEqual([]);
+
+			await userEvent.keyboard('{Escape}');
+			await expect.element(notePopup()).not.toBeInTheDocument();
+		});
+
+		it('"Kustuta" removes the note at once and closes the popup; "Muuda" closes it', async () => {
+			const map = withNotes(
+				{ point: P, text: 'üks', created: CREATED, edited: null },
+				{ point: Q, text: 'kaks', created: CREATED, edited: null }
+			);
+			await panel(map);
+			await region().click({ position: onMarker(P) });
+			await notePopup().getByRole('button', { name: 'Kustuta' }).click();
+			await expect.element(notePopup()).not.toBeInTheDocument();
+			expect(map.notes.map(({ text }) => text)).toEqual(['kaks']);
+
+			// OpenLayers counts the press on "Kustuta" too: a map click within 250 ms of it would
+			// be a double click.
+			await outwaitDoubleClick();
+			await region().click({ position: onMarker(Q) });
+			await notePopup().getByRole('button', { name: 'Muuda' }).click();
+			await expect.element(notePopup()).not.toBeInTheDocument();
+			expect(map.notes).toHaveLength(1);
+		});
+
+		it('a click on a stand while a note popup is open opens the stand popup instead', async () => {
+			const composition = {
+				cadastral_id: '21401:001:0123',
+				stand: '7',
+				area_ha: 0.58,
+				mean_age: 60,
+				inventory_date: '2020-05-01',
+				storeys: []
+			};
+			vi.stubGlobal('fetch', fakeFetch(json(200, composition)).fetchFn);
+			try {
+				const map = withNotes({ point: P, text: 'üks', created: CREATED, edited: null });
+				map.apply(event('stands', UNIT, collection(square(26, 58, { stand: '7' }))));
+				await panel(map);
+				await region().click({ position: onMarker(P) });
+				await expect.element(notePopup()).toBeVisible();
+
+				const [x, y] = pixelOf(Q, EXTENT);
+				await region().click({ position: { x, y } });
+				await expect.element(page.getByRole('dialog', { name: 'Eraldis 7' })).toBeVisible();
+				expect(notePopup().elements()).toHaveLength(0);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it('a scope switch closes the popup and drops the notes', async () => {
+			const map = withNotes({ point: P, text: 'üks', created: CREATED, edited: null });
+			await panel(map);
+			await region().click({ position: onMarker(P) });
+			await expect.element(notePopup()).toBeVisible();
+			map.apply(event('parcel', 'ky:10501:001:0003', collection(square(27, 59, {}))));
+			await expect.element(notePopup()).not.toBeInTheDocument();
+			expect(map.notes).toEqual([]);
+		});
+	});
 
 	it('ends a clicked line on the outline and picks the side clicked inside', async () => {
 		const map = new MapState(noStands, noStands, nothingNear);

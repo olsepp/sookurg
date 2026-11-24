@@ -16,7 +16,7 @@
 	import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 	import VectorSource from 'ol/source/Vector';
 	import XYZ from 'ol/source/XYZ';
-	import { Circle, Fill, RegularShape, Stroke, Style, Text } from 'ol/style';
+	import { Circle, Fill, Icon, RegularShape, Stroke, Style, Text } from 'ol/style';
 	import View from 'ol/View';
 	import { defaults as defaultControls } from 'ol/control/defaults';
 	import { easeOut } from 'ol/easing';
@@ -67,6 +67,7 @@
 		type NotificationProperties,
 		type NotificationStyle
 	} from '#lib/map/notifications.js';
+	import { MAX_NOTES, noteDate, type MapNote } from '#lib/map/notes.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import {
 		compositionFooter,
@@ -199,7 +200,8 @@
 			title: 'Mõõda kaugust: sirgjoon või murdjoon',
 			popup: true
 		},
-		{ id: 'area', label: 'Mõõda pindala', title: 'Mõõda ala pindala' }
+		{ id: 'area', label: 'Mõõda pindala', title: 'Mõõda ala pindala' },
+		{ id: 'note', label: 'Lisa märge', title: 'Lisa märge: klõpsa kaardil kohta' }
 	];
 
 	/** The distance button's menu rows (spec 12 §5.2). */
@@ -333,6 +335,15 @@
 		blocks: NotificationBlock[];
 		protection: string[];
 	} | null>(null);
+	/**
+	 * The note whose popup is open (spec 14 §6.2), by id; its marker is drawn larger. Null
+	 * when none is.
+	 */
+	let notePopup = $state<number | null>(null);
+	/** The note of the open note popup, as shown: where it is while it is dragged. */
+	const openNote = $derived<MapNote | null>(
+		notePopup === null ? null : (map.sketch.notes.find((note) => note.id === notePopup) ?? null)
+	);
 	/** Set once the map exists; the popup's overlay is attached to it. */
 	let olMap = $state.raw<OlMap | null>(null);
 	let popupOverlay: Overlay | null = null;
@@ -391,14 +402,41 @@
 		popupOverlay?.setPosition(coordinate);
 	}
 
+	/** Open the popup of the note `id`, at its marker. */
+	function openNotePopup(id: number) {
+		closePopup();
+		const note = map.sketch.notes.find((n) => n.id === id);
+		if (!note) return;
+		notePopup = id;
+		popupOverlay?.setOffset(NOTE_POPUP_OFFSET);
+		popupOverlay?.setPosition(fromLonLat(note.point));
+	}
+
+	/** "Kustuta" in the note popup: the note goes at once, no confirmation (spec 14 §6.4). */
+	function removeOpenNote() {
+		if (notePopup !== null) map.removeNote(notePopup);
+		closePopup();
+	}
+
+	/** "Muuda" in the note popup: it closes (the note box comes in spec 14 T7). */
+	function editOpenNote() {
+		closePopup();
+	}
+
 	function closePopup() {
 		popupRequest?.abort();
 		popupRequest = null;
 		popup = null;
 		protectionPopup = null;
 		notificationPopup = null;
+		notePopup = null;
 		popupOverlay?.setPosition(undefined);
+		popupOverlay?.setOffset(POPUP_OFFSET);
 	}
+
+	/** The popups' tip, above the clicked point; a note's above its pin (spec 14 §6.2). */
+	const POPUP_OFFSET = [0, -12];
+	const NOTE_POPUP_OFFSET = [0, -54];
 
 	/** Attachment: the popup element becomes an OpenLayers overlay once the map exists. */
 	function attachPopup(element: HTMLElement) {
@@ -407,7 +445,7 @@
 		const overlay = new Overlay({
 			element,
 			positioning: 'bottom-center',
-			offset: [0, -12],
+			offset: POPUP_OFFSET,
 			autoPan: { animation: { duration: 200 }, margin: 16 }
 		});
 		target.addOverlay(overlay);
@@ -428,6 +466,8 @@
 	const MEASURE_COLOR = '#c026d3';
 	/** A side that may not be added: it would cross another side. */
 	const BLOCKED_COLOR = '#dc2626';
+	/** The note markers (spec 14 §6.1): amber, which no other layer uses. */
+	const NOTE_COLOR = '#d97706';
 	/**
 	 * How close (px) a click must be to the first point to close an area, and to an outline's
 	 * corner or edge to snap onto it (spec 10 §5.1).
@@ -868,12 +908,38 @@
 		const draftSource = new VectorSource();
 		const draftLayer = new VectorLayer({ source: draftSource, style: measureStyle });
 
+		// The notes (spec 14 §6.1): a pin with its tip at the note's point, above everything
+		// else, whatever layers are ticked. The open note's (and the draft's) a bit larger.
+		const pin =
+			'<svg xmlns="http://www.w3.org/2000/svg" width="28" height="38" viewBox="0 0 28 38">' +
+			'<path d="M14 36.5S2.5 24.4 2.5 14a11.5 11.5 0 0 1 23 0C25.5 24.4 14 36.5 14 36.5Z" ' +
+			`fill="${NOTE_COLOR}" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/>` +
+			'<circle cx="14" cy="14" r="4.25" fill="#ffffff"/></svg>';
+		function pinStyle(scale: number): Style {
+			return new Style({
+				image: new Icon({
+					src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(pin)}`,
+					anchor: [0.5, 36.5 / 38], // the tip
+					scale
+				})
+			});
+		}
+		const notePin = pinStyle(1);
+		const openNotePin = pinStyle(1.25);
+		const noteSource = new VectorSource();
+		const noteLayer = new VectorLayer({
+			source: noteSource,
+			style: (feature) => (feature.get('large') ? openNotePin : notePin)
+		});
+
 		/** The pointer over the map (view projection); null while it is outside. */
 		let pointer: number[] | null = null;
 		/** Alt is held down: no snapping (spec 10 §5.4). */
 		let altHeld = false;
 		/** Where the dragged line end snapped to, for its ring; null when it didn't. */
 		let dragSnap: Snapped | null = null;
+		/** How far (view) the pointer was from the grabbed point: a pin's head, not its tip. */
+		let grabOffset = [0, 0];
 
 		/** Whether `coordinate` (view) is within `SNAP_PIXELS` of `other` on the screen. */
 		function near(coordinate: number[], other: LonLat): boolean {
@@ -1106,7 +1172,8 @@
 				highlightLayer,
 				markerLayer,
 				draftLayer,
-				measureLayer
+				measureLayer,
+				noteLayer
 			]
 		});
 
@@ -1237,6 +1304,22 @@
 			return handle ?? null;
 		}
 
+		/** The note whose marker is under `pixel`, if any; the draft's marker is none. */
+		function noteAt(pixel: Pixel): number | null {
+			const id = created.forEachFeatureAtPixel(
+				pixel,
+				(feature) => feature.get('note') as number | undefined,
+				{ hitTolerance: 2, layerFilter: (layer) => layer === noteLayer }
+			);
+			return id ?? null;
+		}
+
+		/** What a press at `pixel` grabs: a note's marker first (on top), then a measuring point. */
+		function grabAt(pixel: Pixel): PointHandle | null {
+			const note = noteAt(pixel);
+			return note !== null ? { kind: 'note', id: note } : handleAt(pixel);
+		}
+
 		/** `handle` is an end of a border area's drawn line: it slides along the outline. */
 		function slidesAlong(handle: PointHandle | undefined): boolean {
 			if (handle?.kind !== 'border') return false;
@@ -1249,7 +1332,9 @@
 
 		function cursorAt(pixel: Pixel | null): string {
 			if (map.drag) return 'grabbing';
-			if (pixel && handleAt(pixel)) return 'grab';
+			if (pixel && grabAt(pixel)) return 'grab';
+			// No crosshair once the notes are full: a click would do nothing.
+			if (map.tool === 'note') return map.canAddNote ? 'crosshair' : '';
 			if (map.tool === 'select') {
 				return pixel && (markerAt(pixel) || standAt(pixel)) ? 'pointer' : '';
 			}
@@ -1265,24 +1350,32 @@
 			return placing ? 'crosshair' : '';
 		}
 
-		// Measuring points can be grabbed and moved in every tool. Added after the default
-		// interactions, so it sees a press first and stops the map from panning with it.
+		// Measuring points and notes can be grabbed and moved in every tool. Added after the
+		// default interactions, so it sees a press first and stops the map from panning with it.
 		created.addInteraction(
 			new PointerInteraction({
 				handleDownEvent: (event) => {
 					if ((event.originalEvent as PointerEvent).button !== 0) return false;
-					const handle = handleAt(event.pixel);
+					const handle = grabAt(event.pixel);
 					if (!handle) return false;
 					dragSnap = null;
+					// A pin is grabbed anywhere on it: its tip keeps its distance to the pointer.
+					const note = handle.kind === 'note' && map.notes.find((n) => n.id === handle.id);
+					const tip = note ? fromLonLat(note.point) : event.coordinate;
+					grabOffset = [event.coordinate[0] - tip[0], event.coordinate[1] - tip[1]];
 					map.startDrag(handle);
 					return true;
 				},
 				handleDragEvent: (event) => {
 					hover = event.pixel;
 					if (map.tool !== 'select') pointer = event.coordinate;
-					// A border area's ends slide along its outline instead (spec 10 §6.5).
-					dragSnap = slidesAlong(map.drag?.handle) ? null : snapAt(event.coordinate, altKey(event));
-					map.dragTo(lonLat(dragSnap?.point ?? event.coordinate), dragSnap?.on ?? []);
+					// A border area's ends slide along its outline instead (spec 10 §6.5); a note
+					// isn't tied to an outline (spec 14 §6.5).
+					const free = slidesAlong(map.drag?.handle) || map.drag?.handle.kind === 'note';
+					const [x, y] = event.coordinate;
+					const at = [x - grabOffset[0], y - grabOffset[1]];
+					dragSnap = free ? null : snapAt(at, altKey(event));
+					map.dragTo(lonLat(dragSnap?.point ?? at), dragSnap?.on ?? []);
 				},
 				handleUpEvent: () => {
 					dragSnap = null;
@@ -1293,6 +1386,17 @@
 		);
 
 		created.on('singleclick', (event) => {
+			// A note's marker is on top, in any tool: its popup (spec 14 §6.6).
+			const note = noteAt(event.pixel);
+			if (note !== null) {
+				openNotePopup(note);
+				return;
+			}
+			if (map.tool === 'note') {
+				// Not on a measuring point: it is there to be grabbed. Not snapped.
+				if (!handleAt(event.pixel)) map.placeNote(lonLat(event.coordinate));
+				return;
+			}
 			if (map.tool === 'measure' || map.tool === 'path') {
 				// On the last point of a multi-point line: finish it (spec 12 §6.1).
 				if (onLastLinePoint(event.coordinate)) {
@@ -1528,6 +1632,30 @@
 					: corners.map((corner, i) => point(corner, { kind: 'drawing', index: i }))
 			);
 		});
+		$effect(() => {
+			noteSource.clear();
+			const open = notePopup;
+			noteSource.addFeatures(
+				map.sketch.notes.map(
+					({ id, point }) =>
+						new Feature({ geometry: new Point(fromLonLat(point)), note: id, large: id === open })
+				)
+			);
+			const draft = map.draftNote;
+			if (draft) {
+				noteSource.addFeature(new Feature({ geometry: new Point(fromLonLat(draft)), large: true }));
+			}
+		});
+		// The note popup follows its note while it is dragged, and closes when it is gone (a
+		// scope switch, a restore without it).
+		$effect(() => {
+			if (notePopup === null) return;
+			const note = openNote;
+			untrack(() => {
+				if (note) popupOverlay?.setPosition(fromLonLat(note.point));
+				else closePopup();
+			});
+		});
 		// What follows the pointer changes with the tool and the points too.
 		$effect(() => {
 			void map.tool;
@@ -1684,7 +1812,7 @@
 		else if (map.drag) map.cancelDrag();
 		else if (drawingLine) map.cancelLine();
 		else if (drawingArea) cancelArea();
-		else if (popup || protectionPopup || notificationPopup) closePopup();
+		else if (popup || protectionPopup || notificationPopup || notePopup !== null) closePopup();
 		else onclose();
 	}
 
@@ -2090,6 +2218,14 @@
 									Katkesta
 								</button>
 							</div>
+						{:else if map.tool === 'note'}
+							<p class="max-w-52 text-stone-600" aria-live="polite">
+								{#if map.canAddNote}
+									Klõpsa kaardil kohta, kuhu märge lisada.
+								{:else}
+									Kõige rohkem {MAX_NOTES} märget. Uue jaoks kustuta mõni.
+								{/if}
+							</p>
 						{:else if map.tool === 'area'}
 							<p
 								class={['max-w-52', refusal ? 'text-red-700' : 'text-stone-600']}
@@ -2132,7 +2268,8 @@
 								</div>
 							{/if}
 						{/if}
-						{#if map.tool !== 'select'}
+						<!-- A note isn't tied to an outline (spec 14 §2). -->
+						{#if map.tool !== 'select' && map.tool !== 'note'}
 							<label class="flex items-center gap-2" title="Alt-klahvi all hoides punkt ei haaku.">
 								<input type="checkbox" bind:checked={map.snapping} class={CHECKBOX_CLASS} />
 								Haaku piiridele
@@ -2492,13 +2629,19 @@
 								<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
 							{:else if id === 'line'}
 								{@render lineIcon(map.lineTool)}
-							{:else}
+							{:else if id === 'area'}
 								<path d="M5 8.5 12 4l7 5.5-2.5 9.5h-9L5 8.5Z" />
 								<circle cx="5" cy="8.5" r="1.6" fill="currentColor" />
 								<circle cx="12" cy="4" r="1.6" fill="currentColor" />
 								<circle cx="19" cy="9.5" r="1.6" fill="currentColor" />
 								<circle cx="16.5" cy="19" r="1.6" fill="currentColor" />
 								<circle cx="7.5" cy="19" r="1.6" fill="currentColor" />
+							{:else}
+								<!-- A map pin. -->
+								<path
+									d="M12 21.5s-6.75-6.4-6.75-11.75a6.75 6.75 0 0 1 13.5 0C18.75 15.1 12 21.5 12 21.5Z"
+								/>
+								<circle cx="12" cy="9.75" r="2.4" />
 							{/if}
 						</svg>
 					{/snippet}
@@ -2637,6 +2780,50 @@
 									</ul>
 								</section>
 							{/if}
+						</div>
+
+						<span
+							class="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b border-stone-200 bg-white"
+							aria-hidden="true"
+						></span>
+					</div>
+				{:else if openNote}
+					<!-- The note popup (spec 14 §6.2): the text and its dates. Editing is in the note
+					     box, so this has no text field. Its buttons listen themselves, as the
+					     overlay keeps clicks from reaching the page. -->
+					<div
+						in:pop
+						class="relative w-64 rounded-lg border border-stone-200 bg-white p-3 text-sm text-stone-700 shadow-lg"
+						role="dialog"
+						aria-label="Märge"
+					>
+						<button
+							type="button"
+							{@attach (button) => on(button, 'click', closePopup)}
+							aria-label="Sulge"
+							class="absolute top-1.5 right-1.5 rounded px-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+						>
+							✕
+						</button>
+						<p class="max-h-64 overflow-y-auto pr-6 break-words whitespace-pre-wrap text-stone-900">
+							{openNote.text}
+						</p>
+						<p class="mt-1 text-xs text-stone-500">{noteDate(openNote)}</p>
+						<div class="mt-2 flex gap-1.5 text-xs">
+							<button
+								type="button"
+								{@attach (button) => on(button, 'click', editOpenNote)}
+								class={BOX_BUTTON_CLASS}
+							>
+								Muuda
+							</button>
+							<button
+								type="button"
+								{@attach (button) => on(button, 'click', removeOpenNote)}
+								class={BOX_BUTTON_CLASS}
+							>
+								Kustuta
+							</button>
 						</div>
 
 						<span

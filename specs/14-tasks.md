@@ -178,7 +178,13 @@
   - `store.spec.ts`: a live scope switch with only notes on the map saves the empty set; a
     reopened chat restores its notes from `#latestMeasurements` and from the server's copy.
 
-### T5: The note tool and the markers in `MapPanel` (§5.1, §6.1, §6.5, §6.6) · *needs T4*
+### T5: The note tool and the markers in `MapPanel` (§5.1, §6.1, §6.5, §6.6) · *needs T4* · ✅ done
+> Committed together with T6. One `notePopup` id stands for both `openNote` (T5) and the
+> popup's state (T6): the open note's marker is drawn larger, and so is the draft's. The pin
+> is an SVG `Icon` (tip at the point); a pin is grabbed anywhere on it and keeps its distance
+> to the pointer while dragged, so it doesn't jump onto the cursor. "Haaku piiridele" is
+> hidden in the note tool. No test read the map's features yet, so the marker test checks
+> them through the cursor instead: `grab` over each note's marker, not over the draft's.
 - The tool bar: the fourth button (`id: 'note'` in `ToolButton` and `TOOLS`), with the pin
   icon, label and title of §5.1. `chooseTool` as for the other tools.
 - A click in the note tool (not on a marker or a measuring point) calls
@@ -206,7 +212,13 @@
   - the marker layer has one feature per note plus the draft (read it from the map's layers,
     as other tests read features).
 
-### T6: The note popup (§6.2, §6.4, §6.5) · *needs T5*
+### T6: The note popup (§6.2, §6.4, §6.5) · *needs T5* · ✅ done
+> The popup sits above the pin (its own overlay offset), has a ✕ like the other popups, and
+> its buttons listen with `on()` as the overlay keeps clicks from reaching the page. Escape
+> closes it. OpenLayers counts a press on a popup button towards a double click, so a map
+> click within 250 ms of it zooms instead (as for the other popups' ✕); the test waits it
+> out. 7 new panel tests, the tool bar test has 4 buttons (frontend: 544 passed, 462 node,
+> 82 browser).
 - In `MapPanel`, next to the other popups (no text field, so it works like them):
   - a `notePopup: number | null` state (the open note's id); `openNotePopup(id)` closes the
     others and puts the overlay at the note; `closePopup` closes it too. `openNote` (T5)

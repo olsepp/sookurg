@@ -133,7 +133,14 @@
     and `lib/history/api.spec.ts` that stand for what the frontend sends. Objects that stand
     for what the server returns may stay version 1 or 2 (spec 12 T3 did the same).
 
-### T4: Notes in `MapState` and `ChatStore` (§5.2, §6.4, §6.5, §7.3) · *needs T3*
+### T4: Notes in `MapState` and `ChatStore` (§5.2, §6.4, §6.5, §7.3) · *needs T3* · ✅ done
+> `now` is the constructor's fifth argument (no options object exists yet; no call had to
+> change). `#dropMeasurements` is split: `#dropLinesAndAreas` for "Eemalda kõik", which keeps
+> the notes and the draft. `editNote` returns true for an unchanged text (nothing happens);
+> `saveDraftNote` without a draft returns false. `MapPanel`'s `ToolButton` type gets `'note'`
+> so it compiles; the button is T5. The default clock's `new Date()` has an eslint-disable for
+> `prefer-svelte-reactivity` (read once, never kept). 15 new `state.spec.ts` tests, 3 new
+> `store.spec.ts` tests (frontend: 537 passed, 462 node, 75 browser).
 - `MapState`:
   - `MapTool` gets `'note'`;
   - `notes = $state<readonly MapNote[]>([])` and `draftNote = $state<LonLat | null>(null)`;

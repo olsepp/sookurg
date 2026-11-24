@@ -338,9 +338,9 @@ describe('MapPanel', () => {
 		const map = new MapState(noStands, noStands, nothingNear);
 		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
 		await panel(map);
-		const error = page.getByText('Mõõtmisi ei õnnestunud salvestada.');
+		const error = page.getByText('Mõõtmisi ja märkmeid ei õnnestunud salvestada.');
 
-		map.measurementsSaveError = 'Mõõtmisi ei õnnestunud salvestada.';
+		map.measurementsSaveError = 'Mõõtmisi ja märkmeid ei õnnestunud salvestada.';
 		await expect.element(error).toBeVisible(); // in the select tool, with nothing measured
 		await expect.element(error).toHaveClass(/text-red-700/);
 

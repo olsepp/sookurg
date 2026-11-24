@@ -12,6 +12,7 @@ import {
 	type LonLat,
 	type Outline
 } from './measure';
+import { MAX_NOTES } from './notes';
 import type { NotificationCollection, NotificationGroup } from './notifications';
 import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
@@ -1855,6 +1856,257 @@ describe('MapState saving measurements (spec 11)', () => {
 		expect(map.fitTarget).toBe('parcel');
 		expect(map.tool).toBe('measure');
 		expect(map.linePoints).toEqual([SE]);
+	});
+});
+
+// --- Notes (spec 14) -------------------------------------------------------------------
+
+describe('MapState notes (spec 14)', () => {
+	const P: LonLat = [26.005, 58.005];
+	const Q: LonLat = [26.007, 58.003];
+	const CREATED = '2026-11-24T09:12:03.512Z';
+	const EDITED = '2026-11-25T14:40:51.008Z';
+
+	/** A map with unit A, a clock the test sets and a count of the callback's calls. */
+	function noting(scope = A) {
+		let calls = 0;
+		let time = CREATED;
+		const fake = fakeFetchStands();
+		const map = new MapState(
+			fake.fetchStands,
+			undefined,
+			quiet,
+			() => calls++,
+			() => new Date(time)
+		);
+		map.apply(event('parcel', scope));
+		return {
+			map,
+			calls: () => calls,
+			setTime: (iso: string) => {
+				time = iso;
+			}
+		};
+	}
+
+	function addNote(map: MapState, text = 'tormimurd', at = P) {
+		map.placeNote(at);
+		expect(map.saveDraftNote(text)).toBe(true);
+		return map.notes[map.notes.length - 1];
+	}
+
+	it('places the draft and goes back to "Vali", saving nothing', () => {
+		const { map, calls } = noting();
+		map.setTool('note');
+		map.placeNote(P);
+		expect(map.draftNote).toEqual(P);
+		expect(map.tool).toBe('select');
+		expect(map.notes).toEqual([]);
+		expect(calls()).toBe(0);
+		// Another place replaces the draft.
+		map.placeNote(Q);
+		expect(map.draftNote).toEqual(Q);
+	});
+
+	it('places nothing with MAX_NOTES notes', () => {
+		const { map } = noting();
+		for (let i = 0; i < MAX_NOTES; i++) addNote(map, `${i}`);
+		expect(map.notes).toHaveLength(MAX_NOTES);
+		expect(map.canAddNote).toBe(false);
+		map.setTool('note');
+		map.placeNote(P);
+		expect(map.draftNote).toBeNull();
+		expect(map.tool).toBe('note');
+	});
+
+	it('keeps the draft for a blank text', () => {
+		const { map, calls } = noting();
+		map.placeNote(P);
+		expect(map.saveDraftNote('  \n ')).toBe(false);
+		expect(map.saveDraftNote('x'.repeat(501))).toBe(false);
+		expect(map.draftNote).toEqual(P);
+		expect(map.notes).toEqual([]);
+		expect(calls()).toBe(0);
+	});
+
+	it('adds a written draft, trimmed, dated by the clock, and saves', () => {
+		const { map, calls } = noting();
+		map.placeNote(P);
+		expect(map.saveDraftNote('  tormimurd, ~20 puud\nkevadel koristada \n')).toBe(true);
+		expect(map.draftNote).toBeNull();
+		expect(map.notes).toEqual([
+			{
+				id: expect.any(Number),
+				point: P,
+				text: 'tormimurd, ~20 puud\nkevadel koristada',
+				created: CREATED,
+				edited: null
+			}
+		]);
+		expect(calls()).toBe(1);
+		// Without a draft there is nothing to save.
+		expect(map.saveDraftNote('teine')).toBe(false);
+		expect(map.notes).toHaveLength(1);
+	});
+
+	it('drops a cancelled draft without saving', () => {
+		const { map, calls } = noting();
+		map.placeNote(P);
+		map.cancelDraftNote();
+		expect(map.draftNote).toBeNull();
+		expect(calls()).toBe(0);
+	});
+
+	it('gives notes ids apart from the lines and areas', () => {
+		const { map } = noting();
+		map.setTool('measure');
+		map.addLinePoint(P);
+		map.addLinePoint(Q);
+		const note = addNote(map);
+		expect(note.id).not.toBe(map.measurements[0].id);
+	});
+
+	it('edits a note: a new text sets edited and saves, the same text does nothing', () => {
+		const { map, calls, setTime } = noting();
+		const note = addNote(map);
+		setTime(EDITED);
+		expect(map.editNote(note.id, ' tormimurd ')).toBe(true);
+		expect(map.notes[0]).toBe(note);
+		expect(calls()).toBe(1);
+
+		expect(map.editNote(note.id, 'tormimurd\nkevadel koristada')).toBe(true);
+		expect(map.notes[0]).toEqual({
+			...note,
+			text: 'tormimurd\nkevadel koristada',
+			created: CREATED,
+			edited: EDITED
+		});
+		expect(calls()).toBe(2);
+
+		expect(map.editNote(note.id, '   ')).toBe(false);
+		expect(map.editNote(note.id + 100, 'teine')).toBe(false);
+		expect(map.notes[0].text).toBe('tormimurd\nkevadel koristada');
+		expect(calls()).toBe(2);
+	});
+
+	it('removes a note and saves', () => {
+		const { map, calls } = noting();
+		const first = addNote(map, 'üks');
+		const second = addNote(map, 'kaks', Q);
+		map.removeNote(first.id);
+		expect(map.notes).toEqual([second]);
+		expect(calls()).toBe(3);
+		map.removeNote(first.id); // already gone
+		expect(calls()).toBe(3);
+	});
+
+	it('drags a note: it follows the pointer, moves on the drop, keeps edited, saves once', () => {
+		const { map, calls, setTime } = noting();
+		const note = addNote(map);
+		setTime(EDITED);
+		map.editNote(note.id, 'muudetud');
+		const before = map.notes[0];
+		setTime('2026-11-26T10:00:00.000Z');
+
+		map.setTool('area'); // in any tool
+		map.startDrag({ kind: 'note', id: note.id });
+		map.dragTo(Q);
+		expect(map.sketch.notes[0].point).toEqual(Q);
+		expect(map.notes[0].point).toEqual(P);
+		expect(calls()).toBe(2);
+		expect(map.endDrag()).toBe(true);
+		expect(map.notes[0]).toEqual({ ...before, point: Q });
+		expect(calls()).toBe(3);
+
+		// Escape puts it back.
+		map.startDrag({ kind: 'note', id: note.id });
+		map.dragTo(P);
+		map.cancelDrag();
+		expect(map.notes[0].point).toEqual(Q);
+		expect(calls()).toBe(3);
+	});
+
+	it('never tells of apply, clear or restoring', () => {
+		const { map: before } = noting();
+		addNote(before);
+		const saved = before.savedMeasurements();
+
+		const { map, calls } = noting();
+		map.restoreMeasurements(saved);
+		map.apply(event('stands', A));
+		map.apply(event('parcel', B));
+		map.clear();
+		expect(calls()).toBe(0);
+	});
+
+	it('drops the notes and the draft on a scope switch and on clear()', () => {
+		const { map } = noting();
+		addNote(map);
+		map.placeNote(Q);
+		map.apply(event('parcel', B));
+		expect(map.notes).toEqual([]);
+		expect(map.draftNote).toBeNull();
+
+		addNote(map);
+		map.placeNote(Q);
+		map.clear();
+		expect(map.notes).toEqual([]);
+		expect(map.draftNote).toBeNull();
+	});
+
+	it('keeps the notes and the draft while the scope stays', () => {
+		const { map } = noting();
+		addNote(map);
+		map.placeNote(Q);
+		map.apply(event('stands', A));
+		map.setTool('measure');
+		expect(map.notes).toHaveLength(1);
+		expect(map.draftNote).toEqual(Q);
+	});
+
+	it('"Eemalda kõik" keeps the notes, and saves only when lines or areas went', () => {
+		const { map, calls } = noting();
+		const note = addNote(map);
+		map.clearMeasurements();
+		expect(calls()).toBe(1);
+		expect(map.notes).toEqual([note]);
+
+		map.setTool('measure');
+		map.addLinePoint(P);
+		map.addLinePoint(Q);
+		map.clearMeasurements();
+		expect(map.measurements).toEqual([]);
+		expect(map.notes).toEqual([note]);
+		expect(calls()).toBe(3);
+	});
+
+	it('saves the notes with the measurements, not the draft, and restores them', () => {
+		const { map: before, setTime } = noting();
+		addNote(before, 'tormimurd\nkevadel koristada');
+		const second = addNote(before, 'kraav', Q);
+		setTime(EDITED);
+		before.editNote(second.id, 'kraav kinni');
+		before.placeNote(P);
+		const saved = JSON.parse(JSON.stringify(before.savedMeasurements()));
+		expect(saved.notes).toHaveLength(2);
+
+		const { map } = noting();
+		addNote(map, 'replaced');
+		map.placeNote(Q);
+		map.restoreMeasurements(saved);
+		const withoutIds = (notes: typeof map.notes) => notes.map((n) => ({ ...n, id: undefined }));
+		expect(withoutIds(map.notes)).toEqual(withoutIds(before.notes));
+		expect(map.draftNote).toEqual(Q); // the draft is left alone
+		expect(new Set(map.notes.map(({ id }) => id)).size).toBe(2);
+	});
+
+	it('restores no notes in another scope', () => {
+		const { map: before } = noting();
+		addNote(before);
+		const saved = before.savedMeasurements();
+		const { map } = noting(B);
+		map.restoreMeasurements(saved);
+		expect(map.notes).toEqual([]);
 	});
 });
 

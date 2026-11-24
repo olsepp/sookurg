@@ -33,6 +33,7 @@ import {
 	type Sketch,
 	type ViewCoordinate
 } from './measure';
+import { MAX_NOTES, noteText, type MapNote } from './notes';
 import type { NotificationCollection } from './notifications';
 import { anyOverlaps, type ProtectionCollection } from './protection';
 import { fromSaved, toSaved, type SavedMeasurements } from './saved';
@@ -109,9 +110,10 @@ interface LandFetch<T> {
 
 /**
  * What a click on the map does: the usual (`select`: popups, markers), measuring a straight
- * line (`measure`), a line through several points (`path`, spec 12) or an area (`area`).
+ * line (`measure`), a line through several points (`path`, spec 12), an area (`area`), or
+ * placing one note (`note`, spec 14).
  */
-export type MapTool = 'select' | 'measure' | 'path' | 'area';
+export type MapTool = 'select' | 'measure' | 'path' | 'area' | 'note';
 
 /** The two line tools behind the distance button (spec 12 §5.1). */
 export type LineTool = 'measure' | 'path';
@@ -262,12 +264,22 @@ export class MapState {
 	 * they stay listed and saved, but can't be grabbed. Not saved; a new line or area shows.
 	 */
 	readonly hidden = new SvelteSet<number>();
-	/** The measuring point being dragged, if any. Changes nothing until it is dropped. */
+	/**
+	 * The notes on the map (spec 14), oldest first, at most `MAX_NOTES`. Saved with the
+	 * measurements and dropped with them by a scope switch, but not by "Eemalda kõik".
+	 */
+	notes = $state.raw<readonly MapNote[]>([]);
+	/**
+	 * Where the note being written was placed, before its text is saved (spec 14 §5.2); null
+	 * when none is. Never saved.
+	 */
+	draftNote = $state.raw<LonLat | null>(null);
+	/** The measuring point or note being dragged, if any. Changes nothing until it is dropped. */
 	drag = $state.raw<PointDrag | null>(null);
 	/**
-	 * Why the finished lines and areas couldn't be saved with the chat (spec 11 §6.4), e.g.
-	 * "Mõõtmisi ei õnnestunud salvestada."; null when they could, or nothing was saved. Set
-	 * by the chat store.
+	 * Why the finished lines, areas and notes couldn't be saved with the chat (spec 11 §6.4),
+	 * e.g. "Mõõtmisi ja märkmeid ei õnnestunud salvestada."; null when they could, or nothing
+	 * was saved. Set by the chat store.
 	 */
 	measurementsSaveError = $state<string | null>(null);
 
@@ -286,9 +298,10 @@ export class MapState {
 	readonly #notifications = new LandLayer<NotificationCollection>();
 	/** The running checkbox request, if any. */
 	#request: AbortController | null = null;
-	/** The next id of a line or an area (one counter for both, so restoring can share it). */
+	/** The next id of a line, an area or a note (one counter, so restoring can share it). */
 	#nextId = 1;
 	readonly #onMeasurementsChange: () => void;
+	readonly #now: () => Date;
 
 	constructor(
 		fetchStands: FetchStands = fetchStandsFromBackend,
@@ -300,12 +313,18 @@ export class MapState {
 			propertyNotifications = fetchPropertyNotificationsFromBackend
 		}: LandFetchers = {},
 		/**
-		 * Called after the user changed the finished lines or areas (spec 11 §6.1), so they can
-		 * be saved; never by `apply()`, `clear()`, a scope switch or `restoreMeasurements()`.
+		 * Called after the user changed the finished lines, areas or notes (spec 11 §6.1, spec
+		 * 14 §7.3), so they can be saved; never by `apply()`, `clear()`, a scope switch,
+		 * `restoreMeasurements()`, placing a note or dropping its draft.
 		 */
-		onMeasurementsChange: () => void = () => {}
+		onMeasurementsChange: () => void = () => {},
+		/** The clock for a note's dates. */
+		// Only read once for its ISO string, never kept or changed: no SvelteDate needed.
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity
+		now: () => Date = () => new Date()
 	) {
 		this.#onMeasurementsChange = onMeasurementsChange;
+		this.#now = now;
 		this.#fetchStands = fetchStands;
 		this.#fetchPropertyStands = fetchPropertyStands;
 		this.#fetchProtection = { unit, property };
@@ -481,7 +500,7 @@ export class MapState {
 
 	/**
 	 * A tool button. Leaving a measuring tool drops the line or area being drawn, a switch
-	 * between the two line tools too.
+	 * between the two line tools too. The draft note stays: it is placed in `select`.
 	 */
 	setTool(tool: MapTool): void {
 		if (tool !== this.tool) this.linePoints = [];
@@ -692,9 +711,74 @@ export class MapState {
 		return true;
 	}
 
+	/** Another note can be placed: fewer than `MAX_NOTES` are on the map. */
+	get canAddNote(): boolean {
+		return this.notes.length < MAX_NOTES;
+	}
+
 	/**
-	 * A measuring point was grabbed. Not a corner of the area being drawn while a side is
-	 * being chosen: the sides would no longer fit the line.
+	 * A click in the note tool (spec 14 §5.2): the draft is placed at `point` and the tool goes
+	 * back to `select`. Nothing when `MAX_NOTES` notes are on the map. A draft already there
+	 * is replaced. Saves nothing: the note has no text yet.
+	 */
+	placeNote(point: LonLat): void {
+		if (!this.canAddNote) return;
+		this.draftNote = point;
+		this.setTool('select');
+	}
+
+	/**
+	 * "Salvesta" for the draft: with a text that isn't blank (or too long), the note is added
+	 * with its ends trimmed, the draft is gone and the change saved; returns true. Otherwise
+	 * false, and the draft stays.
+	 */
+	saveDraftNote(raw: string): boolean {
+		const point = this.draftNote;
+		const text = noteText(raw);
+		if (point === null || text === null || !this.canAddNote) return false;
+		const note = { id: this.#nextId++, point, text, created: this.#isoNow(), edited: null };
+		this.notes = [...this.notes, note];
+		this.draftNote = null;
+		this.#onMeasurementsChange();
+		return true;
+	}
+
+	/** "Loobu", Escape or a blank text on the dim layer: the draft is dropped, nothing saved. */
+	cancelDraftNote(): void {
+		this.draftNote = null;
+	}
+
+	/**
+	 * "Salvesta" for an existing note: a new text that isn't blank sets `edited` and is saved.
+	 * Returns false for a blank text or a missing note (nothing changes); true otherwise, also
+	 * when the text is the same (then nothing changes).
+	 */
+	editNote(id: number, raw: string): boolean {
+		const note = this.notes.find((n) => n.id === id);
+		const text = noteText(raw);
+		if (!note || text === null) return false;
+		if (text === note.text) return true;
+		const edited = { ...note, text, edited: this.#isoNow() };
+		this.notes = this.notes.map((n) => (n === note ? edited : n));
+		this.#onMeasurementsChange();
+		return true;
+	}
+
+	/** "Kustuta" in a note's popup: gone at once, and saved. */
+	removeNote(id: number): void {
+		const notes = this.notes.filter((note) => note.id !== id);
+		if (notes.length === this.notes.length) return;
+		this.notes = notes;
+		this.#onMeasurementsChange();
+	}
+
+	#isoNow(): string {
+		return this.#now().toISOString();
+	}
+
+	/**
+	 * A measuring point or a note was grabbed. Not a corner of the area being drawn while a
+	 * side is being chosen: the sides would no longer fit the line.
 	 */
 	startDrag(handle: PointHandle): void {
 		if (handle.kind === 'drawing' && this.areaChoice !== null) return;
@@ -708,8 +792,8 @@ export class MapState {
 
 	/**
 	 * The grabbed point was dropped: it stays where it is, unless that makes an area's sides
-	 * cross; then it goes back (returns false). A moved point of a finished line or area is a
-	 * change to save.
+	 * cross; then it goes back (returns false). A moved point of a finished line or area, or a
+	 * moved note, is a change to save.
 	 */
 	endDrag(): boolean {
 		const moved = this.#dragged;
@@ -721,13 +805,16 @@ export class MapState {
 			measurements: this.measurements,
 			linePoints: this.linePoints,
 			areas: this.areas,
-			areaPoints: this.areaPoints
+			areaPoints: this.areaPoints,
+			notes: this.notes
 		} = moved.sketch);
 		// The first corner of the area being drawn: where it lies now.
 		if (drag.handle.kind === 'drawing' && drag.handle.index === 0) this.areaStartOn = drag.on;
 		// Not `lineDrawing` or `drawing`: the line or area being drawn isn't saved.
 		const { kind } = drag.handle;
-		if (kind === 'line' || kind === 'area' || kind === 'border') this.#onMeasurementsChange();
+		if (kind === 'line' || kind === 'area' || kind === 'border' || kind === 'note') {
+			this.#onMeasurementsChange();
+		}
 		return true;
 	}
 
@@ -783,26 +870,30 @@ export class MapState {
 		if (on) for (const { id } of [...this.measurements, ...this.areas]) this.hidden.add(id);
 	}
 
-	/** "Eemalda kõik": every line and area, and the one being drawn. */
+	/**
+	 * "Eemalda kõik": every line and area, and the one being drawn. The notes stay (spec 14
+	 * §7.3): they go one by one.
+	 */
 	clearMeasurements(): void {
 		const had = this.measurements.length > 0 || this.areas.length > 0;
-		this.#dropMeasurements();
+		this.#dropLinesAndAreas();
 		if (had) this.#onMeasurementsChange();
 	}
 
 	/**
-	 * The finished lines and areas as stored with the chat (spec 11 §4.1); null without a
-	 * scope.
+	 * The finished lines and areas and the notes as stored with the chat (spec 11 §4.1, spec
+	 * 14 §7.1); null without a scope. The draft note isn't stored.
 	 */
 	savedMeasurements(): SavedMeasurements | null {
 		if (this.scope === null) return null;
-		return toSaved(this.scope, this.measurements, this.areas, []); // the notes come in spec 14 T4
+		return toSaved(this.scope, this.measurements, this.areas, this.notes);
 	}
 
 	/**
-	 * Show the stored lines and areas `raw` (unchecked), measured again, in place of the
-	 * finished ones; only when they were measured in the scope the map shows. Leaves the zoom,
-	 * `unseen`, the tool and the work in progress alone, and saves nothing.
+	 * Show the stored lines, areas and notes `raw` (unchecked), the lines and areas measured
+	 * again, in place of the finished ones; only when they were measured in the scope the map
+	 * shows. Leaves the zoom, `unseen`, the tool, the work in progress and the draft note
+	 * alone, and saves nothing.
 	 */
 	restoreMeasurements(raw: unknown): void {
 		if (this.scope === null || (raw as SavedMeasurements | null)?.scope !== this.scope) return;
@@ -810,11 +901,19 @@ export class MapState {
 		if (restored === null) return;
 		this.measurements = restored.measurements;
 		this.areas = restored.areas;
+		this.notes = restored.notes;
 		this.hidden.clear();
 	}
 
-	/** Every line and area, and the one being drawn, without saving. */
+	/** Every line, area and note, the one being drawn and the draft note, without saving. */
 	#dropMeasurements(): void {
+		this.#dropLinesAndAreas();
+		this.notes = [];
+		this.draftNote = null;
+	}
+
+	/** Every line and area, and the one being drawn, without saving. */
+	#dropLinesAndAreas(): void {
 		this.measurements = [];
 		this.linePoints = [];
 		this.areas = [];
@@ -838,7 +937,7 @@ export class MapState {
 			linePoints: this.linePoints,
 			areas: this.areas,
 			areaPoints: this.areaPoints,
-			notes: [] // the notes come in spec 14 T4
+			notes: this.notes
 		};
 	}
 

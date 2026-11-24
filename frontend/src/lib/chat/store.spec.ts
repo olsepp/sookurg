@@ -923,6 +923,76 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(chat.map.measurements).toEqual([]); // the empty set wins
 	});
 
+	/** Place a note at `at` with `text`. */
+	function note(chat: ChatStore, text = 'tormimurd', at = P1) {
+		chat.map.placeNote(at);
+		expect(chat.map.saveDraftNote(text)).toBe(true);
+	}
+
+	const notes = (chat: ChatStore) => chat.map.notes.map(({ text }) => text);
+
+	it('saves the empty set when a live answer switches the scope with only notes', async () => {
+		const { streamChat } = fakeStreamChat(
+			[conversation(), liveMap('parcel', UNIT_B), { type: 'text', delta: 'B.' }],
+			[conversation(), liveMap('parcel', PARCEL), { type: 'text', delta: 'A.' }]
+		);
+		const { chat, saves } = savedChat(null, streamChat);
+		await chat.open(ID);
+		note(chat);
+		expect(saves).toHaveLength(1);
+		expect(saves[0].measurements).toMatchObject({ lines: [], areas: [], notes: [{ point: P1 }] });
+		saves[0].resolve();
+
+		await chat.send('Räägi katastriüksusest 10501:001:0003');
+		expect(chat.map.notes).toEqual([]);
+		expect(saves).toHaveLength(2);
+		expect(saves[1].measurements).toEqual({
+			version: 3,
+			scope: `ky:${UNIT_B}`,
+			lines: [],
+			areas: [],
+			notes: []
+		});
+		saves[1].resolve();
+		await chat.send('Ja 21401:001:0123?');
+		await settle();
+		expect(saves).toHaveLength(2); // nothing was on the map
+	});
+
+	it('restores the notes of a reopened chat from its latest set', async () => {
+		const { chat, saves } = savedChat();
+		await chat.open(ID);
+		note(chat, 'üks');
+		note(chat, 'kaks', P2);
+		await chat.open(OTHER);
+		expect(chat.map.notes).toEqual([]);
+		await chat.open(ID); // the server's copy is still null: the saves wait
+		expect(notes(chat)).toEqual(['üks', 'kaks']);
+		expect(saves).toHaveLength(1);
+	});
+
+	it("restores the notes from the server's copy in a fresh store", async () => {
+		const server = toSaved(
+			`ky:${PARCEL}`,
+			[],
+			[],
+			[
+				{
+					id: 1,
+					point: P1,
+					text: 'tormimurd\nkevadel',
+					created: '2026-11-24T09:12:03.512Z',
+					edited: null
+				}
+			]
+		);
+		const { chat, saves } = savedChat(JSON.parse(JSON.stringify(server)));
+		await chat.open(ID);
+		expect(notes(chat)).toEqual(['tormimurd\nkevadel']);
+		expect(chat.map.notes[0].point).toEqual(P1);
+		expect(saves).toEqual([]);
+	});
+
 	it('restores from the server in a fresh store, and saves nothing on opening', async () => {
 		const line = { ...makeLine(1, [P1, P2]), meters: 0 };
 		const server = toSaved(`ky:${PARCEL}`, [line], [], []);

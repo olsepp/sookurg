@@ -188,7 +188,7 @@
 	 * The tool bar's buttons (not `MapTool`s): `line` is the distance button, which opens the
 	 * menu of the two line tools (spec 12 §5).
 	 */
-	type ToolButton = 'select' | 'line' | 'area';
+	type ToolButton = 'select' | 'line' | 'area' | 'note';
 
 	/** The tool buttons, in order: icons, with `label` as their name and `title` as tooltip. */
 	const TOOLS: { id: ToolButton; label: string; title: string; popup?: boolean }[] = [

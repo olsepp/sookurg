@@ -43,7 +43,7 @@ export type ChatHistoryApi = Pick<
 >;
 
 /** Shown in the map panel when the measurements couldn't be saved (spec 11 §6.4). */
-export const MSG_MEASUREMENTS_NOT_SAVED = 'Mõõtmisi ei õnnestunud salvestada.';
+export const MSG_MEASUREMENTS_NOT_SAVED = 'Mõõtmisi ja märkmeid ei õnnestunud salvestada.';
 
 export interface ChatStoreOptions {
 	streamChat?: StreamChat;
@@ -185,9 +185,11 @@ export class ChatStore {
 				} else if (event.type === 'map') {
 					if (current) {
 						const scope = this.map.scope;
-						const measured = this.map.measurements.length > 0 || this.map.areas.length > 0;
+						const { measurements, areas, notes } = this.map;
+						const measured = measurements.length > 0 || areas.length > 0 || notes.length > 0;
 						this.map.apply(event);
-						// The answer switched the scope, which dropped the measurements: none now.
+						// The answer switched the scope, which dropped the measurements and the
+						// notes: none now.
 						if (measured && this.map.scope !== scope) this.#saveMeasurements();
 						if (event.layer === 'stands') reply.standsScope = event.scope;
 					}

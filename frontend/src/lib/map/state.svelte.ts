@@ -37,6 +37,7 @@ import { MAX_NOTES, noteText, type MapNote } from './notes';
 import type { NotificationCollection } from './notifications';
 import { anyOverlaps, type ProtectionCollection } from './protection';
 import { fromSaved, toSaved, type SavedMeasurements } from './saved';
+import { addFix, MAX_TRACK_POINTS, simplifyTrack, UNDO_TRACK_MS, type TrackPoint } from './track';
 
 /** A measuring point being dragged; `to` is null until the pointer has moved. */
 export interface PointDrag {
@@ -234,8 +235,39 @@ export class MapState {
 	 * closed and in the select tool; gone when the scope switches or the user removes them.
 	 */
 	measurements = $state.raw<readonly Measurement[]>([]);
-	/** The points of the line being drawn, by either line tool; empty when none is. */
+	/**
+	 * The points of the line being drawn, by either line tool; empty when none is. While a
+	 * track records, the track's points (so the panel draws it as the line being drawn).
+	 */
 	linePoints = $state.raw<readonly LonLat[]>([]);
+	/**
+	 * The "GPS" toggle of the measuring tools (spec 15 §6.1). Kept while the page is open,
+	 * through scope switches and new conversations, like `snapping`; never stored.
+	 */
+	gpsMode = $state(false);
+	/**
+	 * "Rada" (true) or "Punktid" in the multi-point line tool's GPS mode (spec 15 §7.2). Kept
+	 * like `gpsMode`.
+	 */
+	gpsTrack = $state(false);
+	/** The raw track being recorded (spec 15 §7.2), oldest first; empty when none is. */
+	get track(): readonly TrackPoint[] {
+		return this.#track;
+	}
+	/**
+	 * A track is being recorded: from `startTrack()` until it is finished or dropped, paused
+	 * included. The app is locked to the map meanwhile (spec 15 §7.4).
+	 */
+	get recording(): boolean {
+		return this.#recording;
+	}
+	/** "Peata": the recording track ignores the automatic fixes until `resumeTrack()`. */
+	get paused(): boolean {
+		return this.#paused;
+	}
+	#track = $state.raw<readonly TrackPoint[]>([]);
+	#recording = $state(false);
+	#paused = $state(false);
 	/**
 	 * The finished areas, oldest first, at most `MAX_AREAS`. Kept and dropped like
 	 * `measurements`.
@@ -318,7 +350,7 @@ export class MapState {
 		 * `restoreMeasurements()`, placing a note or dropping its draft.
 		 */
 		onMeasurementsChange: () => void = () => {},
-		/** The clock for a note's dates. */
+		/** The clock for a note's dates and a track's point times. */
 		// Only read once for its ISO string, never kept or changed: no SvelteDate needed.
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity
 		now: () => Date = () => new Date()
@@ -503,7 +535,10 @@ export class MapState {
 	 * between the two line tools too. The draft note stays: it is placed in `select`.
 	 */
 	setTool(tool: MapTool): void {
-		if (tool !== this.tool) this.linePoints = [];
+		if (tool !== this.tool) {
+			this.linePoints = [];
+			this.#stopTrack();
+		}
 		this.tool = tool;
 		if (tool !== 'area') this.#resetArea();
 	}
@@ -518,9 +553,14 @@ export class MapState {
 	 * A click in a line tool. Straight line (`measure`): the start of a new line, or the end
 	 * of the line being drawn. Multi-point line (`path`): the start, or the next point;
 	 * nothing once the line has `MAX_LINE_POINTS`. A start is ignored while
-	 * `MAX_MEASUREMENTS` lines are finished.
+	 * `MAX_MEASUREMENTS` lines are finished. While a track records, a pinned track point
+	 * (as "Lisa punkt siia").
 	 */
 	addLinePoint(point: LonLat): void {
+		if (this.#recording) {
+			this.addTrackFix(point, { manual: true });
+			return;
+		}
 		const points = this.linePoints;
 		if (points.length === 0) {
 			if (this.canStartMeasurement) this.linePoints = [point];
@@ -540,11 +580,15 @@ export class MapState {
 
 	/**
 	 * A click on the last point, Enter or "Lõpeta": the multi-point line being drawn is
-	 * finished. Ignored (returns false) unless `canFinishLine`.
+	 * finished. Ignored (returns false) unless `canFinishLine`. A track is simplified to at
+	 * most `MAX_LINE_POINTS` points, keeping its ends and pinned points (spec 15 §7.3), and
+	 * stops recording.
 	 */
 	finishLine(): boolean {
 		if (!this.canFinishLine) return false;
-		this.#addLine(this.linePoints);
+		const points = this.#recording ? simplifyTrack(this.#track, MAX_LINE_POINTS) : this.linePoints;
+		this.#stopTrack();
+		this.#addLine(points);
 		return true;
 	}
 
@@ -554,14 +598,111 @@ export class MapState {
 		this.#onMeasurementsChange();
 	}
 
-	/** Backspace or "Võta tagasi" while a line is being drawn: drop its last point. */
+	/**
+	 * Backspace or "Võta tagasi" while a line is being drawn: drop its last point. While a
+	 * track records: drop its points of the last `UNDO_TRACK_MS`, or the last one if none is
+	 * that new (spec 15 §7.2); recording goes on.
+	 */
 	undoLinePoint(): void {
-		this.linePoints = this.linePoints.slice(0, -1);
+		if (!this.#recording) {
+			this.linePoints = this.linePoints.slice(0, -1);
+			return;
+		}
+		const since = this.#now().getTime() - UNDO_TRACK_MS;
+		let keep = this.#track.length;
+		while (keep > 0 && this.#track[keep - 1].time >= since) keep--;
+		if (keep === this.#track.length) keep--;
+		this.#setTrack(this.#track.slice(0, Math.max(keep, 0)));
 	}
 
-	/** Escape or "Katkesta" while a line is being drawn: drop it. */
+	/** Escape or "Katkesta" while a line is being drawn: drop it (a track too). */
 	cancelLine(): void {
 		this.linePoints = [];
+		this.#stopTrack();
+	}
+
+	/**
+	 * The track has `MAX_TRACK_POINTS` points: recording ignores the automatic fixes ("Rada on
+	 * liiga pikk. Lõpeta joon."), though the track stays open until finished or dropped.
+	 */
+	get trackFull(): boolean {
+		return this.#track.length >= MAX_TRACK_POINTS;
+	}
+
+	/**
+	 * Another pinned point fits: the first point, the pinned ones and the end (which may be
+	 * an automatic point) are always kept by `simplifyTrack`, so together they must fit in
+	 * `MAX_LINE_POINTS` ("Kõige rohkem 100 käsitsi punkti.").
+	 */
+	get canPinTrackPoint(): boolean {
+		const kept = this.#track.filter(({ pinned }, i) => pinned || i === 0).length;
+		// The new pinned point, and an automatic end after it.
+		return kept + 2 <= MAX_LINE_POINTS;
+	}
+
+	/**
+	 * "Alusta" can start a track: the multi-point line tool, none recording, room for a line,
+	 * and the line being drawn (if any) leaves room for the track's end.
+	 */
+	get canStartTrack(): boolean {
+		const drawn = this.linePoints.length;
+		return (
+			this.tool === 'path' &&
+			!this.#recording &&
+			(drawn > 0 ? drawn < MAX_LINE_POINTS : this.canStartMeasurement)
+		);
+	}
+
+	/**
+	 * "Alusta" (spec 15 §7.2): start recording at `point`, the current fix. A line being drawn
+	 * is continued: its points become pinned track points (they were placed by hand), and
+	 * `point` follows them as an automatic one. Ignored unless `canStartTrack`.
+	 */
+	startTrack(point: LonLat): boolean {
+		if (!this.canStartTrack) return false;
+		// Time 0, older than any fix: the 10 s undo takes them back one at a time.
+		const drawn = this.linePoints.map((p): TrackPoint => ({ point: p, pinned: true, time: 0 }));
+		this.#recording = true;
+		this.#paused = false;
+		this.#setTrack(addFix(drawn, { point, time: this.#now().getTime() }));
+		return true;
+	}
+
+	/**
+	 * A fix while a track records (spec 15 §7.2): added once it is `TRACK_SPACING` from the
+	 * last point, not while paused or `trackFull`. `manual` ("Lisa punkt siia", a map click):
+	 * always added, pinned, also while paused, unless `canPinTrackPoint` is false. Returns
+	 * whether it was added. The caller passes only usable fixes.
+	 */
+	addTrackFix(point: LonLat, { manual = false }: { manual?: boolean } = {}): boolean {
+		if (!this.#recording) return false;
+		if (manual ? !this.canPinTrackPoint : this.#paused || this.trackFull) return false;
+		const track = addFix(this.#track, { point, time: this.#now().getTime() }, { manual });
+		if (track === this.#track) return false;
+		this.#setTrack(track);
+		return true;
+	}
+
+	/** "Peata": automatic fixes are ignored until "Jätka". */
+	pauseTrack(): void {
+		if (this.#recording) this.#paused = true;
+	}
+
+	/** "Jätka": the next usable fix is added again, joined by a straight segment. */
+	resumeTrack(): void {
+		this.#paused = false;
+	}
+
+	#setTrack(track: readonly TrackPoint[]): void {
+		this.#track = track;
+		this.linePoints = track.map(({ point }) => point);
+	}
+
+	/** No track records; `linePoints` is left to the caller. */
+	#stopTrack(): void {
+		this.#track = [];
+		this.#recording = false;
+		this.#paused = false;
 	}
 
 	/** A line's ✕. */
@@ -782,6 +923,8 @@ export class MapState {
 	 */
 	startDrag(handle: PointHandle): void {
 		if (handle.kind === 'drawing' && this.areaChoice !== null) return;
+		// A track's points come from the GPS; a dragged one would no longer match the track.
+		if (handle.kind === 'lineDrawing' && this.#recording) return;
 		this.drag = { handle, to: null, on: [] };
 	}
 
@@ -912,10 +1055,11 @@ export class MapState {
 		this.draftNote = null;
 	}
 
-	/** Every line and area, and the one being drawn, without saving. */
+	/** Every line and area, and the one being drawn (a track too), without saving. */
 	#dropLinesAndAreas(): void {
 		this.measurements = [];
 		this.linePoints = [];
+		this.#stopTrack();
 		this.areas = [];
 		this.#resetArea();
 		this.drag = null;

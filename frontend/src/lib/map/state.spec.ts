@@ -16,6 +16,7 @@ import { MAX_NOTES } from './notes';
 import type { NotificationCollection, NotificationGroup } from './notifications';
 import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
+import { MAX_TRACK_POINTS } from './track';
 
 const A = '21401:001:0123';
 const B = '10501:001:0003';
@@ -1084,6 +1085,253 @@ describe('MapState multi-point line tool (spec 12)', () => {
 		expect(map.endDrag()).toBe(true);
 		expect(map.linePoints).toEqual([P1, P4, P3]);
 		expect(changes).toEqual([]);
+	});
+});
+
+describe('MapState GPS track (spec 15)', () => {
+	/** Metres per degree of latitude on the sphere `ol/sphere` uses. */
+	const M_PER_DEG = (6371008.8 * Math.PI) / 180;
+
+	/** A point `m` metres north of [26, 58] (and `east` degrees east). */
+	const north = (m: number, east = 0): LonLat => [26 + east, 58 + m / M_PER_DEG];
+
+	/** A map with unit A in the multi-point line tool, a clock the test moves, saves counted. */
+	function tracking() {
+		const changes: number[] = [];
+		let time = 1_000_000;
+		const map = new MapState(
+			fakeFetchStands().fetchStands,
+			undefined,
+			quiet,
+			() => changes.push(1),
+			() => new Date(time)
+		);
+		map.apply(event('parcel'));
+		map.chooseLineTool('path');
+		const tick = (ms = 1000) => (time += ms);
+		return { map, changes, tick };
+	}
+
+	it('records only once started, and adds fixes spaced 5 m apart', () => {
+		const { map, tick } = tracking();
+		expect(map.recording).toBe(false);
+		expect(map.addTrackFix(north(10))).toBe(false);
+		expect(map.track).toEqual([]);
+
+		expect(map.startTrack(north(0))).toBe(true);
+		expect(map.recording).toBe(true);
+		expect(map.paused).toBe(false);
+		tick();
+		expect(map.addTrackFix(north(4))).toBe(false);
+		tick();
+		expect(map.addTrackFix(north(5))).toBe(true);
+		tick();
+		expect(map.addTrackFix(north(12))).toBe(true);
+		expect(map.track.map((p) => p.point)).toEqual([north(0), north(5), north(12)]);
+		expect(map.track.every((p) => !p.pinned)).toBe(true);
+		// The panel draws it as the line being drawn, and its total is the raw track's.
+		expect(map.linePoints).toEqual([north(0), north(5), north(12)]);
+		expect(map.sketch.linePoints).toHaveLength(3);
+		expect(map.startTrack(north(20))).toBe(false); // already recording
+	});
+
+	it('starts only in the multi-point line tool', () => {
+		const { map } = tracking();
+		map.setTool('measure');
+		expect(map.canStartTrack).toBe(false);
+		expect(map.startTrack(north(0))).toBe(false);
+		map.setTool('area');
+		expect(map.startTrack(north(0))).toBe(false);
+		expect(map.recording).toBe(false);
+	});
+
+	it('continues the line being drawn, its points pinned', () => {
+		const { map } = tracking();
+		map.addLinePoint(north(0, 0.01));
+		map.addLinePoint(north(0, 0.005));
+		expect(map.startTrack(north(0))).toBe(true);
+		expect(map.track).toEqual([
+			{ point: north(0, 0.01), pinned: true, time: 0 },
+			{ point: north(0, 0.005), pinned: true, time: 0 },
+			expect.objectContaining({ point: north(0), pinned: false })
+		]);
+	});
+
+	it('ignores automatic fixes while paused, and goes on after resuming', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		map.pauseTrack();
+		expect(map.paused).toBe(true);
+		expect(map.recording).toBe(true); // still locked to the map
+		expect(map.addTrackFix(north(10))).toBe(false);
+		expect(map.addTrackFix(north(50))).toBe(false);
+		map.resumeTrack();
+		expect(map.paused).toBe(false);
+		expect(map.addTrackFix(north(60))).toBe(true);
+		// The paused part is one straight segment.
+		expect(map.linePoints).toEqual([north(0), north(60)]);
+	});
+
+	it('pins a manual point, also while paused, and spaces the next fix from it', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		map.pauseTrack();
+		expect(map.addTrackFix(north(2), { manual: true })).toBe(true);
+		map.resumeTrack();
+		expect(map.addTrackFix(north(6))).toBe(false); // 4 m from the manual point
+		expect(map.addTrackFix(north(7))).toBe(true);
+		expect(map.track.map((p) => p.pinned)).toEqual([false, true, false]);
+	});
+
+	it('takes a map click while recording as a pinned point', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		map.addLinePoint(north(1));
+		expect(map.track.at(-1)).toEqual(expect.objectContaining({ point: north(1), pinned: true }));
+	});
+
+	it('refuses more than MAX_LINE_POINTS kept points', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		// The first point, the pinned ones and an automatic end: 98 pinned fit.
+		for (let i = 1; i <= MAX_LINE_POINTS - 2; i++) {
+			expect(map.addTrackFix(north(i * 10), { manual: true })).toBe(true);
+		}
+		expect(map.canPinTrackPoint).toBe(false);
+		expect(map.addTrackFix(north(10_000), { manual: true })).toBe(false);
+		map.addLinePoint(north(10_000)); // a map click neither
+		expect(map.track).toHaveLength(MAX_LINE_POINTS - 1);
+		expect(map.addTrackFix(north(2000))).toBe(true); // walking on still works
+		expect(map.finishLine()).toBe(true);
+		expect(map.measurements[0].points).toHaveLength(MAX_LINE_POINTS);
+	});
+
+	it('does not continue a line that leaves no room for the track', () => {
+		const { map } = tracking();
+		for (let i = 0; i < MAX_LINE_POINTS; i++) map.addLinePoint(north(i * 10));
+		expect(map.linePoints).toHaveLength(MAX_LINE_POINTS);
+		expect(map.canStartTrack).toBe(false);
+		map.undoLinePoint();
+		expect(map.canStartTrack).toBe(true);
+	});
+
+	it('stops adding automatic fixes at MAX_TRACK_POINTS', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		for (let i = 1; i < MAX_TRACK_POINTS; i++) map.addTrackFix(north(i * 5));
+		expect(map.track).toHaveLength(MAX_TRACK_POINTS);
+		expect(map.trackFull).toBe(true);
+		expect(map.addTrackFix(north(MAX_TRACK_POINTS * 5))).toBe(false);
+		expect(map.recording).toBe(true); // until finished or dropped
+		expect(map.addTrackFix(north(MAX_TRACK_POINTS * 5), { manual: true })).toBe(true);
+		expect(map.finishLine()).toBe(true);
+		expect(map.measurements[0].points.length).toBeLessThanOrEqual(MAX_LINE_POINTS);
+	});
+
+	it('finishes a track simplified to MAX_LINE_POINTS, its pinned points kept, saved once', () => {
+		const { map, changes, tick } = tracking();
+		map.startTrack(north(0));
+		// A 1 km zigzag, 6 m east and back every 5 m north: 200 points.
+		for (let i = 1; i < 200; i++) {
+			tick();
+			map.addTrackFix(north(i * 5, i % 2 === 0 ? 0 : 0.0001));
+		}
+		map.addTrackFix(north(1003, 0.0002), { manual: true });
+		map.addTrackFix(north(1010));
+		const pinned = north(1003, 0.0002);
+		expect(changes).toEqual([]);
+
+		expect(map.finishLine()).toBe(true);
+		const [line] = map.measurements;
+		expect(line.points.length).toBeLessThanOrEqual(MAX_LINE_POINTS);
+		expect(line.points[0]).toEqual(north(0));
+		expect(line.points.at(-1)).toEqual(north(1010));
+		expect(line.points).toContainEqual(pinned);
+		expect(changes).toEqual([1]);
+		expect(map.recording).toBe(false);
+		expect(map.track).toEqual([]);
+		expect(map.linePoints).toEqual([]);
+	});
+
+	it('finishes a short track unchanged', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		expect(map.finishLine()).toBe(false); // one point: nothing to finish
+		expect(map.recording).toBe(true);
+		map.addTrackFix(north(10));
+		expect(map.finishLine()).toBe(true);
+		expect(map.measurements[0]).toEqual(makeLine(map.measurements[0].id, [north(0), north(10)]));
+	});
+
+	it('undoes the points of the last 10 s, or the last point', () => {
+		const { map, tick } = tracking();
+		map.startTrack(north(0));
+		tick(20_000);
+		map.addTrackFix(north(10));
+		tick(5000);
+		map.addTrackFix(north(20));
+		tick(4000);
+		map.addTrackFix(north(30));
+		tick(2000); // north(10) is 11 s old, the other two 6 s and 2 s
+		map.undoLinePoint();
+		expect(map.linePoints).toEqual([north(0), north(10)]);
+		expect(map.recording).toBe(true);
+
+		tick(60_000); // none is new: the last one goes
+		map.undoLinePoint();
+		expect(map.linePoints).toEqual([north(0)]);
+		map.undoLinePoint();
+		map.undoLinePoint();
+		expect(map.track).toEqual([]);
+		expect(map.recording).toBe(true);
+		expect(map.addTrackFix(north(40))).toBe(true); // the next fix starts it again
+		expect(map.linePoints).toEqual([north(40)]);
+	});
+
+	it('drops the track on "Katkesta", a tool switch and a scope switch', () => {
+		const { map, changes } = tracking();
+		map.startTrack(north(0));
+		map.addTrackFix(north(10));
+		map.cancelLine();
+		expect(map.recording).toBe(false);
+		expect(map.track).toEqual([]);
+		expect(map.linePoints).toEqual([]);
+
+		map.startTrack(north(0));
+		map.setTool('area');
+		expect(map.recording).toBe(false);
+		expect(map.track).toEqual([]);
+		expect(map.linePoints).toEqual([]);
+
+		map.chooseLineTool('path');
+		map.startTrack(north(0));
+		map.pauseTrack();
+		map.apply(event('parcel', B));
+		expect(map.recording).toBe(false);
+		expect(map.paused).toBe(false);
+		expect(map.track).toEqual([]);
+		expect(map.linePoints).toEqual([]);
+		expect(changes).toEqual([]);
+	});
+
+	it('keeps the points of a track from being dragged', () => {
+		const { map } = tracking();
+		map.startTrack(north(0));
+		map.addTrackFix(north(10));
+		map.startDrag({ kind: 'lineDrawing', index: 1 });
+		expect(map.drag).toBeNull();
+	});
+
+	it('keeps gpsMode and gpsTrack through a scope switch and clear()', () => {
+		const { map } = tracking();
+		expect(map.gpsMode).toBe(false);
+		expect(map.gpsTrack).toBe(false);
+		map.gpsMode = true;
+		map.gpsTrack = true;
+		map.apply(event('parcel', B));
+		map.clear();
+		expect(map.gpsMode).toBe(true);
+		expect(map.gpsTrack).toBe(true);
 	});
 });
 

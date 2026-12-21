@@ -364,7 +364,19 @@
 
 ## Frontend: measuring on foot
 
-### T13: GPS and the track in `MapState` (§6.1, §7.2, §7.3) · *needs T6*
+### T13: GPS and the track in `MapState` (§6.1, §7.2, §7.3) · *needs T6* · ✅ done
+> `startTrack(point)` and `addTrackFix(point, { manual })` take a point, not a fix: the
+> caller checks `usable`, and the times come from `MapState`'s clock (the one notes use).
+> New getters `canStartTrack`, `canPinTrackPoint`, `trackFull`. "Alusta" on a line being
+> drawn makes its points pinned track points (time 0, so the 10 s undo takes them one at a
+> time); it is refused once that line has `MAX_LINE_POINTS`. **The pinned cap counts the
+> first point and leaves room for an automatic end** (first + pinned + end ≤ 100), so the
+> finished line always fits; with nothing drawn before, that is 98 manual points, not 100.
+> A map click while recording is a manual point (`addLinePoint` passes it on). At
+> `MAX_TRACK_POINTS` the track stays open (`recording`, still locked) and only automatic
+> fixes are ignored. Undo can empty the track; recording goes on and the next fix starts it
+> again. The track's points can't be dragged while recording. "Eemalda kõik" drops a track
+> as it drops the line being drawn. 15 tests (frontend: 675 passed).
 - `MapState`: `gpsMode`, `gpsTrack` (kept through `clear()` and scope switches, like
   `snapping`); `track: readonly TrackPoint[]`, `recording`, `paused`; `startTrack(fix)`,
   `addTrackFix(point, { manual })`, `pauseTrack()`, `resumeTrack()`; `undoLinePoint()` in a

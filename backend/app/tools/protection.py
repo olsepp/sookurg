@@ -26,6 +26,7 @@ from shapely.geometry.base import BaseGeometry
 
 from app.config import Settings
 from app.tools.base import Citation, ToolDeps, utc_timestamp
+from app.tools.geometry import M_PER_DEG_LAT, M_PER_DEG_LON_AT_EQUATOR, to_local
 from app.wfs.client import WfsError, WfsResult
 
 log = logging.getLogger("app.tools.protection")
@@ -47,11 +48,6 @@ Kind = Literal[
     "natura_birds",
 ]
 Relation = Literal["overlaps", "borders", "nearby"]
-
-# Metres per degree for the local projection (spec 08 §5.3): x = lon · 111 320 · cos(lat₀),
-# y = lat · 110 574, with lat₀ the land's middle latitude. Well under 1 % off at property size.
-M_PER_DEG_LON_AT_EQUATOR = 111_320
-M_PER_DEG_LAT = 110_574
 
 
 @dataclass(frozen=True)
@@ -146,21 +142,17 @@ def search_box(bounds: Box, radius_m: float) -> Box:
     )
 
 
-def bbox_filter(box: Box) -> str:
-    """The CQL filter for a box. The numbers come from the cadastre's geometry, never from the
-    user, and are written in a fixed float format, so nothing else can get into the filter."""
+def bbox_filter(box: Box, field: str = "shape") -> str:
+    """The CQL filter for a box on the geometry ``field`` (``shape`` in EELIS and the forest
+    register, ``geom`` in the cadastre). The numbers are validated or come from the services'
+    geometry, and are written in a fixed float format, so nothing else can get into the
+    filter; ``field`` is one of the code's own constants."""
     if not all(math.isfinite(v) for v in box):
         raise ValueError(f"not a box: {box!r}")
-    return "BBOX(shape,{:.6f},{:.6f},{:.6f},{:.6f},'EPSG:4326')".format(*box)
+    return f"BBOX({field},{{:.6f}},{{:.6f}},{{:.6f}},{{:.6f}},'EPSG:4326')".format(*box)
 
 
 # --- Measuring --------------------------------------------------------------------------------
-
-
-def to_local(geometry: BaseGeometry, lat0: float) -> BaseGeometry:
-    """Lon/lat degrees -> local metres around latitude ``lat0`` (spec 08 §5.3)."""
-    scale = (M_PER_DEG_LON_AT_EQUATOR * math.cos(math.radians(lat0)), M_PER_DEG_LAT)
-    return shapely.transform(geometry, lambda coords: coords * scale)
 
 
 @dataclass(frozen=True)

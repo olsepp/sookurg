@@ -1,5 +1,6 @@
 """Input checks shared by the tools. Only values that pass these go into a CQL filter."""
 
+import math
 import re
 import string
 import unicodedata
@@ -27,6 +28,32 @@ def normalize_property_id(value: object) -> str | None:
     checked like any other input.
     """
     return value if isinstance(value, str) and PROPERTY_ID.fullmatch(value) else None
+
+
+# Estonia's box (spec 15 §5.1): a position outside it is refused before any request.
+ESTONIA_LON = (21.5, 28.5)
+ESTONIA_LAT = (57.3, 59.9)
+
+
+def normalize_position(lon: object, lat: object) -> tuple[float, float] | None:
+    """A position (``lon``, ``lat``, as numbers or the query's strings) inside Estonia's box,
+    or None: not a number, not finite, or outside. Only these floats, formatted by the code,
+    ever go into a CQL filter."""
+    values = []
+    for raw in (lon, lat):
+        if isinstance(raw, bool):
+            return None
+        try:
+            value = float(raw)  # type: ignore[arg-type]
+        except TypeError, ValueError:
+            return None
+        if not math.isfinite(value):
+            return None
+        values.append(value)
+    x, y = values
+    if not (ESTONIA_LON[0] <= x <= ESTONIA_LON[1] and ESTONIA_LAT[0] <= y <= ESTONIA_LAT[1]):
+        return None
+    return x, y
 
 
 def shown(value: object, limit: int = 60) -> str:

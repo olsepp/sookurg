@@ -113,6 +113,31 @@ in the forest register (§2, "Private stands"). Cadastre `omvorm` values seen: E
 Munitsipaalomand, Kinnistamata eraomand, Segaomand, Avalik-õiguslik omand (also spelled
 Avalik-oiguslik omand), Omandi ulatus selgitamisel, and empty.
 
+### 1.3 Search by shape (`BBOX`, spec 15)
+
+Checked 2026-12-21. "Kus ma olen?" finds the units at or near the phone's position with one
+`BBOX` request of the point ± 50 m. The cadastre's geometry field is **`geom`** (the forest
+register and EELIS call theirs `shape`):
+
+```
+&CQL_FILTER=BBOX(geom,24.493354,58.209532,24.495056,58.210438,'EPSG:4326')
+&propertyName=tunnus,l_aadress,ay_nimi,ov_nimi,kinnistu,pindala,geom
+```
+
+- **Fast:** a 100 m box answers in 0.1–0.4 s.
+- **A unit comes whole:** a unit that merely touches the box is returned with its whole
+  outline, not clipped (21401:001:0123, 634 ha, comes with the same geometry as by `tunnus`).
+  So the box finds candidates; the code then measures each one's real distance (local
+  metres, as in §6.3) and drops those farther than 50 m.
+- **The feature `id` is not stable:** the same unit was `ky_kehtiv.84629` in one answer and
+  `ky_kehtiv.84575` in another. Key units by `tunnus`, never by `id`.
+- **Nothing there:** `200` with `"features": []` (a box in Lake Peipus).
+
+Fixtures (only the fields above): `kataster/ky_kehtiv_bbox_24.494205_58.209985.json` (the
+north-west corner of 21401:001:0123 at Võiste: 7 units, all within 50 m, two of them at
+46 m, so the 5-unit cap applies; the fake WFS answers `BBOX` from these units and every other saved unit),
+`kataster/ky_kehtiv_bbox_27.5_58.75.json` (empty).
+
 ## 2. Forest stands: `metsaregister:eraldis` (Keskkonnaagentuur)
 
 Valid forest stands. **Stands carry the cadastral number**, so no spatial query is needed.

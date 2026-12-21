@@ -9,6 +9,8 @@
 - ``GET /api/map/notifications/{cadastral_id}`` and
   ``/api/map/property-notifications/{cadastral_id}``: the "Metsateatised" layer of a unit or
   of a whole property (spec 13 §7).
+- ``GET /api/map/units-near?lon=&lat=``: the cadastral units at or near the phone's position,
+  for "Kus ma olen?" (spec 15 §5.1). The position is never logged.
 """
 
 import logging
@@ -21,9 +23,9 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.deps import get_tool_deps
 from app.tools import forest_stands, notifications, property_stands, protection, stand_composition
-from app.tools.base import ToolDeps, ToolOutput
-from app.tools.units import PropertyRef, fetch_unit, property_boundary
-from app.tools.validation import normalize_id
+from app.tools.base import ToolDeps, ToolOutput, utc_timestamp
+from app.tools.units import PropertyRef, fetch_unit, property_boundary, units_near
+from app.tools.validation import normalize_id, normalize_position
 from app.wfs.client import WfsError
 
 log = logging.getLogger("app.api.map")
@@ -36,11 +38,42 @@ MSG_STAND_AMBIGUOUS = "Registris on selle nimega mitu eraldist."
 MSG_SERVICE_DOWN = "Metsaregistri teenus ei vastanud. Proovi hiljem uuesti."
 MSG_CADASTRE_DOWN = "Katastri teenus ei vastanud. Proovi hiljem uuesti."
 MSG_TOO_MANY_UNITS = "Kinnistul on liiga palju katastriüksusi."
+MSG_NOT_IN_ESTONIA = "Asukoht ei ole Eestis."
 MSG_PROTECTION_DOWN = "Looduskaitse andmete teenus ei vastanud. Proovi hiljem uuesti."
 EMPTY_COLLECTION = {"type": "FeatureCollection", "features": []}
 
 # The composition result's fields the popup gets (no source, fetch time or ``found`` flag).
 COMPOSITION_FIELDS = ("stand", "area_ha", "mean_age", "inventory_date", "storeys")
+
+
+@router.get("/api/map/units-near")
+async def nearby_units(
+    deps: Annotated[ToolDeps, Depends(get_tool_deps)],
+    lon: str | None = None,
+    lat: str | None = None,
+) -> dict:
+    """The units containing the position or within 50 m of it, inside first, then by
+    distance, at most 5; no geometry. The raw strings are parsed here (not by FastAPI) so a
+    missing or non-numeric value gets the same Estonian 422 as one outside Estonia."""
+    started = time.perf_counter()
+    record: dict = {"unit_count": 0, "status": 200}
+    try:
+        position = normalize_position(lon, lat)
+        if position is None:
+            raise HTTPException(status_code=422, detail=MSG_NOT_IN_ESTONIA)
+        try:
+            nearby = await units_near(*position, deps)
+        except WfsError:
+            raise HTTPException(status_code=503, detail=MSG_CADASTRE_DOWN) from None
+        record["unit_count"] = len(nearby.units)
+        return {"units": nearby.units, "fetched_at": utc_timestamp(nearby.fetched_at)}
+    except HTTPException as exc:
+        record["status"] = exc.status_code
+        raise
+    finally:
+        record["duration_ms"] = round((time.perf_counter() - started) * 1000)
+        level = logging.INFO if record["status"] == 200 else logging.WARNING
+        log.log(level, "map_units_near", extra={"fields": record})
 
 
 @router.get("/api/map/stands/{cadastral_id}")

@@ -66,8 +66,8 @@ STANDS_IN_FILTER = re.compile(r"^katastri_nr IN \((?P<ids>[^)]*)\)$")
 ELEMENTS_FILTER = re.compile(r"^eraldis_id=(?P<id>\d+)$")
 NUMBER = r"-?\d+\.\d+"
 BBOX_FILTER = re.compile(
-    rf"^BBOX\(shape,(?P<minx>{NUMBER}),(?P<miny>{NUMBER}),(?P<maxx>{NUMBER}),(?P<maxy>{NUMBER}),"
-    r"'EPSG:4326'\)$"
+    rf"^BBOX\((?P<field>\w+),(?P<minx>{NUMBER}),(?P<miny>{NUMBER}),"
+    rf"(?P<maxx>{NUMBER}),(?P<maxy>{NUMBER}),'EPSG:4326'\)$"
 )
 QUOTED = re.compile(r"'([^']*)'")
 EMPTY = {"type": "FeatureCollection", "features": [], "numberMatched": 0}
@@ -105,9 +105,23 @@ def cadastre_units() -> dict[str, dict]:
     units: dict[str, dict] = {}
     for pattern in ("ky_kehtiv_*.json", "kinnistu_*.json"):
         for path in sorted((FIXTURES / "kataster").glob(pattern)):
+            if path.stem.startswith("ky_kehtiv_bbox_"):
+                continue
             for feature in json.loads(path.read_bytes())["features"]:
                 units[feature["properties"]["tunnus"]] = feature
     return units
+
+
+@functools.cache
+def cadastre_bbox_units() -> list[tuple[tuple[float, float, float, float], dict]]:
+    """The fake cadastre's table for ``BBOX``: every saved unit, plus the units of the saved
+    ``BBOX`` answers (``ky_kehtiv_bbox_<lon>_<lat>.json``, only the fields ``units_near``
+    asks for), each with its bounding box. A unit saved with all its fields wins."""
+    units = dict(cadastre_units())
+    for path in sorted((FIXTURES / "kataster").glob("ky_kehtiv_bbox_*.json")):
+        for feature in json.loads(path.read_bytes())["features"]:
+            units.setdefault(feature["properties"]["tunnus"], feature)
+    return [(shape(u["geometry"]).bounds, u) for u in units.values() if u.get("geometry")]
 
 
 def cadastre_query(cql: str) -> dict | None:
@@ -197,28 +211,38 @@ def saved_features(folder: str, layer: str) -> list[tuple[tuple[float, float, fl
     return [(shape(f["geometry"]).bounds, f) for f in features.values()]
 
 
-def bbox_query(folder: str, layer: str, match: re.Match) -> dict:
-    """Emulates ``BBOX``: every saved feature whose bounding box meets the requested box."""
+def in_box(table: list[tuple[tuple[float, float, float, float], dict]], match: re.Match) -> dict:
+    """Emulates ``BBOX``: every feature of the table whose bounding box meets the box. Like
+    the real service, a feature comes whole, never clipped to the box."""
     minx, miny, maxx, maxy = (float(match[k]) for k in ("minx", "miny", "maxx", "maxy"))
     return collection(
         [
             f
-            for (fminx, fminy, fmaxx, fmaxy), f in saved_features(folder, layer)
+            for (fminx, fminy, fmaxx, fmaxy), f in table
             if fminx <= maxx and fmaxx >= minx and fminy <= maxy and fmaxy >= miny
         ]
     )
+
+
+def bbox_query(folder: str, layer: str, match: re.Match) -> dict:
+    """Emulates ``BBOX`` on a layer's saved features (``shape`` is its geometry field)."""
+    return in_box(saved_features(folder, layer), match)
 
 
 def fixture_server(request: httpx.Request) -> httpx.Response:
     """Answers cadastre, forest register and EELIS requests from tests/fixtures/, like
     GeoServer: unknown units and stands give an empty FeatureCollection. Only the filters our
     tools send are understood; anything else is a 400. Emulates ``propertyName``, ``count``
-    and, for EELIS and forest notifications (``metsaregister:teatis``), ``BBOX``."""
+    and, for the cadastre, EELIS and forest notifications (``metsaregister:teatis``),
+    ``BBOX``."""
     params = request.url.params
     layer = params.get("typeNames", "")
     cql = params.get("CQL_FILTER")
 
-    if layer == "kataster:ky_kehtiv" and cql and (found := cadastre_query(cql)) is not None:
+    bbox = BBOX_FILTER.match(cql) if cql else None
+    if layer == "kataster:ky_kehtiv" and bbox and bbox["field"] == "geom":
+        data = in_box(cadastre_bbox_units(), bbox)
+    elif layer == "kataster:ky_kehtiv" and cql and (found := cadastre_query(cql)) is not None:
         data = found
         if CADASTRE_FILTER.match(cql) and not data["features"]:
             data = load_fixture("kataster/ky_kehtiv_not_found.json")
@@ -238,10 +262,10 @@ def fixture_server(request: httpx.Request) -> httpx.Response:
         data = collection([f for id_ in QUOTED.findall(m["ids"]) for f in unit_stands(id_)])
     elif layer == "metsaregister:eraldis_element" and cql and (m := ELEMENTS_FILTER.match(cql)):
         data = fixture_or_empty(f"metsaregister/eraldis_element_{m['id']}.json")
-    elif layer.startswith("eelis:") and cql and (m := BBOX_FILTER.match(cql)):
-        data = bbox_query("eelis", layer.removeprefix("eelis:"), m)
-    elif layer == "metsaregister:teatis" and cql and (m := BBOX_FILTER.match(cql)):
-        data = bbox_query("metsaregister", "teatis", m)
+    elif layer.startswith("eelis:") and bbox and bbox["field"] == "shape":
+        data = bbox_query("eelis", layer.removeprefix("eelis:"), bbox)
+    elif layer == "metsaregister:teatis" and bbox and bbox["field"] == "shape":
+        data = bbox_query("metsaregister", "teatis", bbox)
     else:
         return httpx.Response(400, text=f"unexpected request: {request.url}")
     data = with_count(select_properties(data, params.get("propertyName")), params.get("count"))

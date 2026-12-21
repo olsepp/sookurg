@@ -18,7 +18,8 @@ from app.tools.base import (
     unit_map,
     unit_scope,
 )
-from app.tools.geometry import union_outline
+from app.tools.geometry import distance_to_outline_m, union_outline
+from app.tools.protection import bbox_filter, search_box
 from app.tools.validation import (
     invalid_cadastral_id,
     invalid_property_id,
@@ -326,3 +327,60 @@ def property_map(prop: Property, boundary: dict | None) -> tuple[MapUpdate, ...]
             MapUpdate("property", prop.scope, {"type": "FeatureCollection", "features": [feature]})
         )
     return tuple(updates)
+
+
+# --- Units near a point (spec 15 §5.1) --------------------------------------------------------
+
+NEAR_METERS = 50
+NEAR_LIMIT = 5
+NEAR_FIELDS = ("tunnus", "l_aadress", "ay_nimi", "ov_nimi", "kinnistu", "pindala", GEOMETRY_FIELD)
+
+
+@dataclass(frozen=True)
+class NearbyUnits:
+    units: list[dict]  # inside first, then by distance; at most NEAR_LIMIT
+    fetched_at: datetime
+
+
+async def units_near(lon: float, lat: float, deps: ToolDeps) -> NearbyUnits:
+    """The cadastral units containing the point or within NEAR_METERS of it: one ``BBOX``
+    request of the point ± NEAR_METERS. ``lon`` / ``lat`` must be validated
+    (``normalize_position``). Each unit with ``inside`` and ``distance_m`` (whole metres, 0
+    inside); no geometry. Raises WfsError."""
+    box = search_box((lon, lat, lon, lat), NEAR_METERS)
+    result = await deps.wfs.get_features(
+        deps.settings.cadastre_wfs_url, LAYER, bbox_filter(box, GEOMETRY_FIELD), NEAR_FIELDS
+    )
+    found: dict[str, tuple[float, dict]] = {}
+    for feature in result.features:
+        props = feature.get("properties") or {}
+        cadastral_id = unit_id(props)
+        geometry = feature.get("geometry")
+        if cadastral_id is None or not geometry or cadastral_id in found:
+            continue
+        try:
+            distance = distance_to_outline_m((lon, lat), geometry)
+        except Exception as exc:  # noqa: BLE001 - shapely/GEOS errors vary; drop just this unit
+            log.warning(
+                "near_geometry_failed",
+                extra={"fields": {"cadastral_id": cadastral_id, "error": repr(exc)}},
+            )
+            continue
+        if distance > NEAR_METERS:
+            continue
+        found[cadastral_id] = (distance, near_unit(cadastral_id, props, distance))
+    ordered = sorted(found.values(), key=lambda pair: (pair[0], pair[1]["cadastral_id"]))
+    return NearbyUnits([unit for _, unit in ordered[:NEAR_LIMIT]], result.fetched_at)
+
+
+def near_unit(cadastral_id: str, props: dict, distance: float) -> dict:
+    """One row of the ``units-near`` answer."""
+    return {
+        "cadastral_id": cadastral_id,
+        "address": props.get("l_aadress") or None,
+        "place": ", ".join(distinct([props.get("ay_nimi"), props.get("ov_nimi")])) or None,
+        "property_id": normalize_property_id(props.get("kinnistu")),
+        "area_ha": m2_to_ha(props.get("pindala")),
+        "inside": distance == 0,
+        "distance_m": round(distance) if distance == 0 else max(1, round(distance)),
+    }

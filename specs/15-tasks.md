@@ -1,0 +1,340 @@
+# Spec 15 tasks
+
+> Work breakdown of [15-gps-measuring.md](15-gps-measuring.md). Each task is small enough to do,
+> test and commit on its own. "§" refers to sections of the spec. Order follows the
+> dependencies: the backend (T1–T5), the pure frontend pieces (T6–T8), opening the map
+> (T9–T12), measuring on foot (T13–T16), then HTTPS for the dev server and the docs (T17,
+> T18). Each
+> task's tests must pass before it counts as done. The full check list runs in T18.
+
+## How to work
+
+- Read `CLAUDE.md` and spec 15 first, then what it builds on:
+  - spec 10 §5–§6 (snapping, border areas), spec 11 §4 and §6 (saved measurements and when
+    they are saved), spec 12 §4 and §6 (the multi-point line), spec 14 §6.6 (click and Escape
+    order);
+  - `docs/data-notes.md` §1 (cadastre) and §6.3 (the 5 m edge: distances in metres).
+- Backend: `app/tools/units.py` (`unit_map`, `load_property`, `property_map`),
+  `app/tools/cadastral_unit.py`, `app/tools/get_property.py`, `app/tools/geometry.py`,
+  `app/api/map.py`, `app/api/conversations.py`, `app/history/rules.py`, `app/history/turn.py`,
+  `app/db/models.py`, `app/db/repo.py`, `tests/conftest.py` (the fake WFS and its `BBOX`),
+  `tests/fakes.py`, `tests/test_repo_contract.py`.
+- Frontend: `lib/map/state.svelte.ts` (the measuring part: `setTool`, `addLinePoint`,
+  `finishLine`, `undoLinePoint`, `addAreaPoint`, `#dropMeasurements`, the save callback),
+  `lib/map/measure.ts` (`snap`, `outlinesOf`), `lib/chat/store.svelte.ts` (`send`, `open`,
+  `reset`, `toHistory`, the scope switch check), `components/MapPanel.svelte` (`TOOLS`,
+  `chooseTool`, `singleclick`, `snapped`, `onkeydown`, the "Mõõtmine" box),
+  `components/ChatPanel.svelte`, `components/ChatInput.svelte`, `components/ChatHeader.svelte`,
+  `components/HistorySidebar.svelte`, `components/Message.svelte`,
+  `routes/(chat)/+layout.svelte`.
+- Work on `main`, no feature branch. One commit per task (or a few small tasks together), the
+  message naming them, e.g. "Units near a point (spec 15 T2)". Don't push. After each task,
+  mark it done in this file with a short note (as `14-tasks.md` does) and commit that too.
+- Before committing:
+  - backend tasks: `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`
+    (from `backend/`). T4 and T5 change the DB layer: run the tests with `TEST_DATABASE_URL`
+    too, and `uv run alembic upgrade head` / `downgrade -1` / `upgrade head` once.
+  - frontend tasks: `npm run check`, `npm run lint`, `npm test` (from `frontend/`). Use the
+    Svelte MCP (`svelte-autofixer`) on Svelte files. If the MCP isn't loaded in the session,
+    run it through its CLI: `npx @sveltejs/mcp svelte-autofixer <file>`.
+- No test calls the live WFS services, and none needs a real GPS: fake `navigator.geolocation`
+  and the wake lock (T7, T8).
+- The open questions (spec §12) that still have defaults: follow them; don't stop for them.
+- Stop and ask the user only if something in the spec can't work as written. Examples: `BBOX`
+  doesn't work on `ky_kehtiv` (T1); the map panel can't be kept from closing without breaking
+  the chat layout on a wide screen (T16).
+
+## Decisions (agreed 2026-12-19)
+
+- **Opening without the model:** "Ava kogu kinnistu" / "Ava katastriüksus" open the map at
+  once through new endpoints. A saved chat keeps the opening as a **map note** (role `map`).
+  The model sees only a one-line context of the newest note, with the next question.
+- **"Ava kogu kinnistu" is the main button**; "Ava katastriüksus" second.
+- **Two modes** for the multi-point line: "Punktid" (taps) and "Rada" (track). A track adds a
+  point every 5 m walked, not by time, and **"Lisa punkt siia" stays available while
+  recording**: those points are pinned and never simplified away.
+- **Start and end on a border:** within 15 m of a visible outline, the app asks "Pane
+  piirile" / "Jäta siia". Middle points are never asked about or snapped.
+- **Locked while a track records:** no closing the map, no chat, no history, no navigation,
+  in three layers (disabled controls, refusing stores, navigation guard).
+- **"Võta tagasi"** in a track drops the last 10 s.
+- **Walking into another unit** changes nothing.
+- **Screen kept on:** the Wake Lock API, with `nosleep.js` as the fallback.
+- **PWA** and **optimizing the app for phones** are not part of this spec (separate specs
+  later).
+
+---
+
+## Backend
+
+### T1: Check the cadastre's `BBOX` (§5.1) · *needs nothing* · ✅ done
+> `BBOX(geom,…,'EPSG:4326')` works; the field is `geom`. A 100 m box answers in 0.1–0.4 s.
+> Touching units come whole, not clipped; feature `id`s are not stable (key by `tunnus`).
+> Fixtures: the corner of 21401:001:0123 at Võiste (7 units within 50 m) and an empty box in
+> Lake Peipus. The fake WFS answers cadastre `BBOX` from these and every other saved unit (a
+> unit saved with all its fields wins over the `BBOX` fixture's partial one).
+- Against the live service (by hand, `curl` or a short script; not a test): does
+  `CQL_FILTER=BBOX(<field>,minLon,minLat,maxLon,maxLat,'EPSG:4326')` work on
+  `kataster:ky_kehtiv`, and what is the geometry field called? Try `shape` and `geom`, and
+  read `DescribeFeatureType` if neither works. Check the response time for a 100 m box.
+- Pick a real spot with 3+ units within 50 m (e.g. near the corner of 21401:001:0123, or a
+  village edge with small units). Save its answer, with the fields of §5.1 only (`propertyName`),
+  as `tests/fixtures/kataster/ky_kehtiv_bbox_<lon>_<lat>.json`. Also save one empty answer
+  (a box in a lake).
+- `docs/data-notes.md` §1.3 "Search by shape": the request, the field name, the timing, what
+  a unit touching the box looks like (whole geometry, not clipped).
+- `tests/conftest.py`: the fake WFS emulates `BBOX` for `kataster` as it does for EELIS (the
+  features whose geometry's extent meets the box).
+- **If `BBOX` doesn't work:** stop and ask (another filter, e.g. `INTERSECTS` or `DWITHIN`,
+  may; the spec then changes).
+- **Tests:** a fake WFS test: a box around the fixture's spot gives its units, a box far away
+  none.
+
+### T2: Units near a point (§5.1) · *needs T1* · ✅ done
+> `to_local` and its constants moved from `protection.py` to `geometry.py` (shared);
+> `bbox_filter` takes the geometry field. `normalize_position` in `validation.py`; the
+> endpoint parses the raw strings itself, so a missing or non-numeric value gets the same
+> 422 "Asukoht ei ole Eestis.". A unit a few cm outside shows `distance_m` 1, not 0, so only
+> `inside` units read "0 m". **WFS down is 503 "Katastri teenus ei vastanud. Proovi hiljem
+> uuesti."**, as every other map endpoint (the spec's 502 and its text didn't match them).
+> The position is not logged. 36 new tests (backend: 954 passed, 18 Postgres skipped).
+- `tools/geometry.py`: `point_in_outline(point, geometry)` and
+  `distance_to_outline_m(point, geometry)` (polygon and multipolygon, holes counted), in a
+  local metric projection as the 5 m edge does. Reuse what is there.
+- `tools/units.py`: `NEAR_METERS = 50`; `units_near(lon, lat, deps) -> list[dict]`: the
+  `BBOX` request of the point ± 50 m (degrees at that latitude), only the fields of §5.1;
+  each unit with `inside` and `distance_m` (rounded to whole metres); beyond 50 m dropped;
+  inside first, then by distance; at most 5. The fields of §5.1's answer (`address`,
+  `place` built from `ay_nimi` and `ov_nimi`, `property_id`, `area_ha` from `pindala`).
+- `validation.py`: `lon` / `lat` finite and inside Estonia's box, else the 422 of §5.1. The
+  CQL holds only the code's own formatting of the validated floats (6 decimals).
+- `api/map.py`: `GET /api/map/units-near?lon=&lat=` → `{ units, fetched_at }`; WFS errors as
+  the other map endpoints (502).
+- **Tests:** inside a unit (first, distance 0); near two units (sorted); nothing within 50 m
+  (empty list); the 5-unit cap (a fixture with more, or a fake WFS answer built in the test);
+  outside Estonia, `NaN`, a string, a missing parameter (422); the WFS down (502); the CQL
+  string holds only numbers (inspect the fake WFS's recorded request).
+
+### T3: Opening without the model (§5.3) · *needs nothing*
+- Factor the map part out of `get_cadastral_unit` and `get_property` into `units.py`, e.g.
+  `unit_map_updates(cadastral_id, deps)` and `property_map_updates(cadastral_id, deps)`, each
+  returning the `MapUpdate`s, citations and the map note's title text (§5.3). The tools call
+  them; their results (for the model and the map) don't change.
+- `api/map.py`: `GET /api/map/open/unit/{cadastral_id}` and
+  `GET /api/map/open/property/{cadastral_id}` → `{ events, title, citations }`. `events` are
+  the same payloads the SSE `map` events carry (reuse `api/chat.py`'s encoding of a
+  `MapUpdate`, factored out if needed). A bad number → 422, unknown → 404 "Katastriüksust ei
+  leitud.", no property number → 404 "Katastriüksusel pole kinnistut.", WFS down → 502.
+- **Tests:** the events equal what the tool emits for the same unit and property (run both
+  over the same fixtures); the title texts; the 404s, 422 and 502; the tools' existing tests
+  still pass unchanged.
+
+### T4: Map notes in the database (§5.4) · *needs T3*
+- Alembic migration: the `messages.role` check becomes `role IN ('user', 'assistant',
+  'map')`; downgrade deletes `map` rows first, then restores the old check.
+- `db/models.py`: the constraint. `db/repo.py`: `ConversationRepo.append_map_note(user_id,
+  conversation_id | None, title, content, map_events) -> ConversationSummary`: creates the
+  conversation when `conversation_id` is None (title as given), else appends to the user's
+  own (another user's or a missing one → not found, as the other methods), moves
+  `updated_at`. In the Postgres repo and `tests/fakes.py` (`down`, the fake clock).
+- Check that list, search, `get_conversation` and `delete_last_turn` behave with a `map`
+  row: search finds the note's text; `delete_last_turn` (used by retry) never deletes a map
+  note.
+- `api/conversations.py`: `POST /api/conversations/open-map` (`{conversation_id, kind,
+  cadastral_id}`, both of the first keys required as in `/api/chat`; session; `check_origin`)
+  → runs T3's helpers, then `append_map_note`, → `{ conversation, events, citations }`. The
+  title of a new chat is the note's text without "Kaardil: ".
+- **Tests:** repo contract (fakes and Postgres): new chat, existing chat, another user's →
+  not found, `updated_at` moves. API: new and existing chat, 401 without a session, 403 with
+  a foreign `Origin`, 404 for another user's chat, 422 for a bad body, 404 / 502 from T3
+  passed through; `GET /api/conversations/{id}` returns the note (`role: "map"`, its text
+  and events).
+
+### T5: Map notes in the history rules (§5.4, §9) · *needs T4*
+- `history/rules.py`:
+  - `final_map_events` / `final_scope`: map rows' events count like an answer's, in row
+    order;
+  - `build_history`: walk the rows instead of pairing by position: a user row followed by an
+    assistant row is a pair (skipped when the answer is empty, as now); map rows are not
+    sent, except that the **newest map row after the last answer** becomes the line
+    "(Kasutaja avas kaardil kinnistu 5765750, katastriüksus 21401:001:0123.)" (or the unit's
+    form) in front of the new user message. The rest of the rules (odd count, starts with
+    `user`) stay;
+  - the context line is built from the map row's events (scope and cadastral ids), never
+    from coordinates.
+- `history/turn.py`: nothing should change; check that a turn after a map note stores and
+  replays correctly.
+- Measurements: `GET` returns them when their scope equals a map note's scope (it follows
+  from `final_scope`; add the test).
+- **Tests:** `final_map_events` / `final_scope` with a note after an answer, an answer after
+  a note, only notes; `build_history` with notes between pairs (pairs still right), the
+  newest note in front of the new message, an older note (before the last answer) dropped,
+  a note at the very start; measurements kept for a note's scope.
+
+## Frontend: the pure pieces
+
+### T6: `track.ts` (§4.2, §7.2, §7.3) · *needs nothing*
+- `lib/map/track.ts` (new, pure): the constants of §4.2 and `BORDER_ASK_METERS = 15`;
+  `usable(fix, now, maxAccuracy?)`; `TrackPoint = { point: LonLat; pinned: boolean; time:
+  number }`; `addFix(track, fix, { manual })` (thinning by `TRACK_SPACING` from the last
+  point, manual always added and pinned); `trackLength(track)`; `simplify(points, toleranceM)`
+  (Douglas–Peucker in metres; a local projection as `measure.ts` measures); `simplifyTrack(
+  track, maxPoints)`: piece by piece between pinned points and the ends, tolerance from 1 m
+  doubling until ≤ `maxPoints`.
+- **Tests (`track.spec.ts`):** `usable` at 20 m / 20.1 m and 10 s / 10.1 s; thinning at 5 m
+  and 4 m; a manual point always added and resets the spacing; `simplify` keeps the ends,
+  removes a straight line's middle, keeps a corner; `simplifyTrack` of a 5000-point zigzag
+  reaches ≤ 100; pinned points survive any tolerance; the length.
+
+### T7: `ScreenLock` (§4.3) · *needs nothing*
+- `npm install nosleep.js` (check the licence is MIT and that it has types, else a small
+  `.d.ts`).
+- `lib/map/wake.ts` (new): `ScreenLock` as in §4.3: native first, `nosleep.js` (lazy import)
+  as the fallback, `none` when both fail; re-request on `visibilitychange` while wanted;
+  `release()` releases whichever holds it. `navigator`, `document` and the NoSleep loader
+  injectable.
+- **Tests (`wake.spec.ts`):** native when it works; fallback when `wakeLock` is missing and
+  when `request` rejects; `none` when both fail; re-acquired after the page is hidden and
+  visible again, not after `release()`; `release()` for each kind.
+
+### T8: `GpsTracker` (§4.1) · *needs T7*
+- `lib/map/gps.svelte.ts` (new): the class of §4.1 with `want(reason, on)`; watches while any
+  reason wants it; the statuses; holds the `ScreenLock` while `'map'` or `'measure'` wants
+  it. Geolocation, `isSecureContext`, the screen lock and the clock injectable.
+- `acquire()` must be callable from a tap handler (§4.3): `want()` calls it synchronously in
+  the same call, not in an effect.
+- **Tests (`gps.svelte.spec.ts`, node):** one reason on → watching; two on, one off → still
+  watching; none → `clearWatch`; statuses: insecure, no API, denied, unavailable, timeout then
+  a fix → `on`; `fix` updated; the screen lock only for `'map'` / `'measure'`, released when
+  they go.
+
+## Frontend: opening the map
+
+### T9: The API calls and the `map` role (§5.2–§5.4) · *needs T2, T3, T5*
+- `lib/chat/types.ts`: `role: 'user' | 'assistant' | 'map'`; a map message has `content`
+  (the note's text), its map events and citations.
+- `lib/map/api.ts`: `fetchUnitsNear(point)`, `fetchOpenMap(kind, cadastralId)`.
+  `lib/history/api.ts`: `openMapInConversation(conversationId | null, kind, cadastralId)`.
+  All through `lib/http.ts`.
+- `ChatStore`'s `toHistory`: mirror T5's `build_history` (map messages not sent, the newest
+  after the last answer as the context line in front of the new message). Reading a saved
+  chat (`open()`) keeps map messages and replays their events like an answer's.
+- **Tests:** `api.spec.ts` for the three calls (URL, body, answer, an `ApiError` with
+  `detail`); `toHistory` cases matching T5's `build_history` ones; `open()` of a chat with a
+  map note replays its events.
+
+### T10: `ChatStore.openOnMap` and the map note line (§5.4, §5.5) · *needs T9*
+- `ChatStore.openOnMap({ kind, cadastralId })` as in §5.5: the mode (saved: the `POST`, a new
+  chat `goto`s `/c/<id>` as the first `conversation` event does; anonymous: the `GET`), the
+  note added to `messages`, the events applied (`apply`), the scope switch saving the empty
+  set as in `send()`, `map.show()`, `map.setStandsVisible(true)`. Returns an error text or
+  null. Refused while streaming. (The position, `gps.want('map', true)`, is T12.)
+- `Message.svelte`: a `map` message as a small grey line with a map icon; a click calls
+  `map.show()`; its citations under it as under an answer; no copy or retry.
+- **Tests:** `store.spec.ts`: anonymous and saved openings (fake fetch), a new chat's
+  `goto`, the map opened with the stands on, the scope switch with measurements saves the
+  empty set, an error changes nothing, refused while streaming. `Message.svelte.spec.ts`:
+  the note line and its click.
+
+### T11: "Kus ma olen?" (§5.2) · *needs T8, T10*
+- `ChatPanel.svelte` creates the `GpsTracker` (as it creates `MapSplit`) and passes it to
+  `ChatInput`'s actions and to `MapPanel`.
+- `LocateButton.svelte` (new; props: the tracker, `ChatStore`, `fetchUnitsNear`): the button
+  (a location icon and text), the popover box of §5.2 (waiting with
+  the accuracy, the 50 m / 15 s rule, inside / nearby / nothing, the errors, the one-time
+  privacy line in `localStorage`), "Ava kogu kinnistu" (main) and "Ava katastriüksus", which
+  call `openOnMap` and close the box on success. `want('lookup', false)` once the lookup is
+  done or cancelled. Escape and "Loobu" cancel. Disabled while streaming and in an insecure
+  context (titles of §5.2); hidden without `navigator.geolocation`.
+- **Tests (`LocateButton.svelte.spec.ts`):** the cases of spec §11 for it, with a fake
+  tracker (fixes pushed by the test) and a fake fetcher; fake timers for the 15 s.
+
+### T12: The position on the map (§8) · *needs T8, T11*
+- `MapPanel`: the position layer (dot and accuracy circle, grey when not usable), following
+  (centre on each fix until the user pans; zoom ≥ 17 on the first fix, except after an
+  opening, which fits the scope), and "Minu asukoht" (`aria-pressed`, `want('map', …)`,
+  re-centres). Closing the panel turns `'map'` and `'measure'` off; reopening turns `'map'`
+  back on if it was.
+- After `openOnMap` succeeds, the position is turned on (`want('map', true)`), called from
+  the "Ava …" tap so the screen lock can start (§4.3).
+- **Tests (`MapPanel.svelte.spec.ts`):** "Minu asukoht" toggles the tracker's `'map'`
+  reason; closing the panel turns it off; a fix draws the dot (check via the layer's
+  features or a test hook as the note tests did).
+
+## Frontend: measuring on foot
+
+### T13: GPS and the track in `MapState` (§6.1, §7.2, §7.3) · *needs T6*
+- `MapState`: `gpsMode`, `gpsTrack` (kept through `clear()` and scope switches, like
+  `snapping`); `track: readonly TrackPoint[]`, `recording`, `paused`; `startTrack(fix)`,
+  `addTrackFix(point, { manual })`, `pauseTrack()`, `resumeTrack()`; `undoLinePoint()` in a
+  track drops the last 10 s (or the last point); `finishLine()` with a track simplifies
+  (`simplifyTrack`, ≤ `MAX_LINE_POINTS`) and saves once; `cancelLine()` drops the track. The
+  caps: `MAX_TRACK_POINTS` stops recording (with its message state), 100 pinned points
+  refuse more manual points. `linePoints` while recording shows the track's points (so the
+  panel draws it as the line being drawn).
+- A tool switch and a scope switch drop the track (the lock of T16 keeps them from happening
+  while recording; `MapState` stays safe on its own).
+- **Tests (`state.spec.ts`):** the `state.spec.ts` items of spec §11 for the track (not the
+  border question, not the lock).
+
+### T14: The border question (§7.6) · *needs T13*
+- `MapState`: `borderQuestion`, `chooseBorder(key)`, `answerBorder(onBorder)`, and the hooks
+  where it is asked (§7.6's table): the first point of each tool, the end of a line (on
+  "Lõpeta" / Enter / a straight line's second point), an area's corner near an outline its
+  first corner is on. The panel passes the candidates (outlines within `BORDER_ASK_METERS`,
+  nearest first, at most 3, with the point `snap()` would give on each). Only for GPS points
+  and only with `snapping` on.
+- Start: measuring goes on; the answer moves the first point; finishing first counts as "Jäta
+  siia". End: finishing waits for the answer; "Tagasi" closes it. An area's end answer feeds
+  `addAreaPoint` with the snapped point and its `on` (the side choice follows).
+- Name the type `BorderCandidate` (`BorderOption` is taken).
+- **Tests (`state.spec.ts`):** the "border question" items of spec §11.
+
+### T15: `GpsControls` and the panel wiring (§6, §7.1, §7.2, §7.6) · *needs T12, T13, T14*
+- `GpsControls.svelte` (new; props: the tracker, `MapState`, callbacks for a tap point and
+  the candidates): the "GPS" toggle, the status lines of §6.2 (and the screen lock's grey
+  line), "Punktid" | "Rada" in the multi-point line tool, the large "Lisa punkt siia",
+  "Alusta" / "Peata" / "Jätka" / "Lõpeta" in a track, and the border question (list, choice,
+  "Pane piirile", "Jäta siia", "Tagasi").
+- `MapPanel`: renders it in the "Mõõtmine" box; `gps.want('measure', gpsMode && a measuring
+  tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but not
+  silently snapped: the border question instead, T14); each usable fix while recording goes
+  to `addTrackFix`; the pulsing ring on the point a question is about; the candidates found
+  with the panel's outlines (`outlinesNear` in metres).
+- **Tests:** `GpsControls.svelte.spec.ts` (spec §11); `MapPanel.svelte.spec.ts`: a tap with a
+  fake fix adds a point at the fix; near an outline it asks, and "Pane piirile" puts it on
+  the outline.
+
+### T16: Locked while a track records (§7.4) · *needs T15*
+- `ChatStore.locked` (reads `map.recording`).
+- Layer 1: every control of §7.4's table disabled with its title; the sidebar closes when
+  the lock starts; the chat input's placeholder.
+- Layer 2: `send`, `retry`, `openOnMap`, `open`, `reset`, `MapState.close()`,
+  `HistoryStore` rename / delete and the auth store's logout return without doing anything
+  while locked.
+- Layer 3: `beforeNavigate` in the root layout cancels while locked; `beforeunload` while
+  locked (added and removed with the lock).
+- The banner at the top of the map panel; the tool switch confirm in the box; "Alusta"
+  disabled while an answer streams.
+- **Tests:** the "Lock" item of spec §11 (`store.spec.ts`, `state.spec.ts`,
+  `MapPanel.svelte.spec.ts`, `HistorySidebar.svelte.spec.ts`, and a `ChatInput` /
+  `ChatHeader` check where they are rendered in tests).
+
+## Finishing
+
+### T17: HTTPS for the dev server (§10) · *needs T16*
+- `vite.config.ts`: `@vitejs/plugin-basic-ssl` and `server.host` only with `DEV_HTTPS=1`.
+  Check from a phone (or a second device) that login, chat and the map work over it
+  (`check_origin`). The frontend README: the command and the certificate warning.
+- **Tests:** the existing suites pass.
+
+### T18: Docs and the full check (§11) · *needs all*
+- Docs of spec §11: `docs/data-notes.md` (done in T1, check it), CLAUDE.md ("Map endpoints",
+  "Saved chats" with map notes, "Frontend state" with `GpsTracker`, GPS mode, the lock,
+  `openOnMap`), the backend README's endpoint list if it has one, the frontend README,
+  `docs/future-ideas.md` idea 1 marked as done in spec 15 (with the remaining ideas of §11).
+- The full check: both blocks of the README "Checks" section, with and without
+  `TEST_DATABASE_URL` (the DB layer changed).
+- The manual run of spec §11 needs a phone outdoors: write it up as a checklist in the task's
+  note and leave it for the user; do the parts a desktop browser can fake (Chrome's sensors
+  panel for the location) yourself.

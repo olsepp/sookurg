@@ -10,13 +10,10 @@ import asyncio
 
 from app.tools import notifications, protection
 from app.tools.base import (
-    Citation,
     Tool,
     ToolDeps,
     ToolOutput,
-    estonian_date,
     to_date,
-    unit_map,
     utc_timestamp,
 )
 from app.tools.units import (
@@ -25,8 +22,8 @@ from app.tools.units import (
     fetch_property_units,
     fetch_unit,
     m2_to_ha,
-    outline_of,
     purposes,
+    unit_opening,
     unit_property_id,
 )
 from app.tools.validation import invalid_cadastral_id, normalize_id
@@ -114,7 +111,7 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
         )
 
     feature = result.features[0]
-    boundary = outline_of(feature, cadastral_id)
+    opening = unit_opening(feature, cadastral_id)
     props = feature.get("properties") or {}
     property_id = unit_property_id(props)
     model_result = summarize(props, cadastral_id, fetched_at)
@@ -133,12 +130,10 @@ async def run(tool_input: dict, deps: ToolDeps) -> ToolOutput:
     model_result["property_unit_count"] = count
     # Same key order as before, with the property after the ownership.
     model_result = {k: model_result[k] for k in RESULT_KEYS}
-    changed = estonian_date(model_result["last_changed"])
-    citation = Citation(SOURCE, f"muudetud {changed}" if changed else None)
     return ToolOutput(
         model_result=model_result,
-        map=(unit_map("parcel", cadastral_id, boundary),) if boundary else (),
-        citations=notifications.citations(citation, notified, protected),
+        map=opening.updates,
+        citations=notifications.citations(opening.citation, notified, protected),
     )
 
 

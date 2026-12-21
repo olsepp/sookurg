@@ -149,7 +149,7 @@ async def run_turn(
             if output is None or output.is_error:
                 continue
             for update in output.map:
-                yield _map_event(update)
+                yield map_event(update)
             for citation in output.citations:
                 yield SourceEvent(source=citation.source, detail=citation.detail)
 
@@ -260,7 +260,7 @@ async def _run_tool(
     return _tool_result(block.id, result, is_error=is_error), output
 
 
-def _map_event(update: MapUpdate) -> MapEvent:
+def map_event(update: MapUpdate) -> MapEvent:
     """The map event for a tool's map update. Writes one ``map`` log line (no coordinates)."""
     event = MapEvent(
         layer=update.layer,

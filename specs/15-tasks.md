@@ -115,7 +115,16 @@
   outside Estonia, `NaN`, a string, a missing parameter (422); the WFS down (502); the CQL
   string holds only numbers (inspect the fake WFS's recorded request).
 
-### T3: Opening without the model (§5.3) · *needs nothing*
+### T3: Opening without the model (§5.3) · *needs nothing* · ✅ done
+> `units.py`: `unit_opening(feature, id)` / `property_opening(prop, boundary)` give a
+> `MapOpening` (updates, the cadastre's citation, the note's title); the tools use them, and
+> `open_unit` / `open_property` (raises `NoProperty`) serve the endpoints. `api/map.py`:
+> `opening(kind, id, deps)` (the HTTP errors, for T4's `POST` too) and `opening_events`, which
+> encodes through `agent/chat.py`'s `map_event` (was `_map_event`). Only the cadastre is asked
+> (no EELIS, no notifications); `citations` is the cadastre's line only. WFS down is 503 with
+> the cadastre's message, as in T2. A property's title: "Kaardil: kinnistu 641740 (Kõnnu · 3
+> katastriüksust)"; names joined with " / " as `mapTitle` does. 23 new tests (backend: 977
+> passed, 18 Postgres skipped); the tools' tests unchanged.
 - Factor the map part out of `get_cadastral_unit` and `get_property` into `units.py`, e.g.
   `unit_map_updates(cadastral_id, deps)` and `property_map_updates(cadastral_id, deps)`, each
   returning the `MapUpdate`s, citations and the map note's title text (§5.3). The tools call

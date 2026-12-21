@@ -10,11 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from app.tools.base import (
+    Citation,
     MapUpdate,
     ToolDeps,
     ToolOutput,
+    estonian_date,
     feature_collection,
     property_scope,
+    to_date,
     unit_map,
     unit_scope,
 )
@@ -327,6 +330,96 @@ def property_map(prop: Property, boundary: dict | None) -> tuple[MapUpdate, ...]
             MapUpdate("property", prop.scope, {"type": "FeatureCollection", "features": [feature]})
         )
     return tuple(updates)
+
+
+# --- Opening on the map (spec 15 §5.3) -------------------------------------------------------
+# What get_cadastral_unit and get_property put on the map and under the answer, shared with
+# the endpoints that open a unit or a property without a model call.
+
+
+def cadastre_citation(last_changed: str | None) -> Citation:
+    """The cadastre's source line; ``last_changed`` is an ISO date (``to_date``)."""
+    changed = estonian_date(last_changed)
+    return Citation(SOURCE, f"muudetud {changed}" if changed else None)
+
+
+def units_text(count: int) -> str:
+    return "1 katastriüksus" if count == 1 else f"{count} katastriüksust"
+
+
+@dataclass(frozen=True)
+class MapOpening:
+    """A unit or a property on the map: its map updates, the cadastre's citation, and the
+    map note's text ("Kaardil: …", spec 15 §5.3)."""
+
+    updates: tuple[MapUpdate, ...]
+    citation: Citation
+    title: str
+
+
+NOTE_PREFIX = "Kaardil: "
+
+
+def unit_opening(feature: dict, cadastral_id: str) -> MapOpening:
+    """One unit (a cadastre feature with all fields) on the map, as get_cadastral_unit shows
+    it: its outline (``parcel``, scope ``ky:<id>``)."""
+    props = feature.get("properties") or {}
+    outline = outline_of(feature, cadastral_id)
+    name = props.get("l_aadress")
+    title = f"{NOTE_PREFIX}katastriüksus {cadastral_id}" + (f" ({name})" if name else "")
+    return MapOpening(
+        (unit_map("parcel", cadastral_id, outline),) if outline else (),
+        cadastre_citation(to_date(props.get("muudet"))),
+        title,
+    )
+
+
+def property_last_changed(prop: Property) -> str | None:
+    """The newest ``muudet`` of the property's units, as an ISO date."""
+    changes = [d for f in prop.units if (d := to_date((f.get("properties") or {}).get("muudet")))]
+    return max(changes) if changes else None
+
+
+def property_opening(prop: Property, boundary: dict | None) -> MapOpening:
+    """A property (with units, all fields) on the map, as get_property shows it: the units'
+    outlines and the outer boundary (``property_map``). The note names it as the map panel's
+    title does (``mapTitle``): the units' names and their count."""
+    names = " / ".join(distinct(f["properties"].get("l_aadress") for f in prop.units))
+    if prop.property_id is None:
+        what = f"katastriüksus {prop.unit_ids[0]}" + (f" ({names})" if names else "")
+    else:
+        count = units_text(len(prop.units))
+        what = f"kinnistu {prop.property_id} ({names + ' · ' if names else ''}{count})"
+    return MapOpening(
+        property_map(prop, boundary),
+        cadastre_citation(property_last_changed(prop)),
+        NOTE_PREFIX + what,
+    )
+
+
+class NoProperty(Exception):
+    """The unit has no property number (``kinnistu``), so there is no property to open."""
+
+
+async def open_unit(cadastral_id: str, deps: ToolDeps) -> MapOpening | None:
+    """The unit with this (validated) number on the map; None when it doesn't exist. Raises
+    WfsError."""
+    found = await fetch_unit(cadastral_id, deps)
+    if not found.features:
+        return None
+    return unit_opening(found.features[0], cadastral_id)
+
+
+async def open_property(cadastral_id: str, deps: ToolDeps) -> MapOpening | None:
+    """The property containing the unit with this (validated) number on the map; None when
+    the unit doesn't exist. Raises NoProperty for a unit without a property number, and
+    WfsError."""
+    prop = await load_property(cadastral_id, deps)
+    if not prop.units:
+        return None
+    if prop.property_id is None:
+        raise NoProperty(cadastral_id)
+    return property_opening(prop, property_boundary(prop))
 
 
 # --- Units near a point (spec 15 §5.1) --------------------------------------------------------

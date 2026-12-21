@@ -12,12 +12,9 @@ import asyncio
 
 from app.tools import notifications, protection
 from app.tools.base import (
-    Citation,
     Tool,
     ToolDeps,
     ToolOutput,
-    estonian_date,
-    to_date,
     utc_timestamp,
 )
 from app.tools.units import (
@@ -28,7 +25,8 @@ from app.tools.units import (
     distinct,
     m2_to_ha,
     property_boundary,
-    property_map,
+    property_last_changed,
+    property_opening,
     property_ref,
     purposes,
     sum_m2_to_ha,
@@ -103,8 +101,7 @@ async def get_property(ref: PropertyRef, deps: ToolDeps) -> ToolOutput:
 
     rows = [f.get("properties") or {} for f in prop.units]
     limit = max(deps.settings.max_units_in_result, 0)
-    changes = [d for r in rows if (d := to_date(r.get("muudet")))]
-    last_changed = max(changes) if changes else None
+    last_changed = property_last_changed(prop)
     model_result = {
         "found": True,
         "property_id": prop.property_id,
@@ -151,12 +148,11 @@ async def get_property(ref: PropertyRef, deps: ToolDeps) -> ToolOutput:
             protection.for_tool(boundary, deps),
             notifications.for_tool(boundary, prop.units, deps),
         )
-    changed = estonian_date(last_changed)
-    citation = Citation(SOURCE, f"muudetud {changed}" if changed else None)
+    opening = property_opening(prop, boundary)
     return ToolOutput(
         model_result=model_result,
-        map=property_map(prop, boundary),
-        citations=notifications.citations(citation, notified, protected),
+        map=opening.updates,
+        citations=notifications.citations(opening.citation, notified, protected),
     )
 
 

@@ -41,6 +41,9 @@ function setup(
 		deleteAllConversations: vi.fn(async () => {}),
 		deleteLastTurn: async () => {},
 		saveMeasurements: async () => {},
+		openMapInConversation: async () => {
+			throw new Error('not used');
+		},
 		...api
 	};
 	const history = new HistoryStore(fullApi);

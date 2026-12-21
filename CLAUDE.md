@@ -169,7 +169,7 @@ include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Pl
 `/register`.
 
 **Cross-app constants** that must stay in sync: `MAX_HISTORY_MESSAGES`/`MAX_INPUT_CHARS` in
-`store.svelte.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`);
+`lib/chat/history.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`);
 `MAX_MEASUREMENTS`/`MAX_AREAS`/`MAX_LINE_POINTS` in `lib/map/measure.ts` mirror
 `MAX_LINES`/`MAX_AREAS`/`MAX_LINE_POINTS` in `history/measurements.py`.
 

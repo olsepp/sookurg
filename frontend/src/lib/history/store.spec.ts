@@ -24,6 +24,9 @@ function fakeApi(overrides: Partial<HistoryApi> = {}) {
 		deleteAllConversations: async () => {},
 		deleteLastTurn: async () => {},
 		saveMeasurements: async () => {},
+		openMapInConversation: async () => {
+			throw new Error('not used');
+		},
 		...overrides
 	};
 	return { api, queries };

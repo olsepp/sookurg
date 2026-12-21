@@ -95,6 +95,8 @@ class ConversationRef(BaseModel):
 
 class OpenMapOut(BaseModel):
     conversation: ConversationRef
+    # The map note's text, as GET /api/map/open/... gives it (the chat's title may differ).
+    title: str
     events: list[dict[str, Any]]
     citations: list[dict[str, Any]]
 
@@ -231,6 +233,7 @@ async def open_map(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return OpenMapOut(
         conversation=ConversationRef(id=conversation.id, title=conversation.title),
+        title=found.title,
         events=events,
         citations=citations,
     )

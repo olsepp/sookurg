@@ -261,7 +261,18 @@
 
 ## Frontend: opening the map
 
-### T9: The API calls and the `map` role (§5.2–§5.4) · *needs T2, T3, T5*
+### T9: The API calls and the `map` role (§5.2–§5.4) · *needs T2, T3, T5* · ✅ done
+> **Backend addition:** `POST /api/conversations/open-map` also returns `title`, the note's
+> text (the spec's answer had only the chat's title, which the page can't show as the note),
+> so it is the `GET`'s answer plus `conversation`. `MessageRole` and `OpenKind` /
+> `MapOpening` in `types.ts`; `DisplayMessage.mapEvents` holds a live note's events (a
+> reopened note has none: the server builds a saved chat's history). `toHistory` and
+> `mapNoteContext` moved to a pure `lib/chat/history.ts` with `MAX_HISTORY_MESSAGES` /
+> `MAX_INPUT_CHARS` (the store re-exports the latter; CLAUDE.md updated). **The context line
+> is left out when it would push the message past `MAX_INPUT_CHARS`** (the backend checks
+> every user message of an anonymous history). `fetchUnitsNear` sends 6 decimals. A map
+> message still renders as an answer bubble until T10. 22 new frontend tests (624 passed);
+> backend 1014 passed, 25 Postgres skipped.
 - `lib/chat/types.ts`: `role: 'user' | 'assistant' | 'map'`; a map message has `content`
   (the note's text), its map events and citations.
 - `lib/map/api.ts`: `fetchUnitsNear(point)`, `fetchOpenMap(kind, cadastralId)`.

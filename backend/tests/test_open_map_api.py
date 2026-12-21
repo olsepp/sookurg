@@ -36,6 +36,7 @@ def test_a_new_chat_from_an_opening(api: TestClient, fake_db: FakeDb) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["conversation"]["title"] == "kinnistu 641740 (Kõnnu · 3 katastriüksust)"
+    assert body["title"] == "Kaardil: kinnistu 641740 (Kõnnu · 3 katastriüksust)"
     assert [(e["layer"], e["scope"]) for e in body["events"]] == [
         ("parcel", "kinnistu:641740"),
         ("property", "kinnistu:641740"),
@@ -67,6 +68,7 @@ def test_an_opening_in_an_existing_chat(api: TestClient, fake_db: FakeDb) -> Non
     assert response.status_code == 200
     body = response.json()
     assert body["conversation"] == {"id": str(conv.id), "title": "Vestlus"}
+    assert body["title"] == "Kaardil: katastriüksus 21401:001:0123 (Surju metskond 4)"
     assert body["citations"] == [CADASTRE]
     assert [m.role for m in fake_db.messages(conv.id)] == ["user", "assistant", "map"]
     assert fake_db.conversations[conv.id].summary.updated_at > conv.updated_at

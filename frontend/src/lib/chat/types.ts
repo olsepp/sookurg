@@ -1,3 +1,9 @@
+/**
+ * Who a chat entry is from: the user, Sookurg, or a map note (spec 15 §5.4: the user opened
+ * a unit or property on the map without the model; never sent to the backend as is).
+ */
+export type MessageRole = 'user' | 'assistant' | 'map';
+
 /** One message in the conversation history sent to the backend. */
 export interface ChatMessage {
 	role: 'user' | 'assistant';
@@ -94,6 +100,22 @@ export interface SourceEvent {
 	source: string;
 	/** A short note on the data date, e.g. "inventeeritud 2012–2022"; null if there is none. */
 	detail: string | null;
+}
+
+/** The kind of an opening without the model: one unit, or the whole property containing it. */
+export type OpenKind = 'unit' | 'property';
+
+/**
+ * A unit or property opened on the map without the model (`GET /api/map/open/{kind}/{id}`,
+ * spec 15 §5.3).
+ */
+export interface MapOpening {
+	/** The `map` event payloads, as the SSE `map` events carry them. Unchecked: validate each. */
+	events: unknown[];
+	/** The map note's text, e.g. "Kaardil: kinnistu 5765750 (Surju metskond 4 · 3 katastriüksust)". */
+	title: string;
+	/** As the answer's `source` events. */
+	citations: { source: string; detail: string | null }[];
 }
 
 /** Saved mode only, always the first event: the conversation this turn is stored in. */

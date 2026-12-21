@@ -1,5 +1,7 @@
 import { isFeatureCollection } from '../chat/api';
-import type { FeatureCollection } from '../chat/types';
+import type { FeatureCollection, MapOpening, OpenKind } from '../chat/types';
+import { requestJson } from '../http';
+import type { LonLat } from './measure';
 import type { NotificationCollection } from './notifications';
 import type { ProtectionCollection } from './protection';
 
@@ -172,4 +174,53 @@ async function fetchLayer(
 	const geojson = (body as { geojson?: unknown } | null)?.geojson;
 	if (!isFeatureCollection(geojson)) throw new Error('map layer response has no FeatureCollection');
 	return geojson;
+}
+
+/** A unit at or near the position, from `GET /api/map/units-near` (spec 15 §5.1). */
+export interface NearUnit {
+	cadastral_id: string;
+	/** The unit's address (name), e.g. "Kõnnu"; null if it has none. */
+	address: string | null;
+	/** Village and municipality, e.g. "Võiste, Häädemeeste vald"; null if unknown. */
+	place: string | null;
+	/** The land register's property number; null for a unit without one. */
+	property_id: string | null;
+	area_ha: number | null;
+	/** The position is in the unit. */
+	inside: boolean;
+	/** From the position to the unit's edge, whole metres; 0 inside. */
+	distance_m: number;
+}
+
+export interface UnitsNear {
+	/** Inside first, then by distance; at most 5, all within 50 m. */
+	units: NearUnit[];
+	fetched_at: string;
+}
+
+/**
+ * The units containing `point` or within 50 m of it. Errors are `ApiError`s with the
+ * backend's Estonian `detail` (e.g. 422 "Asukoht ei ole Eestis.").
+ */
+export function fetchUnitsNear(
+	[lon, lat]: LonLat,
+	signal?: AbortSignal,
+	fetchFn: typeof fetch = fetch
+): Promise<UnitsNear> {
+	// 6 decimals (about 10 cm) is all the backend uses.
+	const query = new URLSearchParams({ lon: lon.toFixed(6), lat: lat.toFixed(6) });
+	return requestJson(fetchFn, `/api/map/units-near?${query}`, { signal });
+}
+
+/**
+ * A unit (`unit`) or the whole property containing it (`property`) for the map, without the
+ * model and without storing anything (anonymous chats). Errors are `ApiError`s with the
+ * backend's `detail` (404 "Katastriüksust ei leitud.", "Katastriüksusel pole kinnistut.").
+ */
+export function fetchOpenMap(
+	kind: OpenKind,
+	cadastralId: string,
+	fetchFn: typeof fetch = fetch
+): Promise<MapOpening> {
+	return requestJson(fetchFn, `/api/map/open/${kind}/${encodeURIComponent(cadastralId)}`);
 }

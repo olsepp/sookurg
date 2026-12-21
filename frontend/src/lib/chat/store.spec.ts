@@ -3,7 +3,7 @@ import type { Conversation, StoredMessage } from '../history/api';
 import { ApiError, MSG_UNREACHABLE } from '../http';
 import { makeLine } from '../map/measure';
 import { toSaved, type SavedMeasurements } from '../map/saved';
-import { ChatRequestError } from './api';
+import { ChatRequestError, toMapEvent } from './api';
 import {
 	addSource,
 	ChatStore,
@@ -615,6 +615,98 @@ describe('ChatStore.open', () => {
 		await chat.open(ID);
 		await chat.send('Edasi');
 		expect(requests[0]).toEqual({ conversation_id: ID, message: 'Edasi' });
+	});
+});
+
+describe('ChatStore map notes (spec 15 §5.4)', () => {
+	const PROPERTY = 'kinnistu:5765750';
+	const NOTE = 'Kaardil: kinnistu 5765750 (Surju metskond 4 · 1 katastriüksus)';
+	const outlines = {
+		type: 'FeatureCollection' as const,
+		features: [
+			{
+				type: 'Feature' as const,
+				geometry: { type: 'Polygon', coordinates: [] },
+				properties: { cadastral_id: PARCEL }
+			}
+		]
+	};
+	const parcel = { layer: 'parcel', scope: PROPERTY, cadastral_id: null, geojson: outlines };
+	const boundary = { layer: 'property', scope: PROPERTY, cadastral_id: null, geojson: outlines };
+
+	it('open() keeps a map note and replays its events', async () => {
+		const sources = [{ source: CADASTRE, details: ['muudetud 03.11.2026'] }];
+		const { history } = fakeHistory({
+			[ID]: stored(
+				[
+					{ role: 'user', content: 'Tere' },
+					{ role: 'assistant', content: 'Tere!' },
+					{ role: 'map', content: NOTE, sources }
+				],
+				[parcel, boundary]
+			)
+		});
+		const chat = new ChatStore({ history });
+		await chat.open(ID);
+
+		expect(
+			chat.messages.map(({ role, content, sources, stored }) => [role, content, sources, stored])
+		).toEqual([
+			['user', 'Tere', undefined, undefined],
+			['assistant', 'Tere!', undefined, true],
+			['map', NOTE, sources, undefined]
+		]);
+		expect(chat.map.scope).toBe(PROPERTY);
+		expect([...chat.map.units]).toEqual([PARCEL]);
+	});
+
+	it('a note after a failed answer ends its retry (as the backend)', async () => {
+		const { history } = fakeHistory({
+			[ID]: stored(
+				[
+					{ role: 'user', content: 'Mis siin kasvab?' },
+					{ role: 'assistant', content: '', error: 'Viga' },
+					{ role: 'map', content: NOTE }
+				],
+				[parcel]
+			)
+		});
+		const chat = new ChatStore({ history });
+		await chat.open(ID);
+		expect(chat.canRetry).toBe(false);
+	});
+
+	it('an anonymous question takes the newest note along as one context line', async () => {
+		const { requests, streamChat } = fakeStreamChat(
+			[{ type: 'text', delta: 'Kuused.' }, { type: 'done' }],
+			[{ type: 'done' }]
+		);
+		const chat = new ChatStore({ streamChat });
+		const event = toMapEvent(parcel)!;
+		chat.messages.push({ id: 100, role: 'map', content: NOTE, mapEvents: [event] });
+
+		await chat.send('Mis siin kasvab?');
+		await chat.send('Ja veel?');
+
+		expect(requests).toEqual([
+			{
+				messages: [
+					{
+						role: 'user',
+						content: `(Kasutaja avas kaardil kinnistu 5765750, katastriüksus ${PARCEL}.)
+Mis siin kasvab?`
+					}
+				]
+			},
+			{
+				// The note is older than the last answer now; the stored question stays plain.
+				messages: [
+					{ role: 'user', content: 'Mis siin kasvab?' },
+					{ role: 'assistant', content: 'Kuused.' },
+					{ role: 'user', content: 'Ja veel?' }
+				]
+			}
+		]);
 	});
 });
 

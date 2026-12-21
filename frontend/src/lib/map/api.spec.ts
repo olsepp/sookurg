@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '../http';
+import { fakeFetch as recordingFetch, json } from '../testing';
 import {
 	fetchComposition,
 	fetchNotifications,
+	fetchOpenMap,
+	fetchUnitsNear,
 	fetchPropertyNotifications,
 	fetchPropertyProtection,
 	fetchPropertyStands,
@@ -193,5 +197,57 @@ describe('fetchComposition', () => {
 		await expect(
 			fetchComposition('21401:001:0123', 'SJ286-14', undefined, failing)
 		).rejects.toThrow('Koosseisu ei õnnestunud laadida.');
+	});
+});
+
+describe('fetchUnitsNear', () => {
+	const unit = {
+		cadastral_id: '21401:001:0123',
+		address: 'Surju metskond 4',
+		place: 'Surju, Saarde vald',
+		property_id: '5765750',
+		area_ha: 12.3,
+		inside: true,
+		distance_m: 0
+	};
+
+	it('asks with the position at 6 decimals and reads the answer', async () => {
+		const answer = { units: [unit], fetched_at: '2026-12-21T10:00:00Z' };
+		const { requests, fetchFn } = recordingFetch(json(200, answer));
+		const signal = new AbortController().signal;
+		expect(await fetchUnitsNear([24.7536123456, 58.3501], signal, fetchFn)).toEqual(answer);
+		expect(requests[0].url).toBe('/api/map/units-near?lon=24.753612&lat=58.350100');
+		expect(requests[0].signal).toBe(signal);
+	});
+
+	it("throws an ApiError with the backend's detail", async () => {
+		const { fetchFn } = recordingFetch(json(422, { detail: 'Asukoht ei ole Eestis.' }));
+		const error = await fetchUnitsNear([10, 50], undefined, fetchFn).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ApiError);
+		expect(error).toMatchObject({ message: 'Asukoht ei ole Eestis.', status: 422 });
+	});
+});
+
+describe('fetchOpenMap', () => {
+	const answer = {
+		events: [{ layer: 'parcel', scope: 'ky:21401:001:0123' }],
+		title: 'Kaardil: katastriüksus 21401:001:0123 (Surju metskond 4)',
+		citations: [{ source: 'Maa- ja Ruumiamet, katastriregister', detail: null }]
+	};
+
+	it('gets a unit or a property, the number escaped', async () => {
+		const { requests, fetchFn } = recordingFetch(json(200, answer), json(200, answer));
+		expect(await fetchOpenMap('unit', '21401:001:0123', fetchFn)).toEqual(answer);
+		await fetchOpenMap('property', '21401:001:0123', fetchFn);
+		expect(requests.map((r) => [r.method, r.url])).toEqual([
+			['GET', '/api/map/open/unit/21401%3A001%3A0123'],
+			['GET', '/api/map/open/property/21401%3A001%3A0123']
+		]);
+	});
+
+	it("throws an ApiError with the backend's detail", async () => {
+		const { fetchFn } = recordingFetch(json(404, { detail: 'Katastriüksust ei leitud.' }));
+		const error = await fetchOpenMap('unit', '21401:001:9999', fetchFn).catch((e: unknown) => e);
+		expect(error).toMatchObject({ message: 'Katastriüksust ei leitud.', status: 404 });
 	});
 });

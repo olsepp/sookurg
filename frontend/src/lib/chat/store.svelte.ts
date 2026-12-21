@@ -3,17 +3,28 @@ import { MapState } from '../map/state.svelte';
 import { createHistoryApi, type HistoryApi, type StoredMessage } from '../history/api';
 import { ApiError, errorMessage, MSG_UNEXPECTED } from '../http';
 import { streamChat as streamChatFromBackend, toMapEvent } from './api';
-import type { ChatEvent, ChatMessage, ChatRequest, MessageSource } from './types';
+import { toHistory } from './history';
+import type { ChatEvent, ChatRequest, MapEvent, MessageRole, MessageSource } from './types';
 
 export type { MessageSource } from './types';
+export { MAX_INPUT_CHARS } from './history';
 
 export type StreamChat = (request: ChatRequest, signal?: AbortSignal) => AsyncGenerator<ChatEvent>;
 
-/** A message as shown in the UI. Errors, stop markers and sources are display-only. */
+/**
+ * A message as shown in the UI. Errors, stop markers and sources are display-only. A map
+ * note (role `map`, spec 15 §5.4) records an opening on the map without the model.
+ */
 export interface DisplayMessage {
 	id: number;
-	role: 'user' | 'assistant';
+	role: MessageRole;
 	content: string;
+	/**
+	 * A map note opened in this page: its map events, for the context line the next question
+	 * takes along (`toHistory`). Not there for a reopened saved chat: the server builds its
+	 * history.
+	 */
+	mapEvents?: MapEvent[];
 	error?: string;
 	stopped?: boolean;
 	/** What the backend is doing while no text has arrived yet, e.g. "Otsin katastriüksust…". */
@@ -76,11 +87,6 @@ export function formatSources(sources: MessageSource[]): string {
 		.map(({ source, details }) => (details.length ? `${source} (${details.join('; ')})` : source))
 		.join(' · ');
 }
-
-/** Must match the backend's CHAT_MAX_MESSAGES. Odd, so the trimmed history starts with 'user'. */
-const MAX_HISTORY_MESSAGES = 39;
-/** Must match the backend's CHAT_MAX_MESSAGE_CHARS. */
-export const MAX_INPUT_CHARS = 4000;
 
 /**
  * Chat state for one conversation at a time.
@@ -156,11 +162,7 @@ export class ChatStore {
 		const saved = this.#mode === 'saved';
 		const request: ChatRequest = saved
 			? { conversation_id: this.conversationId, message: content }
-			: {
-					messages: [...toHistory(this.messages), { role: 'user' as const, content }].slice(
-						-MAX_HISTORY_MESSAGES
-					)
-				};
+			: { messages: toHistory(this.messages, content) };
 
 		this.messages.push({ id: this.#nextId++, role: 'user', content });
 		this.messages.push({ id: this.#nextId++, role: 'assistant', content: '' });
@@ -382,20 +384,4 @@ export class ChatStore {
 			stored: row.role === 'assistant' ? true : undefined
 		};
 	}
-}
-
-/**
- * Build the history to send: user/assistant pairs, skipping pairs whose answer is empty
- * (failed or stopped before any text). The backend requires strictly alternating roles.
- */
-function toHistory(messages: DisplayMessage[]): ChatMessage[] {
-	const history: ChatMessage[] = [];
-	for (let i = 0; i + 1 < messages.length; i += 2) {
-		const [question, answer] = [messages[i], messages[i + 1]];
-		if (question.role !== 'user' || answer.role !== 'assistant') continue;
-		if (!answer.content.trim()) continue;
-		history.push({ role: 'user', content: question.content });
-		history.push({ role: 'assistant', content: answer.content });
-	}
-	return history;
 }

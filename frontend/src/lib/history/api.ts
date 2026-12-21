@@ -1,5 +1,5 @@
 import { requestJson } from '../http';
-import type { MessageSource } from '../chat/types';
+import type { MapOpening, MessageRole, MessageSource, OpenKind } from '../chat/types';
 import type { SavedMeasurements } from '../map/saved';
 
 /** A saved conversation in the list. Timestamps are ISO 8601 with a timezone. */
@@ -10,9 +10,12 @@ export interface ConversationSummary {
 	updated_at: string;
 }
 
-/** A stored message, as `GET /api/conversations/{id}` returns it. */
+/**
+ * A stored message, as `GET /api/conversations/{id}` returns it. A map note's events are not
+ * here: they are in the conversation's `map_events` when they are the map's final state.
+ */
 export interface StoredMessage {
-	role: 'user' | 'assistant';
+	role: MessageRole;
 	content: string;
 	error: string | null;
 	stopped: boolean;
@@ -35,6 +38,12 @@ export interface Conversation extends ConversationSummary {
 	measurements: unknown;
 }
 
+/** `POST /api/conversations/open-map`: the opening, and the chat its map note is stored in. */
+export interface SavedMapOpening extends MapOpening {
+	/** The chat (a new one when none was given) and its title. */
+	conversation: { id: string; title: string };
+}
+
 export interface HistoryApi {
 	listConversations(q?: string, signal?: AbortSignal): Promise<ConversationSummary[]>;
 	getConversation(id: string, signal?: AbortSignal): Promise<Conversation>;
@@ -45,6 +54,15 @@ export interface HistoryApi {
 	deleteLastTurn(id: string): Promise<void>;
 	/** Store the chat's measurements in place of the earlier ones (empty: none). */
 	saveMeasurements(id: string, measurements: SavedMeasurements): Promise<void>;
+	/**
+	 * Open a unit or its property on the map without the model and store it as a map note
+	 * in chat `conversationId` (null: a new chat).
+	 */
+	openMapInConversation(
+		conversationId: string | null,
+		kind: OpenKind,
+		cadastralId: string
+	): Promise<SavedMapOpening>;
 }
 
 /** The `/api/conversations` endpoints. Errors are `ApiError`s with the backend's `detail`. */
@@ -75,6 +93,12 @@ export function createHistoryApi(fetchFn: typeof fetch = fetch): HistoryApi {
 			return requestJson(fetchFn, `${url(id)}/measurements`, {
 				method: 'PUT',
 				body: measurements
+			});
+		},
+		openMapInConversation(conversationId, kind, cadastralId) {
+			return requestJson(fetchFn, '/api/conversations/open-map', {
+				method: 'POST',
+				body: { conversation_id: conversationId, kind, cadastral_id: cadastralId }
 			});
 		}
 	};

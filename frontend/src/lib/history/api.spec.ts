@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '../http';
 import { fakeFetch, json } from '../testing';
 import { createHistoryApi } from './api';
 
@@ -100,5 +101,41 @@ describe('history api', () => {
 		await expect(api.renameConversation('x', ' ')).rejects.toThrow(
 			'Pealkiri peab olema 1–100 märki pikk.'
 		);
+	});
+
+	it('opens a unit or property on the map as a map note', async () => {
+		const answer = {
+			conversation: { id: SUMMARY.id, title: 'kinnistu 641740 (Kõnnu · 3 katastriüksust)' },
+			title: 'Kaardil: kinnistu 641740 (Kõnnu · 3 katastriüksust)',
+			events: [{ layer: 'parcel', scope: 'kinnistu:641740' }],
+			citations: [{ source: 'Maa- ja Ruumiamet, katastriregister', detail: null }]
+		};
+		const { requests, fetchFn } = fakeFetch(json(200, answer), json(200, answer));
+		const api = createHistoryApi(fetchFn);
+
+		expect(await api.openMapInConversation(null, 'property', '21401:001:0123')).toEqual(answer);
+		await api.openMapInConversation(SUMMARY.id, 'unit', '21401:001:0123');
+
+		expect(requests.map((r) => [r.method, r.url, r.body])).toEqual([
+			[
+				'POST',
+				'/api/conversations/open-map',
+				{ conversation_id: null, kind: 'property', cadastral_id: '21401:001:0123' }
+			],
+			[
+				'POST',
+				'/api/conversations/open-map',
+				{ conversation_id: SUMMARY.id, kind: 'unit', cadastral_id: '21401:001:0123' }
+			]
+		]);
+	});
+
+	it("throws an opening's error with the backend's detail", async () => {
+		const { fetchFn } = fakeFetch(json(404, { detail: 'Katastriüksusel pole kinnistut.' }));
+		const error = await createHistoryApi(fetchFn)
+			.openMapInConversation(null, 'property', '21401:001:0123')
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ApiError);
+		expect(error).toMatchObject({ message: 'Katastriüksusel pole kinnistut.', status: 404 });
 	});
 });

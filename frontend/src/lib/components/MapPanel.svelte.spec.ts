@@ -17,6 +17,7 @@ import type { NotificationCollection, NotificationGroup } from '#lib/map/notific
 import type { ProtectionCollection, ProtectionKind } from '#lib/map/protection.js';
 import { toSaved } from '#lib/map/saved.js';
 import { MapSplit } from '#lib/map/split.svelte.js';
+import { GpsTracker } from '#lib/map/gps.svelte.js';
 import { MapState } from '#lib/map/state.svelte.js';
 import { fakeFetch, json } from '#lib/testing.js';
 import MapPanel from './MapPanel.svelte';
@@ -53,8 +54,13 @@ function event(layer: MapLayer, scope: string, geojson: FeatureCollection): MapE
  * Renders the panel and waits until it has slid in: a click while it still moves can miss
  * (the target is measured, then the panel moves on).
  */
-async function panel(map: MapState, onclose: () => void = () => {}, split?: MapSplit) {
-	const result = render(MapPanel, { props: { map, onclose, split } });
+async function panel(
+	map: MapState,
+	onclose: () => void = () => {},
+	split?: MapSplit,
+	gps?: GpsTracker
+) {
+	const result = render(MapPanel, { props: { map, onclose, split, gps } });
 	const aside = document.querySelector('aside')!;
 	await new Promise(requestAnimationFrame); // the intro has started by now
 	await expect.poll(() => aside.getAnimations().length).toBe(0);
@@ -1809,6 +1815,131 @@ describe('MapPanel', () => {
 			await panel(map);
 			await expect.element(page.getByRole('list', { name: 'Otsingu vasted' })).toBeVisible();
 			expect(notificationsBox().elements()).toHaveLength(0);
+		});
+	});
+
+	describe('the position (spec 15 §8)', () => {
+		/** A geolocation whose fixes the test pushes. */
+		function fakeGps(options: { secure?: boolean; supported?: boolean } = {}) {
+			let success: PositionCallback | null = null;
+			const geolocation = {
+				watchPosition: vi.fn((ok: PositionCallback) => {
+					success = ok;
+					return 1;
+				}),
+				clearWatch: vi.fn(() => {
+					success = null;
+				})
+			};
+			const gps = new GpsTracker({
+				geolocation: options.supported === false ? null : geolocation,
+				secure: options.secure ?? true,
+				screenLock: { kind: 'none', onchange: null, acquire: async () => false, release() {} }
+			});
+			const fix = (point: LonLat, accuracy = 6) =>
+				success?.({
+					coords: { longitude: point[0], latitude: point[1], accuracy }
+				} as GeolocationPosition);
+			return { gps, geolocation, fix };
+		}
+
+		function unitMap() {
+			const map = new MapState(noStands, noStands, nothingNear);
+			map.apply(event('parcel', 'ky:A', collection(square(26, 58, {}))));
+			return map;
+		}
+
+		const myPosition = () => page.getByRole('button', { name: 'Minu asukoht' });
+
+		/** The position layer's colour at the map's centre, as [r, g, b]; null if nothing. */
+		function centreColour(): number[] | null {
+			const region = page.getByRole('region', { name: 'Kaart' }).element();
+			const box = region.getBoundingClientRect();
+			for (const canvas of region.querySelectorAll<HTMLCanvasElement>('.position-layer canvas')) {
+				const rect = canvas.getBoundingClientRect();
+				const scale = canvas.width / rect.width;
+				const x = Math.round((box.left + box.width / 2 - rect.left) * scale);
+				const y = Math.round((box.top + box.height / 2 - rect.top) * scale);
+				const data = canvas.getContext('2d')?.getImageData(x, y, 1, 1).data;
+				if (data && data[3] > 200) return [data[0], data[1], data[2]];
+			}
+			return null;
+		}
+
+		it('is hidden without geolocation and disabled in an insecure context', async () => {
+			const { gps } = fakeGps({ supported: false });
+			const screen = await panel(unitMap(), () => {}, undefined, gps);
+			await expect.element(myPosition()).not.toBeInTheDocument();
+			screen.unmount();
+
+			const insecure = fakeGps({ secure: false });
+			await panel(unitMap(), () => {}, undefined, insecure.gps);
+			await expect.element(myPosition()).toBeDisabled();
+			await expect
+				.element(myPosition())
+				.toHaveAttribute('title', 'Asukoht vajab turvalist (HTTPS) ühendust.');
+		});
+
+		it('"Minu asukoht" turns the position on and off', async () => {
+			const { gps, geolocation } = fakeGps();
+			await panel(unitMap(), () => {}, undefined, gps);
+			await expect.element(myPosition()).toHaveAttribute('aria-pressed', 'false');
+			await myPosition().click();
+			expect(gps.wants('map')).toBe(true);
+			expect(geolocation.watchPosition).toHaveBeenCalledOnce();
+			await expect.element(myPosition()).toHaveAttribute('aria-pressed', 'true');
+			await expect.element(myPosition()).toHaveAttribute('title', 'Peida minu asukoht');
+			await myPosition().click();
+			expect(gps.wants('map')).toBe(false);
+			expect(geolocation.clearWatch).toHaveBeenCalled();
+			await expect.element(myPosition()).toHaveAttribute('aria-pressed', 'false');
+		});
+
+		it('a fix draws the dot where the map centres; a poor one grey', async () => {
+			const { gps, fix } = fakeGps();
+			await panel(unitMap(), () => {}, undefined, gps);
+			await myPosition().click();
+			fix([26.01, 58.01]);
+			await expect.poll(centreColour).toEqual([0x25, 0x63, 0xeb]);
+			fix([26.01, 58.01], 30);
+			await expect.poll(centreColour).toEqual([0xa8, 0xa2, 0x9e]);
+		});
+
+		it('panning stops following; "Minu asukoht" brings the dot back', async () => {
+			const { gps, fix } = fakeGps();
+			await panel(unitMap(), () => {}, undefined, gps);
+			await myPosition().click();
+			fix([26.01, 58.01]);
+			await expect.poll(centreColour).toEqual([0x25, 0x63, 0xeb]);
+			const region = page.getByRole('region', { name: 'Kaart' });
+			const { width, height } = region.element().getBoundingClientRect();
+			await userEvent.dragAndDrop(region, region, {
+				sourcePosition: { x: width / 2 - 100, y: height / 2 - 60 },
+				targetPosition: { x: width / 2 + 50, y: height / 2 + 40 }
+			});
+			await expect.element(myPosition()).toHaveAttribute('title', 'Too asukoht keskele');
+			fix([26.0101, 58.0101]); // not followed
+			await expect.poll(centreColour).not.toEqual([0x25, 0x63, 0xeb]);
+			await myPosition().click();
+			expect(gps.wants('map')).toBe(true);
+			await expect.element(myPosition()).toHaveAttribute('title', 'Peida minu asukoht');
+			await expect.poll(centreColour).toEqual([0x25, 0x63, 0xeb]);
+		});
+
+		it('closing the panel lets go of the position; reopening turns the dot back on', async () => {
+			const { gps } = fakeGps();
+			const map = unitMap();
+			const screen = await panel(map, () => {}, undefined, gps);
+			await myPosition().click();
+			gps.want('measure', true);
+			screen.unmount();
+			expect(gps.wants('map')).toBe(false);
+			expect(gps.wants('measure')).toBe(false);
+			expect(gps.active).toBe(false);
+
+			await panel(map, () => {}, undefined, gps);
+			expect(gps.wants('map')).toBe(true);
+			expect(gps.wants('measure')).toBe(false);
 		});
 	});
 });

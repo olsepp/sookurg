@@ -29,7 +29,7 @@ export type OpenOnMap = (request: {
 }) => Promise<string | null>;
 
 export interface LocateDeps {
-	gps: Pick<GpsTracker, 'want' | 'fix' | 'status'>;
+	gps: Pick<GpsTracker, 'want' | 'wants' | 'fix' | 'status'>;
 	fetchUnitsNear: FetchUnitsNear;
 	openOnMap: OpenOnMap;
 	now?: () => number;
@@ -145,7 +145,13 @@ export class LocateLookup {
 		const run = this.#run;
 		this.opening = kind;
 		this.error = null;
+		// The dot on the map (spec 15 §8), turned on in the tap itself: the screen lock's
+		// fallback can only start from a tap (§4.3). Off again if the opening fails.
+		const { gps } = this.#deps;
+		const positionWasOn = gps.wants('map');
+		gps.want('map', true);
 		const error = await this.#deps.openOnMap({ kind, cadastralId: unit.cadastral_id });
+		if (error !== null && !positionWasOn) gps.want('map', false);
 		if (run !== this.#run) return false; // cancelled meanwhile
 		this.opening = null;
 		if (error !== null) {

@@ -54,6 +54,8 @@ export class GpsTracker {
 	#now: () => number;
 	#watchId: number | null = null;
 	#lockWanted = false;
+	/** `'map'` was on when the map panel closed. */
+	#mapOnReopen = false;
 
 	constructor(deps: GpsDeps = {}) {
 		this.#geolocation =
@@ -96,8 +98,26 @@ export class GpsTracker {
 		this.#updateLock();
 	}
 
+	/**
+	 * The map panel closes (spec 15 §8): the dot and GPS mode let go of the position, and the
+	 * dot comes back with `mapOpened()` if it was on.
+	 */
+	mapClosed(): void {
+		this.#mapOnReopen = this.#reasons.map;
+		this.want('map', false);
+		this.want('measure', false);
+	}
+
+	/** The map panel opens: the dot again if it was on when the panel closed. */
+	mapOpened(): void {
+		if (!this.#mapOnReopen) return;
+		this.#mapOnReopen = false;
+		this.want('map', true);
+	}
+
 	/** Turns every reason off (leaving the page). */
 	stop(): void {
+		this.#mapOnReopen = false;
 		this.#reasons = { map: false, measure: false, lookup: false };
 		this.#stopWatch();
 		this.#updateLock();

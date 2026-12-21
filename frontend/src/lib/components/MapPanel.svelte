@@ -1,16 +1,17 @@
 <script lang="ts">
 	import 'ol/ol.css';
-	import { isEmpty } from 'ol/extent';
+	import { containsCoordinate, isEmpty } from 'ol/extent';
 	import Feature, { type FeatureLike } from 'ol/Feature';
 	import GeoJSON from 'ol/format/GeoJSON';
 	import LineString from 'ol/geom/LineString';
 	import MultiPolygon from 'ol/geom/MultiPolygon';
 	import Point from 'ol/geom/Point';
-	import Polygon from 'ol/geom/Polygon';
+	import Polygon, { circular } from 'ol/geom/Polygon';
 	import TileLayer from 'ol/layer/Tile';
 	import PointerInteraction from 'ol/interaction/Pointer';
 	import VectorLayer from 'ol/layer/Vector';
 	import OlMap from 'ol/Map';
+	import { unByKey } from 'ol/Observable';
 	import Overlay from 'ol/Overlay';
 	import type { Pixel } from 'ol/pixel';
 	import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
@@ -100,8 +101,11 @@
 		withAlpha,
 		type SpeciesGroupId
 	} from '#lib/map/species.js';
+	import type { GpsTracker } from '#lib/map/gps.svelte.js';
 	import type { LandLayerStatus } from '#lib/map/land-layer.svelte.js';
+	import { MSG_DENIED, MSG_INSECURE, MSG_UNAVAILABLE } from '#lib/map/locate.svelte.js';
 	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
+	import { usable } from '#lib/map/track.js';
 	import type { LineTool, MapState, MapTool } from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
 	import NoteDialog from './NoteDialog.svelte';
@@ -113,9 +117,83 @@
 		/** The width beside the chat; without it the panel has its default width, no handle. */
 		split?: MapSplit;
 		onclose: () => void;
+		/** The phone's position (the dot, "Minu asukoht"); without it the map shows none. */
+		gps?: GpsTracker;
 	}
 
-	let { map, split, onclose }: Props = $props();
+	let { map, split, onclose, gps }: Props = $props();
+
+	// The position (spec 15 §8). The map centres on each new fix until the user pans it.
+	let following = $state(false);
+	/**
+	 * How to meet the first fix since the dot turned on: `'zoom'` ("Minu asukoht": centre,
+	 * zoom 17 or closer), `'ifVisible'` (an opening, or the panel reopened: the map keeps its
+	 * view and follows only if the dot is in it). Null once it came.
+	 */
+	let firstFix: 'zoom' | 'ifVisible' | null = null;
+	/** Whether `'map'` wanted the position when last seen (to notice it turning on). */
+	let positionWasOn = false;
+	/** For greying out a fix that grew too old while no new one came. */
+	let clock = $state(Date.now());
+
+	const positionOn = $derived(gps?.wants('map') ?? false);
+	/** The fix the map shows: while the dot or GPS measuring wants the position. */
+	const shownFix = $derived(gps && (gps.wants('map') || gps.wants('measure')) ? gps.fix : null);
+	const fixUsable = $derived(shownFix !== null && usable(shownFix, clock));
+
+	// The panel opens: the dot again if it was on when it closed; closing lets go of it.
+	$effect(() => {
+		if (!gps) return;
+		untrack(() => gps.mapOpened());
+		return () => gps.mapClosed();
+	});
+
+	$effect(() => {
+		const on = positionOn;
+		untrack(() => {
+			// Turned on elsewhere (an opening) or already on as the panel opens.
+			if (on && !positionWasOn) firstFix ??= 'ifVisible';
+			if (!on) {
+				following = false;
+				firstFix = null;
+			}
+			positionWasOn = on;
+		});
+	});
+
+	$effect(() => {
+		if (!shownFix) return;
+		const timer = setInterval(() => (clock = Date.now()), 1000);
+		return () => clearInterval(timer);
+	});
+
+	/** Set once the map exists: centre on the newest fix (and zoom in, for "Minu asukoht"). */
+	let centreOnFix: ((zoomIn: boolean) => void) | null = null;
+
+	/** "Minu asukoht": on (centre and follow); on but not following: back to the dot; else off. */
+	function toggleMyPosition() {
+		if (!gps) return;
+		if (!positionOn) {
+			// The position effect centres on the fix there is (GPS measuring) or the next one.
+			firstFix = 'zoom';
+			following = true;
+			gps.want('map', true); // from the tap: the screen lock may start
+		} else if (!following && gps.fix) {
+			following = true;
+			centreOnFix?.(false);
+		} else {
+			gps.want('map', false);
+		}
+	}
+
+	const myPositionTitle = $derived.by(() => {
+		if (!gps) return '';
+		if (!gps.secure) return MSG_INSECURE;
+		if (positionOn && gps.status === 'denied') return MSG_DENIED;
+		if (positionOn && gps.status === 'unavailable') return MSG_UNAVAILABLE;
+		if (!positionOn) return 'Näita minu asukohta';
+		return following ? 'Peida minu asukoht' : 'Too asukoht keskele';
+	});
 
 	let aside = $state<HTMLElement>();
 	/** The width handle is being dragged. */
@@ -994,6 +1072,41 @@
 			style: (feature) => (feature.get('large') ? openNotePin : notePin)
 		});
 
+		// The position (spec 15 §8): the accuracy on the ground and a dot; grey when the fix
+		// can't lay down a point. Not a handle: no click or drag finds it.
+		const positionColors = {
+			blue: { dot: '#2563eb', fill: 'rgba(37, 99, 235, 0.15)', line: 'rgba(37, 99, 235, 0.5)' },
+			grey: { dot: '#a8a29e', fill: 'rgba(120, 113, 108, 0.15)', line: 'rgba(120, 113, 108, 0.5)' }
+		};
+		const positionStyles = Object.fromEntries(
+			Object.entries(positionColors).map(([name, color]) => [
+				name,
+				{
+					dot: new Style({
+						image: new Circle({
+							radius: 8,
+							fill: new Fill({ color: color.dot }),
+							stroke: new Stroke({ color: '#ffffff', width: 2.5 })
+						})
+					}),
+					circle: new Style({
+						fill: new Fill({ color: color.fill }),
+						stroke: new Stroke({ color: color.line, width: 1 })
+					})
+				}
+			])
+		);
+		const positionSource = new VectorSource();
+		const positionLayer = new VectorLayer({
+			// Its own canvas, not shared with the tiles (which a test can't read back).
+			className: 'ol-layer position-layer',
+			source: positionSource,
+			style: (feature) =>
+				positionStyles[feature.get('grey') ? 'grey' : 'blue'][
+					feature.get('part') as 'dot' | 'circle'
+				]
+		});
+
 		/** The pointer over the map (view projection); null while it is outside. */
 		let pointer: number[] | null = null;
 		/** Alt is held down: no snapping (spec 10 §5.4). */
@@ -1235,6 +1348,7 @@
 				markerLayer,
 				draftLayer,
 				measureLayer,
+				positionLayer,
 				noteLayer
 			]
 		});
@@ -1790,6 +1904,51 @@
 			});
 		});
 
+		// The position: drawn on every fix (and greyed as it ages), followed while `following`.
+		$effect(() => {
+			const fix = shownFix;
+			const grey = !fixUsable;
+			positionSource.clear();
+			if (!fix) return;
+			const circle = circular(fix.point, fix.accuracy, 64).transform('EPSG:4326', 'EPSG:3857');
+			positionSource.addFeatures([
+				new Feature({ geometry: circle, part: 'circle', grey }),
+				new Feature({ geometry: new Point(fromLonLat(fix.point)), part: 'dot', grey })
+			]);
+		});
+		centreOnFix = (zoomIn) => {
+			const fix = untrack(() => gps?.fix);
+			if (!fix) return;
+			const zoom = view.getZoom() ?? 0;
+			if (view.getAnimating()) view.cancelAnimations();
+			view.animate({
+				center: fromLonLat(fix.point),
+				...(zoomIn && zoom < 17 ? { zoom: 17 } : {}),
+				duration: 300
+			});
+		};
+		$effect(() => {
+			const fix = shownFix;
+			if (!fix || !positionOn) return;
+			untrack(() => {
+				if (firstFix === 'zoom') {
+					following = true;
+					centreOnFix?.(true);
+				} else if (firstFix === 'ifVisible') {
+					const extent = view.calculateExtent(created.getSize());
+					following = containsCoordinate(extent, fromLonLat(fix.point));
+				} else if (following) {
+					centreOnFix?.(false);
+				}
+				firstFix = null;
+			});
+		});
+		// Panning by hand stops following (zooming doesn't). No return value: `false` from an
+		// OpenLayers listener would stop the drag reaching the handles.
+		const stopFollowing = created.on('pointerdrag', () => {
+			following = false;
+		});
+
 		olMap = created;
 		mapElement = target;
 		return () => {
@@ -1800,6 +1959,8 @@
 			stopAltDown();
 			stopAltUp();
 			olMap = null;
+			centreOnFix = null;
+			unByKey(stopFollowing);
 			zoomToMatch = null;
 			zoomBy = null;
 			view.un('change:resolution', updateZoomLimits);
@@ -2607,20 +2768,28 @@
 				{/if}
 			</div>
 
-			<!-- Zooming: a floating bar like the tools, in the top-right corner. -->
-			<div
-				class="absolute top-2 right-2 flex flex-col gap-0.5 rounded-xl bg-white/90 p-1 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
-				role="group"
-				aria-label="Suumimine"
-			>
-				{#each zoomButtons as { delta, label, enabled } (delta)}
+			<!-- "Minu asukoht", then zooming: floating like the tools, in the top-right corner. -->
+			<div class="absolute top-2 right-2 flex flex-col items-end gap-2">
+				{#if gps?.supported}
 					<button
 						type="button"
-						onclick={() => zoomBy?.(delta)}
-						disabled={!enabled}
-						aria-label={label}
-						title={label}
-						class={`grid size-9 place-items-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900 disabled:text-stone-300 disabled:hover:bg-transparent ${FOCUS_CLASS}`}
+						onclick={toggleMyPosition}
+						disabled={!gps.secure}
+						aria-label="Minu asukoht"
+						aria-pressed={positionOn}
+						title={myPositionTitle}
+						class={[
+							'grid size-11 place-items-center rounded-full shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm transition-colors disabled:text-stone-300',
+							positionOn && following
+								? 'bg-blue-600 text-white hover:bg-blue-700'
+								: positionOn
+									? 'bg-white/90 text-blue-600 hover:bg-white'
+									: 'bg-white/90 text-stone-600 hover:bg-white hover:text-stone-900',
+							positionOn &&
+								(gps.status === 'denied' || gps.status === 'unavailable') &&
+								'text-amber-600!',
+							FOCUS_CLASS
+						]}
 					>
 						<svg
 							viewBox="0 0 24 24"
@@ -2631,10 +2800,40 @@
 							class="size-5"
 							aria-hidden="true"
 						>
-							<path d={delta > 0 ? 'M12 5v14M5 12h14' : 'M5 12h14'} />
+							<circle cx="12" cy="12" r="6.5" />
+							<circle cx="12" cy="12" r="2" fill="currentColor" />
+							<path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
 						</svg>
 					</button>
-				{/each}
+				{/if}
+				<div
+					class="flex flex-col gap-0.5 rounded-xl bg-white/90 p-1 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
+					role="group"
+					aria-label="Suumimine"
+				>
+					{#each zoomButtons as { delta, label, enabled } (delta)}
+						<button
+							type="button"
+							onclick={() => zoomBy?.(delta)}
+							disabled={!enabled}
+							aria-label={label}
+							title={label}
+							class={`grid size-9 place-items-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900 disabled:text-stone-300 disabled:hover:bg-transparent ${FOCUS_CLASS}`}
+						>
+							<svg
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								class="size-5"
+								aria-hidden="true"
+							>
+								<path d={delta > 0 ? 'M12 5v14M5 12h14' : 'M5 12h14'} />
+							</svg>
+						</button>
+					{/each}
+				</div>
 			</div>
 
 			<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->

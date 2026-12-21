@@ -119,6 +119,33 @@ describe('GpsTracker reasons', () => {
 		expect(lock.release).toHaveBeenCalledOnce();
 	});
 
+	it('mapClosed() lets go of the dot and GPS mode; mapOpened() brings the dot back', () => {
+		const { tracker, watches, lock } = make();
+		tracker.want('map', true);
+		tracker.want('measure', true);
+		tracker.mapClosed();
+		expect(tracker.active).toBe(false);
+		expect(watches.size).toBe(0);
+		expect(lock.release).toHaveBeenCalledOnce();
+		tracker.mapOpened();
+		expect(tracker.wants('map')).toBe(true);
+		expect(tracker.wants('measure')).toBe(false);
+		// Once only: closed with the dot off, it stays off.
+		tracker.want('map', false);
+		tracker.mapClosed();
+		tracker.mapOpened();
+		expect(tracker.wants('map')).toBe(false);
+	});
+
+	it('mapClosed() keeps a lookup going', () => {
+		const { tracker, watches } = make();
+		tracker.want('lookup', true);
+		tracker.want('map', true);
+		tracker.mapClosed();
+		expect(tracker.wants('lookup')).toBe(true);
+		expect(watches.size).toBe(1);
+	});
+
 	it('ignores a fix arriving after the watch stopped', () => {
 		const { tracker, watches } = make();
 		tracker.want('map', true);

@@ -112,6 +112,6 @@
 	</section>
 
 	{#if chat.map.open}
-		<MapPanel map={chat.map} {split} onclose={closeMap} />
+		<MapPanel map={chat.map} {split} {gps} onclose={closeMap} />
 	{/if}
 </div>

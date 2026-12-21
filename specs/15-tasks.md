@@ -335,7 +335,22 @@
 - **Tests (`LocateButton.svelte.spec.ts`):** the cases of spec §11 for it, with a fake
   tracker (fixes pushed by the test) and a fake fetcher; fake timers for the 15 s.
 
-### T12: The position on the map (§8) · *needs T8, T11*
+### T12: The position on the map (§8) · *needs T8, T11* · ✅ done
+> `GpsTracker.mapClosed()` / `mapOpened()`: the panel calls them as it unmounts and mounts
+> (`'map'` and `'measure'` off; `'map'` back on once if it was). `MapPanel` takes `gps` as an
+> optional prop (no dot, no button without it, so older tests are unchanged). The dot shows
+> while `'map'` or `'measure'` wants the position; grey when not `usable`, re-checked every
+> second. The accuracy circle is `circular` on the ground. The position layer has its own
+> canvas (`className`), as the tiles taint the shared one and a test reads the dot's colour
+> back. "Minu asukoht" turned on, or tapped while not following, centres (zoom 17 or closer
+> only for the button's first fix); tapped while following turns it off. Its title says
+> which ("Näita minu asukohta" / "Too asukoht keskele" / "Peida minu asukoht", or the
+> denied / unavailable / insecure text, amber icon). Turned on elsewhere (an opening, the
+> panel reopened): the first fix keeps the view and follows only if the dot is in it. A drag
+> on the map stops following (OpenLayers' `pointerdrag`; the listener must not return
+> `false`, or handle drags break). `LocateLookup.openSelected` turns `'map'` on in the tap,
+> before the request, and off again if the opening fails. The zoom bar is now under the
+> button in one top-right column. 9 new tests (frontend: 660 passed).
 - `MapPanel`: the position layer (dot and accuracy circle, grey when not usable), following
   (centre on each fix until the user pans; zoom ≥ 17 on the first fix, except after an
   opening, which fits the scope), and "Minu asukoht" (`aria-pressed`, `want('map', …)`,

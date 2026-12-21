@@ -200,6 +200,8 @@ describe('LocateButton', () => {
 		t.geo.fix(10);
 		await t.screen.getByRole('button', { name: 'Ava kogu kinnistu' }).click();
 		expect(t.openOnMap).toHaveBeenCalledWith({ kind: 'property', cadastralId: 'A' });
+		// The dot on the map, turned on in the tap (spec 15 §8).
+		expect(t.gps.wants('map')).toBe(true);
 		await expect.element(t.screen.getByRole('dialog')).not.toBeInTheDocument();
 	});
 
@@ -248,6 +250,7 @@ describe('LocateButton', () => {
 		t.geo.fix(10);
 		await t.screen.getByRole('button', { name: 'Ava kogu kinnistu' }).click();
 		await expect.element(t.box()).toHaveTextContent('Katastriüksusel pole kinnistut.');
+		expect(t.gps.wants('map')).toBe(false);
 		await expect.element(t.screen.getByRole('button', { name: 'Ava kogu kinnistu' })).toBeEnabled();
 	});
 

@@ -1636,6 +1636,115 @@ describe('MapState border question (spec 15 §7.6)', () => {
 		expect(map.borderQuestion).toBeNull();
 		expect(map.areaPoints).toHaveLength(3);
 	});
+
+	it('a tool switch\'s "Lõpeta rada" waits for the end question, then switches', () => {
+		const map = asking('path');
+		map.startTrack(FAR);
+		map.addTrackFix(at(120, 150));
+		map.addTrackFix(at(120, 190)); // 10 m from the north edge
+		map.chooseTool('area');
+		map.finishTrackAndSwitch();
+		expect(map.borderQuestion?.at).toBe('end');
+		expect(map.toolSwitch).toBeNull();
+		expect(map.tool).toBe('path');
+
+		map.closeBorderQuestion(); // "Tagasi": the track and the tool stay
+		expect(map.recording).toBe(true);
+		map.finishLine();
+		map.answerBorder(false);
+		expect(map.recording).toBe(false);
+		expect(map.tool).toBe('path'); // finished without the switch: no switch
+
+		const switching = asking('path');
+		switching.startTrack(FAR);
+		switching.addTrackFix(at(120, 190));
+		switching.chooseTool('area');
+		switching.finishTrackAndSwitch();
+		switching.answerBorder(true);
+		expect(switching.measurements).toHaveLength(1);
+		expect(switching.tool).toBe('area');
+	});
+});
+
+describe('MapState locked while a track records (spec 15 §7.4)', () => {
+	const M_PER_DEG = (6371008.8 * Math.PI) / 180;
+	const north = (m: number): LonLat => [26, 58 + m / M_PER_DEG];
+
+	/** A map in the multi-point line tool recording a track of two points, the panel open. */
+	function recording() {
+		const map = new MapState(fakeFetchStands().fetchStands, undefined, quiet);
+		map.apply(event('parcel'));
+		map.show();
+		map.chooseLineTool('path');
+		map.startTrack(north(0));
+		map.addTrackFix(north(10));
+		return map;
+	}
+
+	it("can't close the panel while recording or paused; can after finishing or dropping", () => {
+		const map = recording();
+		map.close();
+		expect(map.open).toBe(true);
+		map.pauseTrack();
+		map.close();
+		expect(map.open).toBe(true);
+		map.finishLine();
+		map.close();
+		expect(map.open).toBe(false);
+
+		const dropped = recording();
+		dropped.cancelLine();
+		dropped.close();
+		expect(dropped.open).toBe(false);
+	});
+
+	it('another tool asks first and keeps the track; the same tool changes nothing', () => {
+		const map = recording();
+		expect(map.chooseTool('path')).toBe(true);
+		expect(map.toolSwitch).toBeNull();
+
+		expect(map.chooseTool('area')).toBe(false);
+		expect(map.toolSwitch).toBe('area');
+		expect(map.tool).toBe('path');
+		expect(map.recording).toBe(true);
+		expect(map.track).toHaveLength(2);
+
+		map.keepTrack(); // "Tagasi"
+		expect(map.toolSwitch).toBeNull();
+		expect(map.recording).toBe(true);
+
+		expect(map.chooseLineTool('measure')).toBe(false);
+		expect(map.toolSwitch).toBe('measure');
+		expect(map.lineTool).toBe('path');
+	});
+
+	it('"Lõpeta rada" finishes the track, then switches', () => {
+		const map = recording();
+		map.chooseLineTool('measure');
+		map.finishTrackAndSwitch();
+		expect(map.recording).toBe(false);
+		expect(map.measurements[0].points).toEqual([north(0), north(10)]);
+		expect(map.tool).toBe('measure');
+		expect(map.lineTool).toBe('measure');
+		expect(map.toolSwitch).toBeNull();
+	});
+
+	it('"Katkesta rada" drops the track, then switches', () => {
+		const map = recording();
+		map.chooseTool('select');
+		map.cancelTrackAndSwitch();
+		expect(map.recording).toBe(false);
+		expect(map.measurements).toEqual([]);
+		expect(map.tool).toBe('select');
+	});
+
+	it('the question goes when the track is finished another way', () => {
+		const map = recording();
+		map.chooseTool('area');
+		map.finishLine(); // the box's own "Lõpeta"
+		expect(map.toolSwitch).toBeNull();
+		expect(map.tool).toBe('path');
+	});
 });
 
 describe('MapState area tool', () => {

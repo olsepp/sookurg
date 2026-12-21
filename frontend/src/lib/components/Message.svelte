@@ -3,7 +3,7 @@
 	import { renderMarkdown } from '#lib/chat/markdown.js';
 	import { formatSources, type DisplayMessage } from '#lib/chat/store.svelte.js';
 	import { enhanceTables, tableAction } from '#lib/chat/tables.js';
-	import type { MapState } from '#lib/map/state.svelte.js';
+	import { MSG_TRACK_LOCKED, type MapState } from '#lib/map/state.svelte.js';
 
 	interface Props {
 		message: DisplayMessage;
@@ -13,9 +13,14 @@
 		map?: MapState;
 		/** Set when this answer failed and can be asked again ("Proovi uuesti"). */
 		onretry?: () => void;
+		/**
+		 * A track records (spec 15 §7.4): "Proovi uuesti" and a map note are disabled. Stand
+		 * links stay: they never switch the map.
+		 */
+		locked?: boolean;
 	}
 
-	let { message, streaming = false, map, onretry }: Props = $props();
+	let { message, streaming = false, map, onretry, locked = false }: Props = $props();
 
 	const html = $derived(message.role === 'assistant' ? renderMarkdown(message.content) : '');
 
@@ -84,8 +89,9 @@
 			<button
 				type="button"
 				onclick={() => map?.show()}
-				title="Näita kaarti"
-				class="flex items-center gap-1.5 rounded-md text-left text-sm text-stone-500 hover:text-spruce-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-spruce-800"
+				disabled={locked}
+				title={locked ? MSG_TRACK_LOCKED : 'Näita kaarti'}
+				class="flex items-center gap-1.5 rounded-md text-left text-sm text-stone-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-spruce-800 enabled:hover:text-spruce-800 disabled:cursor-not-allowed"
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -157,7 +163,9 @@
 						<button
 							type="button"
 							onclick={onretry}
-							class="flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+							disabled={locked}
+							title={locked ? MSG_TRACK_LOCKED : undefined}
+							class="flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1 font-medium text-red-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 enabled:hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
 						>
 							<svg
 								viewBox="0 0 24 24"

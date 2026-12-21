@@ -58,9 +58,10 @@ async function panel(
 	map: MapState,
 	onclose: () => void = () => {},
 	split?: MapSplit,
-	gps?: GpsTracker
+	gps?: GpsTracker,
+	busy = false
 ) {
-	const result = render(MapPanel, { props: { map, onclose, split, gps } });
+	const result = render(MapPanel, { props: { map, onclose, split, gps, busy } });
 	const aside = document.querySelector('aside')!;
 	await new Promise(requestAnimationFrame); // the intro has started by now
 	await expect.poll(() => aside.getAnimations().length).toBe(0);
@@ -1951,13 +1952,13 @@ describe('MapPanel', () => {
 			const tapButton = () => page.getByRole('button', { name: 'Lisa punkt siia' });
 
 			/** The panel with the unit, the multi-point line tool and GPS mode on. */
-			async function measuring() {
+			async function measuring(onclose: () => void = () => {}, busy = false) {
 				const { gps, fix } = fakeGps();
 				const map = unitMap();
-				await panel(map, () => {}, undefined, gps);
+				const screen = await panel(map, onclose, undefined, gps, busy);
 				await pickLineTool('Murdjoon');
 				await page.getByRole('button', { name: 'GPS' }).click();
-				return { gps, fix, map };
+				return { gps, fix, map, screen };
 			}
 
 			it('GPS mode wants the position while a measuring tool is on', async () => {
@@ -2023,6 +2024,110 @@ describe('MapPanel', () => {
 				await page.getByRole('button', { name: 'Lõpeta' }).click();
 				expect(map.recording).toBe(false);
 				expect(map.measurements[0].points).toEqual([INSIDE, [26.001, 58.0011]]);
+			});
+
+			describe('locked while a track records (spec 15 §7.4)', () => {
+				const LOCKED = 'Rada salvestub. Lõpeta rada enne.';
+				const closeButton = () => page.getByRole('button', { name: 'Sulge kaart' });
+
+				/** `measuring()` with a track started at `INSIDE`. */
+				async function recording(onclose: () => void = () => {}) {
+					const measured = await measuring(onclose);
+					await page.getByRole('button', { name: 'Rada' }).click();
+					measured.fix(INSIDE);
+					await page.getByRole('button', { name: 'Alusta' }).click();
+					expect(measured.map.recording).toBe(true);
+					return measured;
+				}
+
+				it("can't be closed, with the ✕ or Escape; the banner says why", async () => {
+					const onclose = vi.fn();
+					const { fix, map } = await recording(onclose);
+					await expect.element(closeButton()).toBeDisabled();
+					await expect.element(closeButton()).toHaveAttribute('title', LOCKED);
+					await userEvent.keyboard('{Escape}');
+					expect(onclose).not.toHaveBeenCalled();
+					expect(map.recording).toBe(true); // nor drops the track
+					expect(map.track).toHaveLength(1);
+
+					const banner = page.getByTestId('track-banner');
+					await expect.element(banner).toHaveTextContent('Rada salvestub · 0 m');
+					fix([26.001, 58.0011]); // 11 m on
+					await expect.element(banner).toHaveTextContent('Rada salvestub · 11 m');
+					await page.getByRole('button', { name: 'Peata' }).click();
+					await expect.element(banner).toHaveTextContent('Rada salvestub · 11 m · Peatatud');
+					await userEvent.keyboard('{Escape}'); // still locked while paused
+					expect(onclose).not.toHaveBeenCalled();
+
+					await page.getByRole('button', { name: 'Lõpeta' }).click();
+					await expect.element(banner).not.toBeInTheDocument();
+					await expect.element(closeButton()).toBeEnabled();
+					await userEvent.keyboard('{Escape}');
+					expect(onclose).toHaveBeenCalledOnce();
+				});
+
+				it('comes back after "Katkesta" too', async () => {
+					await recording();
+					await page.getByRole('button', { name: 'Katkesta' }).click();
+					await expect.element(closeButton()).toBeEnabled();
+					await expect.element(page.getByText('Rada salvestub')).not.toBeInTheDocument();
+				});
+
+				it('another tool asks first: "Tagasi", "Katkesta rada", "Lõpeta rada"', async () => {
+					const { map, fix } = await recording();
+					const question = () => page.getByText('Rada on pooleli. Lõpeta see enne?');
+					const areaTool = () => page.getByRole('button', { name: 'Mõõda pindala' });
+
+					await areaTool().click();
+					await expect.element(question()).toBeVisible();
+					expect(map.tool).toBe('path');
+					expect(map.recording).toBe(true);
+					await expect.element(page.getByRole('button', { name: 'Lõpeta rada' })).toBeDisabled();
+					await page.getByRole('button', { name: 'Tagasi', exact: true }).click();
+					await expect.element(question()).not.toBeInTheDocument();
+					expect(map.recording).toBe(true);
+
+					fix([26.001, 58.0011]);
+					await expect.poll(() => map.track.length).toBe(2);
+					await areaTool().click();
+					await page.getByRole('button', { name: 'Lõpeta rada' }).click();
+					expect(map.recording).toBe(false);
+					expect(map.measurements).toHaveLength(1);
+					expect(map.tool).toBe('area');
+					await expect.element(question()).not.toBeInTheDocument();
+
+					await pickLineTool('Murdjoon');
+					await page.getByRole('button', { name: 'Alusta' }).click();
+					await areaTool().click();
+					await page.getByRole('button', { name: 'Katkesta rada' }).click();
+					expect(map.recording).toBe(false);
+					expect(map.measurements).toHaveLength(1);
+					expect(map.tool).toBe('area');
+				});
+
+				it('Escape closes the tool switch question first', async () => {
+					const { map } = await recording();
+					await page.getByRole('button', { name: 'Vali', exact: true }).click();
+					expect(map.toolSwitch).toBe('select');
+					await userEvent.keyboard('{Escape}');
+					expect(map.toolSwitch).toBeNull();
+					expect(map.recording).toBe(true);
+				});
+
+				it('"Alusta" waits while an answer streams', async () => {
+					const { fix, screen } = await measuring(() => {}, true);
+					await page.getByRole('button', { name: 'Rada' }).click();
+					fix(INSIDE);
+					const start = page.getByRole('button', { name: 'Alusta' });
+					await expect.element(start).toBeDisabled();
+					await expect.element(start).toHaveAttribute('title', 'Oota, kuni vastus on valmis.');
+					// `rerender` replaces every prop, so the panel lets go of the position and asks
+					// again (in the app only `busy` changes): a new fix.
+					await screen.rerender({ busy: false });
+					fix(INSIDE);
+					await expect.element(start).toBeEnabled();
+					await expect.element(start).toHaveAttribute('title', 'Alusta rada sinu asukohast');
+				});
 			});
 		});
 	});

@@ -10,9 +10,11 @@
 		map?: MapState;
 		/** Set when the last answer failed and can be asked again. */
 		onretry?: () => void;
+		/** A track records (spec 15 §7.4): the retry button and map notes are disabled. */
+		locked?: boolean;
 	}
 
-	let { messages, streaming, map, onretry }: Props = $props();
+	let { messages, streaming, map, onretry, locked = false }: Props = $props();
 
 	/** Follow new text only while the user is at the bottom; don't fight them scrolling up. */
 	let followBottom = true;
@@ -39,6 +41,7 @@
 				<Message
 					{message}
 					{map}
+					{locked}
 					streaming={streaming && last}
 					onretry={last ? onretry : undefined}
 				/>

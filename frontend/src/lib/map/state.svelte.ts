@@ -48,6 +48,9 @@ import {
 	type TrackPoint
 } from './track';
 
+/** The title of every control disabled while a track records (spec 15 §7.4). */
+export const MSG_TRACK_LOCKED = 'Rada salvestub. Lõpeta rada enne.';
+
 /** A measuring point being dragged; `to` is null until the pointer has moved. */
 export interface PointDrag {
 	handle: PointHandle;
@@ -295,6 +298,13 @@ export class MapState {
 	 * null when nothing is asked.
 	 */
 	borderQuestion = $state.raw<BorderQuestion | null>(null);
+	/**
+	 * A tool picked while a track records: the box asks "Rada on pooleli. Lõpeta see enne?"
+	 * instead of switching (spec 15 §7.4). Null when nothing is asked.
+	 */
+	toolSwitch = $state<MapTool | null>(null);
+	/** "Lõpeta rada" of the tool switch waits for the end question: the tool to switch to. */
+	#switchAfterEnd: MapTool | null = null;
 	#track = $state.raw<readonly TrackPoint[]>([]);
 	/** For each point of `linePoints`: it is a GPS point (asked about at the end), not a click. */
 	#lineGps: readonly boolean[] = [];
@@ -574,12 +584,57 @@ export class MapState {
 			this.borderQuestion = null;
 		}
 		this.tool = tool;
+		this.#switchAfterEnd = null;
 		if (tool !== 'area') this.#resetArea();
 	}
 
-	/** A row of the distance button's menu: remember the line tool and turn it on. */
-	chooseLineTool(tool: LineTool): void {
-		this.lineTool = tool;
+	/**
+	 * A tool button: `setTool`, but while a track records another tool only asks first
+	 * (`toolSwitch`, spec 15 §7.4), as switching would drop the track. Returns whether it
+	 * switched (or the tool was already on).
+	 */
+	chooseTool(tool: MapTool): boolean {
+		if (this.#recording && tool !== this.tool) {
+			this.toolSwitch = tool;
+			return false;
+		}
+		this.#switchTool(tool);
+		return true;
+	}
+
+	/** A row of the distance button's menu: remember the line tool and turn it on (as `chooseTool`). */
+	chooseLineTool(tool: LineTool): boolean {
+		return this.chooseTool(tool);
+	}
+
+	/**
+	 * "Lõpeta rada" of the tool switch: finish the track, then switch. When the end question
+	 * opens, the switch waits for its answer ("Tagasi" keeps the track and the tool).
+	 */
+	finishTrackAndSwitch(): void {
+		const tool = this.toolSwitch;
+		if (tool === null) return;
+		this.toolSwitch = null;
+		if (this.finishLine()) this.#switchTool(tool);
+		else if (this.borderQuestion?.at === 'end') this.#switchAfterEnd = tool;
+	}
+
+	/** "Katkesta rada" of the tool switch: drop the track and switch. */
+	cancelTrackAndSwitch(): void {
+		const tool = this.toolSwitch;
+		if (tool === null) return;
+		this.toolSwitch = null;
+		this.cancelLine();
+		this.#switchTool(tool);
+	}
+
+	/** "Tagasi" (or Escape) of the tool switch: keep recording in the tool there is. */
+	keepTrack(): void {
+		this.toolSwitch = null;
+	}
+
+	#switchTool(tool: MapTool): void {
+		if (tool === 'measure' || tool === 'path') this.lineTool = tool;
 		this.setTool(tool);
 	}
 
@@ -669,7 +724,7 @@ export class MapState {
 	 */
 	undoLinePoint(): void {
 		if (this.borderQuestion?.at === 'end') {
-			this.borderQuestion = null;
+			this.closeBorderQuestion();
 			return;
 		}
 		if (!this.#recording) {
@@ -791,6 +846,8 @@ export class MapState {
 		this.#track = [];
 		this.#recording = false;
 		this.#paused = false;
+		this.toolSwitch = null;
+		this.#switchAfterEnd = null;
 	}
 
 	/**
@@ -846,15 +903,19 @@ export class MapState {
 			if (this.linePoints.length > 0) this.#addLine([this.linePoints[0], point]);
 			return true;
 		}
+		const switchTo = this.#switchAfterEnd;
+		this.#switchAfterEnd = null;
 		if (!this.canFinishLine) return true;
 		if (onBorder) this.#moveLinePoint(this.linePoints.length - 1, point);
 		this.#finishLineNow();
+		if (switchTo !== null) this.#switchTool(switchTo);
 		return true;
 	}
 
 	/** "Tagasi": close the question; nothing is finished, the point stays as taken. */
 	closeBorderQuestion(): void {
 		this.borderQuestion = null;
+		this.#switchAfterEnd = null;
 	}
 
 	/** The start question's "Pane piirile": the first point (or corner) onto `chosen`. */
@@ -1303,7 +1364,9 @@ export class MapState {
 		this.unseen = false;
 	}
 
+	/** Close the panel; not while a track records (spec 15 §7.4). */
 	close(): void {
+		if (this.#recording) return;
 		this.open = false;
 	}
 

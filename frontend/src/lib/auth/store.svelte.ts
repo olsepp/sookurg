@@ -14,10 +14,16 @@ export class AuthStore {
 	status = $state<AuthStatus>('unknown');
 
 	readonly #api: AuthApi;
+	readonly #locked: () => boolean;
 	#init: Promise<void> | null = null;
 
-	constructor(api: AuthApi = createAuthApi()) {
+	/** `locked`: true while a track records (spec 15 §7.4): logout does nothing then. */
+	constructor(
+		api: AuthApi = createAuthApi(),
+		{ locked = () => false }: { locked?: () => boolean } = {}
+	) {
 		this.#api = api;
+		this.#locked = locked;
 	}
 
 	/** Ask the backend once who is logged in. Calling it again returns the same promise. */
@@ -45,8 +51,12 @@ export class AuthStore {
 		this.#loggedIn(await this.#api.register(email, password));
 	}
 
-	/** Logged out locally even if the request fails: the cookie is the server's problem. */
+	/**
+	 * Logged out locally even if the request fails: the cookie is the server's problem.
+	 * Nothing while locked.
+	 */
 	async logout(): Promise<void> {
+		if (this.#locked()) return;
 		try {
 			await this.#api.logout();
 		} catch (error) {

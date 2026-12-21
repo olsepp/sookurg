@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Conversation, SavedMapOpening, StoredMessage } from '../history/api';
 import { ApiError, MSG_UNREACHABLE } from '../http';
-import { makeLine } from '../map/measure';
+import { makeLine, type LonLat } from '../map/measure';
+import { MSG_TRACK_LOCKED } from '../map/state.svelte';
 import { toSaved, type SavedMeasurements } from '../map/saved';
 import { ChatRequestError, toMapEvent } from './api';
 import {
@@ -1400,5 +1401,70 @@ describe('ChatStore measurements (spec 11)', () => {
 		await chat.open(OTHER);
 		await chat.open(ID); // the server still has the line
 		expect(chat.map.measurements).toEqual([]);
+	});
+});
+
+describe('ChatStore locked while a track records (spec 15 §7.4)', () => {
+	const M_PER_DEG = (6371008.8 * Math.PI) / 180;
+	const north = (m: number): LonLat => [26, 58 + m / M_PER_DEG];
+
+	/** An anonymous chat whose answer failed, the map open and a track recording. */
+	async function recording() {
+		const { requests, streamChat } = fakeStreamChat([new Error('katki')], []);
+		const opened: string[] = [];
+		const { calls, history } = fakeHistory({ [ID]: stored([{ content: 'Tere' }]) });
+		const chat = new ChatStore({
+			streamChat,
+			history,
+			fetchOpenMap: async (kind, id) => {
+				opened.push(`${kind} ${id}`);
+				throw new Error('not used');
+			}
+		});
+		await chat.send('Mis on boniteet?');
+		expect(chat.canRetry).toBe(true);
+		chat.map.show();
+		chat.map.chooseLineTool('path');
+		chat.map.startTrack(north(0));
+		chat.map.addTrackFix(north(10));
+		return { chat, requests, opened, calls };
+	}
+
+	it('locks while recording or paused, not before or after', async () => {
+		const { chat } = await recording();
+		expect(chat.locked).toBe(true);
+		chat.map.pauseTrack();
+		expect(chat.locked).toBe(true);
+		chat.map.finishLine();
+		expect(chat.locked).toBe(false);
+
+		chat.map.chooseLineTool('path');
+		chat.map.startTrack(north(20));
+		expect(chat.locked).toBe(true);
+		chat.map.cancelLine();
+		expect(chat.locked).toBe(false);
+	});
+
+	it('send, retry, openOnMap, open, reset and closing the map do nothing', async () => {
+		const { chat, requests, opened, calls } = await recording();
+		const before = JSON.parse(JSON.stringify(chat.messages));
+
+		await chat.send('Veel üks küsimus');
+		await chat.retry();
+		expect(await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBe(MSG_TRACK_LOCKED);
+		await chat.open(ID);
+		chat.reset();
+		chat.map.close();
+
+		expect(requests).toHaveLength(1); // only the first question
+		expect(opened).toEqual([]);
+		expect(calls).toEqual([]);
+		expect(JSON.parse(JSON.stringify(chat.messages))).toEqual(before);
+		expect(chat.map.open).toBe(true);
+		expect(chat.map.recording).toBe(true);
+
+		chat.map.finishLine(); // unlocked: they work again
+		chat.reset();
+		expect(chat.messages).toEqual([]);
 	});
 });

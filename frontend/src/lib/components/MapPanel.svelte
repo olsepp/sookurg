@@ -106,7 +106,12 @@
 	import { MSG_DENIED, MSG_INSECURE, MSG_UNAVAILABLE } from '#lib/map/locate.svelte.js';
 	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
 	import { BORDER_ASK_METERS, borderCandidates, usable } from '#lib/map/track.js';
-	import type { LineTool, MapState, MapTool } from '#lib/map/state.svelte.js';
+	import {
+		MSG_TRACK_LOCKED,
+		type LineTool,
+		type MapState,
+		type MapTool
+	} from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
 	import GpsControls from './GpsControls.svelte';
 	import NoteDialog from './NoteDialog.svelte';
@@ -120,9 +125,11 @@
 		onclose: () => void;
 		/** The phone's position (the dot, "Minu asukoht"); without it the map shows none. */
 		gps?: GpsTracker;
+		/** An answer streams (or a chat loads): "Alusta" waits for it (spec 15 §7.4). */
+		busy?: boolean;
 	}
 
-	let { map, split, onclose, gps }: Props = $props();
+	let { map, split, onclose, gps, busy = false }: Props = $props();
 
 	// The position (spec 15 §8). The map centres on each new fix until the user pans it.
 	let following = $state(false);
@@ -331,7 +338,8 @@
 		// Clicks now place points: a stand popup would only be in the way.
 		if (tool !== 'select') closePopup();
 		refusal = null;
-		map.setTool(tool);
+		// While a track records, the box asks first ("Rada on pooleli", spec 15 §7.4).
+		map.chooseTool(tool);
 	}
 
 	/**
@@ -2126,12 +2134,16 @@
 		// border question, then a line or area being drawn, then the popup, the panel on the next Escape.
 		if (lineMenuOpen) closeLineMenu(true);
 		else if (map.drag) map.cancelDrag();
+		// The tool switch question: as "Tagasi".
+		else if (map.toolSwitch) map.keepTrack();
 		// The border question: as "Tagasi" (a start one as "Jäta siia").
 		else if (map.borderQuestion) map.closeBorderQuestion();
-		else if (drawingLine) map.cancelLine();
+		// A recording track is dropped only with "Katkesta": a stray key mustn't lose a walk.
+		else if (drawingLine && !map.recording) map.cancelLine();
 		else if (drawingArea) cancelArea();
 		else if (popup || protectionPopup || notificationPopup || notePopup !== null) closePopup();
-		else onclose();
+		// Locked to the map while a track records (spec 15 §7.4).
+		else if (!map.recording) onclose();
 	}
 
 	/**
@@ -2265,9 +2277,10 @@
 				type="button"
 				onclick={onclose}
 				{@attach (button) => button.focus()}
+				disabled={map.recording}
 				aria-label="Sulge kaart"
-				title="Sulge kaart"
-				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+				title={map.recording ? MSG_TRACK_LOCKED : 'Sulge kaart'}
+				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:text-stone-300 disabled:hover:bg-transparent"
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -2282,6 +2295,32 @@
 				</svg>
 			</button>
 		</header>
+
+		{#if map.recording}
+			<!-- Why the chat and the ✕ are disabled (spec 15 §7.4). -->
+			<p
+				transition:smoothSlide
+				class="flex shrink-0 items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-sm text-red-900"
+				role="status"
+				data-testid="track-banner"
+			>
+				<span class="relative flex size-2.5 shrink-0" aria-hidden="true">
+					{#if !map.paused}
+						<span
+							class="absolute inset-0 rounded-full bg-red-500 opacity-75 motion-safe:animate-ping"
+						></span>
+					{/if}
+					<span
+						class={['relative size-2.5 rounded-full', map.paused ? 'bg-stone-400' : 'bg-red-600']}
+					></span>
+				</span>
+				<span>
+					<span class="font-semibold">Rada salvestub</span>
+					· <span class="tabular-nums">{formatDistance(drawnLength, map.measureUnit)}</span>
+					{#if map.paused}· Peatatud{/if}
+				</span>
+			</p>
+		{/if}
 
 		<div class="relative min-h-0 flex-1">
 			<!-- `tabindex="-1"`: it gets the focus back when the note box closes (and then takes
@@ -2482,7 +2521,7 @@
 									<button
 										type="button"
 										onclick={() => map.cancelLine()}
-										title="Loobu joonest (Esc)"
+										title={map.recording ? 'Loobu rajast' : 'Loobu joonest (Esc)'}
 										class={BOX_BUTTON_CLASS}
 									>
 										Katkesta
@@ -2601,10 +2640,47 @@
 								Haaku piiridele
 							</label>
 						{/if}
+						{#if map.toolSwitch && map.recording}
+							<div
+								class="flex flex-col gap-1 rounded-md bg-white p-1.5 ring-1 ring-red-200 ring-inset"
+								role="group"
+								aria-labelledby="tool-switch-question"
+							>
+								<p
+									id="tool-switch-question"
+									class="font-semibold text-stone-900"
+									aria-live="polite"
+								>
+									Rada on pooleli. Lõpeta see enne?
+								</p>
+								<div class="flex flex-wrap gap-1.5">
+									<button
+										type="button"
+										onclick={() => map.finishTrackAndSwitch()}
+										disabled={!map.canFinishLine}
+										title={map.canFinishLine ? undefined : 'Rajal on alles üks punkt.'}
+										class={[BOX_BUTTON_CLASS, 'disabled:text-stone-400 disabled:hover:bg-white']}
+									>
+										Lõpeta rada
+									</button>
+									<button
+										type="button"
+										onclick={() => map.cancelTrackAndSwitch()}
+										class={BOX_BUTTON_CLASS}
+									>
+										Katkesta rada
+									</button>
+									<button type="button" onclick={() => map.keepTrack()} class={BOX_BUTTON_CLASS}>
+										Tagasi
+									</button>
+								</div>
+							</div>
+						{/if}
 						{#if gps && measuring}
 							<GpsControls
 								{gps}
 								{map}
+								{busy}
 								ontap={(point) => tapAt?.(point)}
 								onanswer={(result) => {
 									refusal = result === 'sides' || result === 'border' ? result : null;

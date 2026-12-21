@@ -298,3 +298,24 @@ describe('map note', () => {
 		expect(map.open).toBe(true);
 	});
 });
+
+describe('while locked (spec 15 §7.4)', () => {
+	const LOCKED = 'Rada salvestub. Lõpeta rada enne.';
+
+	it('disables "Proovi uuesti" and a map note', async () => {
+		const failed = answer('', { error: 'Viga.' });
+		const retry = await render(Message, {
+			props: { message: failed, onretry: () => {}, locked: true }
+		});
+		const button = retry.getByRole('button', { name: 'Proovi uuesti' });
+		await expect.element(button).toBeDisabled();
+		await expect.element(button).toHaveAttribute('title', LOCKED);
+		retry.unmount();
+
+		const note: DisplayMessage = { id: 1, role: 'map', content: 'Kaardil: kinnistu 1' };
+		const screen = await render(Message, { props: { message: note, locked: true } });
+		await expect
+			.element(screen.getByRole('button', { name: 'Kaardil: kinnistu 1' }))
+			.toBeDisabled();
+	});
+});

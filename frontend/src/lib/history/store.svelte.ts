@@ -26,11 +26,20 @@ export class HistoryStore {
 	actionError = $state<string | null>(null);
 
 	readonly #api: HistoryApi;
+	readonly #locked: () => boolean;
 	#request: AbortController | null = null;
 	#debounce: ReturnType<typeof setTimeout> | undefined;
 
-	constructor(api: HistoryApi = createHistoryApi()) {
+	/**
+	 * `locked`: true while a track records (spec 15 §7.4): rename and delete do nothing then,
+	 * as deleting the chat shown would leave it.
+	 */
+	constructor(
+		api: HistoryApi = createHistoryApi(),
+		{ locked = () => false }: { locked?: () => boolean } = {}
+	) {
 		this.#api = api;
+		this.#locked = locked;
 	}
 
 	/** List again with the current query, aborting a request that is still running. */
@@ -82,8 +91,9 @@ export class HistoryStore {
 		this.items = [item, ...this.items.filter((i) => i.id !== update.id)];
 	}
 
-	/** Returns false if the rename failed (the old title is back). */
+	/** Returns false if the rename failed (the old title is back) or the app is locked. */
 	async rename(id: string, title: string): Promise<boolean> {
+		if (this.#locked()) return false;
 		const clean = title.trim().replace(/\s+/g, ' ');
 		const before = this.items.find((item) => item.id === id);
 		if (!before || !clean || clean === before.title) return true;
@@ -101,8 +111,9 @@ export class HistoryStore {
 		}
 	}
 
-	/** Returns false if the delete failed (the row is back in its place). */
+	/** Returns false if the delete failed (the row is back in its place) or the app is locked. */
 	async remove(id: string): Promise<boolean> {
+		if (this.#locked()) return false;
 		const index = this.items.findIndex((item) => item.id === id);
 		if (index === -1) return true;
 		const removed = this.items[index];
@@ -123,8 +134,9 @@ export class HistoryStore {
 		}
 	}
 
-	/** "Kustuta kõik vestlused". Returns false if it failed (the list is back). */
+	/** "Kustuta kõik vestlused". Returns false if it failed (the list is back) or the app is locked. */
 	async clear(): Promise<boolean> {
+		if (this.#locked()) return false;
 		const before = this.items;
 		this.actionError = null;
 		this.items = [];

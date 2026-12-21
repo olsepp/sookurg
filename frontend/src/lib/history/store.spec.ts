@@ -238,3 +238,30 @@ describe('groupByDate', () => {
 		expect(groupByDate([], now)).toEqual([]);
 	});
 });
+
+describe('HistoryStore while locked (spec 15 §7.4)', () => {
+	it('rename, delete and "Kustuta kõik" do nothing while a track records', async () => {
+		const calls: string[] = [];
+		const { api } = fakeApi({
+			renameConversation: async (id, title) => {
+				calls.push('rename');
+				return { ...summary(id), title };
+			},
+			deleteConversation: async () => void calls.push('delete'),
+			deleteAllConversations: async () => void calls.push('clear')
+		});
+		let locked = true;
+		const history = new HistoryStore(api, { locked: () => locked });
+		history.items = [summary('a'), summary('b')];
+
+		expect(await history.rename('a', 'Uus nimi')).toBe(false);
+		expect(await history.remove('a')).toBe(false);
+		expect(await history.clear()).toBe(false);
+		expect(calls).toEqual([]);
+		expect(history.items).toEqual([summary('a'), summary('b')]);
+
+		locked = false;
+		expect(await history.remove('a')).toBe(true);
+		expect(calls).toEqual(['delete']);
+	});
+});

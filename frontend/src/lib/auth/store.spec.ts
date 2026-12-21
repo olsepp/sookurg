@@ -74,3 +74,19 @@ describe('AuthStore login, register and logout', () => {
 		expect(auth.user).toBeNull();
 	});
 });
+
+describe('AuthStore while locked (spec 15 §7.4)', () => {
+	it('logout does nothing while a track records', async () => {
+		const { requests, fetchFn } = fakeFetch(json(200, USER), json(204, null));
+		let locked = true;
+		const auth = new AuthStore(createAuthApi(fetchFn), { locked: () => locked });
+		await auth.init();
+		await auth.logout();
+		expect(auth.user).toEqual(USER);
+		expect(requests).toHaveLength(1);
+
+		locked = false;
+		await auth.logout();
+		expect(auth.user).toBeNull();
+	});
+});

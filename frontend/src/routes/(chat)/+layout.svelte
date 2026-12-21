@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { fade, fly, slide, type TransitionConfig } from 'svelte/transition';
@@ -72,13 +72,25 @@
 		toggleButton?.focus();
 	}
 
+	// A track started recording: the app is locked to the map (spec 15 §7.4), so the sidebar
+	// closes (a folded column isn't remembered: it comes back on the next visit).
+	$effect(() => {
+		if (!chat.locked) return;
+		untrack(() => {
+			if (drawer) drawerOpen = false;
+			else collapsed = true;
+		});
+	});
+
 	function newChat() {
+		if (chat.locked) return;
 		chat.reset();
 		void closeDrawer(false);
 		void goto(resolve('/(chat)'));
 	}
 
 	async function logout() {
+		if (chat.locked) return;
 		void closeDrawer(false);
 		await auth.logout();
 		history.reset();
@@ -87,6 +99,7 @@
 	}
 
 	function currentDeleted() {
+		if (chat.locked) return;
 		chat.reset();
 		void goto(resolve('/(chat)'));
 	}
@@ -150,6 +163,7 @@
 					user={auth.user}
 					status={auth.status}
 					currentId={chat.conversationId}
+					locked={chat.locked}
 					onnewchat={newChat}
 					onselect={() => closeDrawer(false)}
 					onlogout={logout}
@@ -173,6 +187,7 @@
 						showToggle={drawer || !sidebarShown}
 						ontogglesidebar={toggleSidebar}
 						onnewchat={newChat}
+						locked={chat.locked}
 						canStartNew={chat.messages.length > 0 || chat.conversationId !== null}
 						showNewChat={drawer || !sidebarShown || auth.user === null}
 						showLogin={auth.status === 'ready' && auth.user === null}

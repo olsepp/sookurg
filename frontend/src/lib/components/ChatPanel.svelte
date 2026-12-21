@@ -3,6 +3,7 @@
 	import { getChat } from '#lib/context.js';
 	import { GpsTracker } from '#lib/map/gps.svelte.js';
 	import { MapSplit } from '#lib/map/split.svelte.js';
+	import { MSG_TRACK_LOCKED } from '#lib/map/state.svelte.js';
 	import ChatInput from './ChatInput.svelte';
 	import LocateButton from './LocateButton.svelte';
 	import MapPanel from './MapPanel.svelte';
@@ -35,6 +36,7 @@
 	let returnFocus = false;
 
 	function closeMap() {
+		if (chat.locked) return; // the panel's ✕ is disabled then
 		returnFocus = true;
 		chat.map.close();
 	}
@@ -81,7 +83,9 @@
 								<button
 									type="button"
 									onclick={() => chat.send(example)}
-									class="rounded-full border border-stone-300 bg-white px-3.5 py-1.5 text-sm text-stone-700 hover:border-emerald-700 hover:text-emerald-900"
+									disabled={chat.locked}
+									title={chat.locked ? MSG_TRACK_LOCKED : undefined}
+									class="rounded-full border border-stone-300 bg-white px-3.5 py-1.5 text-sm text-stone-700 hover:border-emerald-700 hover:text-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
 								>
 									{example}
 								</button>
@@ -95,23 +99,30 @@
 				messages={chat.messages}
 				streaming={chat.streaming}
 				map={chat.map}
+				locked={chat.locked}
 				onretry={chat.canRetry ? () => chat.retry() : undefined}
 			/>
 		{/if}
 
 		<ChatInput
 			streaming={chat.streaming}
+			locked={chat.locked}
 			onsend={(text) => chat.send(text)}
 			onstop={() => chat.stop()}
 		>
 			{#snippet actions()}
 				<LocateButton {gps} {chat} />
-				<ShowMapButton map={chat.map} {@attach focusAfterClose} />
+				<ShowMapButton
+					map={chat.map}
+					disabled={chat.locked}
+					title={chat.locked ? MSG_TRACK_LOCKED : undefined}
+					{@attach focusAfterClose}
+				/>
 			{/snippet}
 		</ChatInput>
 	</section>
 
 	{#if chat.map.open}
-		<MapPanel map={chat.map} {split} {gps} onclose={closeMap} />
+		<MapPanel map={chat.map} {split} {gps} busy={chat.busy} onclose={closeMap} />
 	{/if}
 </div>

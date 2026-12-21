@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { MAX_INPUT_CHARS } from '#lib/chat/store.svelte.js';
+	import { MSG_TRACK_LOCKED } from '#lib/map/state.svelte.js';
 	import Crane from './Crane.svelte';
 
 	interface Props {
@@ -9,13 +10,15 @@
 		onstop: () => void;
 		/** Extra buttons between the message box and the send button. */
 		actions?: Snippet;
+		/** A track records (spec 15 §7.4): nothing can be asked. */
+		locked?: boolean;
 	}
 
-	let { streaming, onsend, onstop, actions }: Props = $props();
+	let { streaming, onsend, onstop, actions, locked = false }: Props = $props();
 
 	let text = $state('');
 
-	const canSend = $derived(!streaming && text.trim().length > 0);
+	const canSend = $derived(!streaming && !locked && text.trim().length > 0);
 
 	function submit(event?: SubmitEvent) {
 		event?.preventDefault();
@@ -56,8 +59,9 @@
 				{onkeydown}
 				rows="1"
 				maxlength={MAX_INPUT_CHARS}
-				placeholder="Küsi metsa kohta…"
-				class="field-sizing-content max-h-48 min-h-10 flex-1 resize-none border-0 bg-transparent px-2.5 py-2 text-stone-900 placeholder:text-stone-400 focus:ring-0"
+				disabled={locked}
+				placeholder={locked ? 'Rada salvestub. Lõpeta rada, et küsida.' : 'Küsi metsa kohta…'}
+				class="field-sizing-content max-h-48 min-h-10 flex-1 resize-none border-0 bg-transparent px-2.5 py-2 text-stone-900 placeholder:text-stone-400 focus:ring-0 disabled:cursor-not-allowed"
 			></textarea>
 			{@render actions?.()}
 			{#if streaming}
@@ -77,7 +81,7 @@
 					type="submit"
 					disabled={!canSend}
 					aria-label="Saada"
-					title="Saada (Enter)"
+					title={locked ? MSG_TRACK_LOCKED : 'Saada (Enter)'}
 					class="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-800 text-white hover:bg-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400"
 				>
 					<svg

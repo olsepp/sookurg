@@ -1,6 +1,6 @@
 import type { SavedMeasurements } from '../map/saved';
 import { fetchOpenMap as fetchOpenMapFromBackend, type FetchStands } from '../map/api';
-import { MapState, type LandFetchers } from '../map/state.svelte';
+import { MapState, MSG_TRACK_LOCKED, type LandFetchers } from '../map/state.svelte';
 import { createHistoryApi, type HistoryApi, type StoredMessage } from '../history/api';
 import { ApiError, errorMessage, MSG_UNEXPECTED } from '../http';
 import { streamChat as streamChatFromBackend, toMapEvent } from './api';
@@ -192,7 +192,7 @@ export class ChatStore {
 
 	async send(text: string): Promise<void> {
 		const content = text.trim();
-		if (!content || this.#busy) return;
+		if (!content || this.busy || this.locked) return;
 		this.notice = null;
 
 		this.#mode ??= this.#saving() ? 'saved' : 'anonymous';
@@ -252,9 +252,21 @@ export class ChatStore {
 		if (measured && this.map.scope !== scope) this.#saveMeasurements();
 	}
 
-	/** An answer streams, a chat is being opened, retried or a map opening is on its way. */
-	get #busy(): boolean {
+	/**
+	 * An answer streams, a chat is being opened, retried or a map opening is on its way. The
+	 * map panel's "Alusta" waits for it (spec 15 §7.4).
+	 */
+	get busy(): boolean {
 		return this.streaming || this.loading || this.#retrying || this.openingMap;
+	}
+
+	/**
+	 * A track is being recorded: the app is locked to the map (spec 15 §7.4). Every action
+	 * that could switch the map or leave the chat (`send`, `retry`, `openOnMap`, `open`,
+	 * `reset`) does nothing meanwhile, and the controls are disabled.
+	 */
+	get locked(): boolean {
+		return this.map.recording;
 	}
 
 	/**
@@ -266,7 +278,8 @@ export class ChatStore {
 	 * stands. Returns null when done, else the text to show (nothing changed).
 	 */
 	async openOnMap({ kind, cadastralId }: MapOpeningRequest): Promise<string | null> {
-		if (this.#busy) return MSG_BUSY;
+		if (this.locked) return MSG_TRACK_LOCKED;
+		if (this.busy) return MSG_BUSY;
 		const mode = this.#mode ?? (this.#saving() ? 'saved' : 'anonymous');
 		const token = this.#openToken;
 		this.notice = null;
@@ -341,7 +354,7 @@ export class ChatStore {
 	get canRetry(): boolean {
 		const [question, answer] = this.messages.slice(-2);
 		return (
-			!this.#busy &&
+			!this.busy &&
 			question?.role === 'user' &&
 			answer?.role === 'assistant' &&
 			Boolean(answer.error) &&
@@ -355,7 +368,7 @@ export class ChatStore {
 	 * fails, show why on the answer and send nothing.
 	 */
 	async retry(): Promise<void> {
-		if (!this.canRetry) return;
+		if (!this.canRetry || this.locked) return;
 		const question = this.messages[this.messages.length - 2];
 		const answer = this.messages[this.messages.length - 1];
 
@@ -389,6 +402,7 @@ export class ChatStore {
 	 * dropped.
 	 */
 	async open(id: string): Promise<void> {
+		if (this.locked) return;
 		this.#clear();
 		const token = this.#openToken;
 		this.conversationId = id;
@@ -418,6 +432,7 @@ export class ChatStore {
 
 	/** "Uus vestlus": an empty chat, not saved anywhere yet. */
 	reset(): void {
+		if (this.locked) return;
 		this.#clear();
 		this.conversationId = null;
 		this.#mode = null;

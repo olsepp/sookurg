@@ -6,6 +6,7 @@
 	import type { ConversationSummary } from '#lib/history/api.js';
 	import { groupByDate } from '#lib/history/groups.js';
 	import type { HistoryStore } from '#lib/history/store.svelte.js';
+	import { MSG_TRACK_LOCKED } from '#lib/map/state.svelte.js';
 	import Crane from './Crane.svelte';
 	import SidebarIcon from './SidebarIcon.svelte';
 
@@ -27,6 +28,11 @@
 		drawer?: boolean;
 		/** "Now" for the date groups (tests). */
 		now?: number;
+		/**
+		 * A track records (spec 15 §7.4): every link and action is disabled (the layout also
+		 * closes the sidebar).
+		 */
+		locked?: boolean;
 	}
 
 	let {
@@ -40,8 +46,12 @@
 		oncurrentdeleted,
 		onclose,
 		drawer = false,
-		now = Date.now()
+		now = Date.now(),
+		locked = false
 	}: Props = $props();
+
+	/** The title of a disabled control while locked. */
+	const lockedTitle = $derived(locked ? MSG_TRACK_LOCKED : undefined);
 
 	const groups = $derived(groupByDate(history.items, now));
 
@@ -122,7 +132,7 @@
 	}
 
 	const iconButton =
-		'grid size-7 place-items-center rounded-md text-stone-500 hover:bg-stone-200 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-emerald-700';
+		'grid size-7 place-items-center rounded-md text-stone-500 hover:bg-stone-200 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50';
 </script>
 
 <div class="flex h-full min-h-0 flex-col bg-stone-100 text-stone-800">
@@ -172,14 +182,18 @@
 			</p>
 			<div class="flex flex-col gap-2">
 				<a
-					href={resolve('/login')}
-					class="rounded-full bg-spruce-900 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-spruce-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+					href={locked ? undefined : resolve('/login')}
+					aria-disabled={locked || undefined}
+					title={lockedTitle}
+					class="rounded-full bg-spruce-900 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-spruce-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
 				>
 					Logi sisse
 				</a>
 				<a
-					href={resolve('/register')}
-					class="rounded-full border border-stone-300 bg-white px-4 py-2 text-center text-sm font-semibold text-spruce-900 hover:border-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+					href={locked ? undefined : resolve('/register')}
+					aria-disabled={locked || undefined}
+					title={lockedTitle}
+					class="rounded-full border border-stone-300 bg-white px-4 py-2 text-center text-sm font-semibold text-spruce-900 hover:border-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
 				>
 					Loo konto
 				</a>
@@ -190,7 +204,9 @@
 			<button
 				type="button"
 				onclick={onnewchat}
-				class="flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-semibold text-spruce-900 hover:border-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+				disabled={locked}
+				title={lockedTitle}
+				class="flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-semibold text-spruce-900 hover:border-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -226,7 +242,9 @@
 					value={history.query}
 					oninput={(event) => history.setQuery(event.currentTarget.value)}
 					maxlength={200}
-					class="w-full rounded-xl border-stone-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-stone-400 focus:border-emerald-700 focus:ring-emerald-700"
+					disabled={locked}
+					title={lockedTitle}
+					class="w-full rounded-xl border-stone-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-stone-400 focus:border-emerald-700 focus:ring-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
 				/>
 			</div>
 		</div>
@@ -310,12 +328,13 @@
 									{:else}
 										<a
 											id={rowLinkId(item.id)}
-											href={resolve('/(chat)/c/[id]', { id: item.id })}
-											onclick={onselect}
+											href={locked ? undefined : resolve('/(chat)/c/[id]', { id: item.id })}
+											onclick={locked ? undefined : onselect}
 											aria-current={current ? 'page' : undefined}
-											title={item.title}
+											aria-disabled={locked || undefined}
+											title={locked ? MSG_TRACK_LOCKED : item.title}
 											class={[
-												'block truncate rounded-lg py-2 pr-3 pl-3 text-sm group-focus-within:pr-16 group-hover:pr-16 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700 pointer-coarse:pr-16',
+												'block truncate rounded-lg py-2 pr-3 pl-3 text-sm group-focus-within:pr-16 group-hover:pr-16 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 pointer-coarse:pr-16',
 												current
 													? 'bg-lichen-100 font-medium text-spruce-900'
 													: 'text-stone-700 hover:bg-stone-200/70'
@@ -329,8 +348,9 @@
 											<button
 												type="button"
 												onclick={() => startRename(item.id)}
+												disabled={locked}
 												aria-label="Nimeta ümber"
-												title="Nimeta ümber"
+												title={locked ? MSG_TRACK_LOCKED : 'Nimeta ümber'}
 												class={iconButton}
 											>
 												<svg
@@ -349,8 +369,9 @@
 											<button
 												type="button"
 												onclick={() => startDelete(item.id)}
+												disabled={locked}
 												aria-label="Kustuta"
-												title="Kustuta"
+												title={locked ? MSG_TRACK_LOCKED : 'Kustuta'}
 												class={iconButton}
 											>
 												<svg
@@ -381,14 +402,18 @@
 			<button
 				type="button"
 				onclick={() => dialog?.showModal()}
-				class="rounded-lg px-2 py-1.5 text-left text-red-800 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-700"
+				disabled={locked}
+				title={lockedTitle}
+				class="rounded-lg px-2 py-1.5 text-left text-red-800 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-50"
 			>
 				Kustuta kõik vestlused
 			</button>
 			<button
 				type="button"
 				onclick={onlogout}
-				class="rounded-lg px-2 py-1.5 text-left text-stone-700 hover:bg-stone-200/70 focus-visible:outline-2 focus-visible:outline-emerald-700"
+				disabled={locked}
+				title={lockedTitle}
+				class="rounded-lg px-2 py-1.5 text-left text-stone-700 hover:bg-stone-200/70 focus-visible:outline-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
 			>
 				Logi välja
 			</button>

@@ -25,6 +25,7 @@ function setup(
 		user: typeof USER | null;
 		status: 'unknown' | 'ready' | 'unavailable';
 		currentId: string | null;
+		locked: boolean;
 	}> = {},
 	api: Partial<HistoryApi> = {}
 ) {
@@ -182,5 +183,54 @@ describe('HistorySidebar', () => {
 		const s = await setup({ user: null, status: 'unavailable' }).screen;
 		await expect.element(s.getByText('Vestluste ajalugu pole hetkel saadaval.')).toBeVisible();
 		expect(s.container.querySelector('nav')).toBeNull();
+	});
+});
+
+describe('HistorySidebar while locked (spec 15 §7.4)', () => {
+	const LOCKED = 'Rada salvestub. Lõpeta rada enne.';
+
+	it('disables every link and action, with the reason', async () => {
+		const { screen, onnewchat, onlogout } = setup({ locked: true });
+		const s = await screen;
+		for (const name of ['Uus vestlus', 'Kustuta kõik vestlused', 'Logi välja']) {
+			await expect.element(s.getByRole('button', { name })).toBeDisabled();
+			await expect.element(s.getByRole('button', { name })).toHaveAttribute('title', LOCKED);
+		}
+		for (const button of s.getByRole('button', { name: 'Nimeta ümber' }).all()) {
+			await expect.element(button).toBeDisabled();
+		}
+		for (const button of s.getByRole('button', { name: 'Kustuta', exact: true }).all()) {
+			await expect.element(button).toBeDisabled();
+		}
+		await expect.element(s.getByRole('searchbox')).toBeDisabled();
+		// The chats are no links now: no href, marked disabled.
+		expect(s.getByRole('link').elements()).toHaveLength(0);
+		const row = s.getByText('Mis on boniteet?').element();
+		expect(row.getAttribute('href')).toBeNull();
+		expect(row.getAttribute('aria-disabled')).toBe('true');
+		expect(row.getAttribute('title')).toBe(LOCKED);
+		expect(onnewchat).not.toHaveBeenCalled();
+		expect(onlogout).not.toHaveBeenCalled();
+	});
+
+	it('disables "Logi sisse" and "Loo konto" when logged out', async () => {
+		const s = await setup({ user: null, locked: true }).screen;
+		expect(s.getByRole('link').elements()).toHaveLength(0);
+		expect(s.getByText('Logi sisse', { exact: true }).element().getAttribute('aria-disabled')).toBe(
+			'true'
+		);
+		expect(s.getByText('Loo konto', { exact: true }).element().getAttribute('aria-disabled')).toBe(
+			'true'
+		);
+	});
+
+	it('all come back when the lock ends', async () => {
+		const { screen } = setup({ locked: true });
+		const s = await screen;
+		await s.rerender({ locked: false });
+		await expect.element(s.getByRole('button', { name: 'Logi välja' })).toBeEnabled();
+		await expect
+			.element(s.getByRole('link', { name: 'Mis on boniteet?' }))
+			.toHaveAttribute('href', '/c/b');
 	});
 });

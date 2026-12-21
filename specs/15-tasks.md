@@ -451,7 +451,27 @@
   fake fix adds a point at the fix; near an outline it asks, and "Pane piirile" puts it on
   the outline.
 
-### T16: Locked while a track records (§7.4) · *needs T15*
+### T16: Locked while a track records (§7.4) · *needs T15* · ✅ done
+> **The tool switch confirm lives in `MapState`**, so the end question can finish it:
+> `chooseTool(tool)` / `chooseLineTool(tool)` only set `toolSwitch` while recording (the
+> panel calls them); `finishTrackAndSwitch()` ("Lõpeta rada", disabled while the track has
+> one point), `cancelTrackAndSwitch()` ("Katkesta rada"), `keepTrack()` ("Tagasi"). When
+> "Lõpeta rada" opens the end question, the switch waits for its answer; "Tagasi" there
+> keeps the track and the tool. **Escape no longer drops a recording track** (only
+> "Katkesta" does: a stray key mustn't lose a walk); it closes the tool switch question
+> first, and never the panel while locked. **No separate `beforeunload` listener:**
+> SvelteKit runs `beforeNavigate` for a reload or closing the tab too (type `leave`), and
+> cancelling it shows the browser's prompt. The text of every disabled control is
+> `MSG_TRACK_LOCKED` (`state.svelte.ts`). `HistoryStore` and `AuthStore` take a
+> `{ locked }` option (the root layout passes `() => chat.locked`); rename, delete and
+> "Kustuta kõik" return false, logout returns. `openOnMap` returns `MSG_TRACK_LOCKED`.
+> `ChatStore.busy` is public now; `MapPanel` takes `busy` and passes it to `GpsControls`
+> ("Alusta": "Oota, kuni vastus on valmis."). The lock closes the drawer, or folds the
+> column on `lg` (not remembered). "Uus vestlus" in the header stays visible, disabled.
+> "Proovi uuesti" stays visible, disabled (`Message` and `MessageList` take `locked`). An
+> open "Kus ma olen?" box closes when the lock starts. The `(chat)` layout's handlers
+> check the lock too. New `ChatInput.svelte.spec.ts` and `ChatHeader.svelte.spec.ts`
+> (nothing rendered them before). 21 tests (frontend: 733 passed).
 - `ChatStore.locked` (reads `map.recording`).
 - Layer 1: every control of §7.4's table disabled with its title; the sidebar closes when
   the lock starts; the chat input's placeholder.

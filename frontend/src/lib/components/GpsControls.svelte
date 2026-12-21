@@ -22,9 +22,14 @@
 		onanswer?: (result: true | AreaRefusal) => void;
 		/** The clock for a fix's age; `Date.now` by default. */
 		now?: () => number;
+		/**
+		 * An answer streams (or a chat loads): "Alusta" waits, so no answer can switch the map
+		 * while a track records (spec 15 §7.4).
+		 */
+		busy?: boolean;
 	}
 
-	let { gps, map, ontap, onanswer = () => {}, now = Date.now }: Props = $props();
+	let { gps, map, ontap, onanswer = () => {}, now = Date.now, busy = false }: Props = $props();
 
 	/**
 	 * Re-checked every second while GPS mode is on (nothing else here reads it), so a fix
@@ -77,8 +82,11 @@
 		if (fix && tapBlocked === null) ontap(fix.point);
 	}
 
+	/** Why "Alusta" can't start a track now; null when it can (or `canStartTrack` says no). */
+	const startBlocked = $derived(busy ? 'Oota, kuni vastus on valmis.' : good ? null : MSG_WAIT_FIX);
+
 	function start() {
-		if (fix && good) map.startTrack(fix.point);
+		if (fix && startBlocked === null) map.startTrack(fix.point);
 	}
 
 	function answer(onBorder: boolean) {
@@ -232,8 +240,8 @@
 					<button
 						type="button"
 						onclick={start}
-						disabled={!good || !map.canStartTrack}
-						title={good ? 'Alusta rada sinu asukohast' : MSG_WAIT_FIX}
+						disabled={startBlocked !== null || !map.canStartTrack}
+						title={startBlocked ?? 'Alusta rada sinu asukohast'}
 						class={BUTTON_CLASS}
 					>
 						Alusta

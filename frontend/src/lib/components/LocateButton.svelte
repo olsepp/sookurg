@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import type { OpenKind } from '#lib/chat/types.js';
 	import { fetchUnitsNear as defaultFetchUnitsNear, type NearUnit } from '#lib/map/api.js';
+	import { MSG_TRACK_LOCKED } from '#lib/map/state.svelte.js';
 	import type { GpsTracker } from '#lib/map/gps.svelte.js';
 	import {
 		type FetchUnitsNear,
@@ -15,8 +16,11 @@
 
 	interface Props {
 		gps: GpsTracker;
-		/** The chat (`ChatStore`): the button waits while an answer streams or a chat loads. */
-		chat: { streaming: boolean; loading: boolean; openOnMap: OpenOnMap };
+		/**
+		 * The chat (`ChatStore`): the button waits while an answer streams or a chat loads, and
+		 * is disabled while a track records (`locked`, spec 15 §7.4).
+		 */
+		chat: { streaming: boolean; loading: boolean; locked?: boolean; openOnMap: OpenOnMap };
 		fetchUnitsNear?: FetchUnitsNear;
 		/** For tests: the 15 s wait. */
 		schedule?: (fn: () => void, ms: number) => () => void;
@@ -56,9 +60,16 @@
 	/** Shown in this lookup's box, the first time only. */
 	let privacyLine = $state(false);
 
-	const busy = $derived(chat.streaming || chat.loading);
+	const locked = $derived(chat.locked ?? false);
+	const busy = $derived(chat.streaming || chat.loading || locked);
 	const title = $derived(
-		!gps.secure ? MSG_INSECURE : busy ? 'Oota, kuni vastus on valmis.' : undefined
+		!gps.secure
+			? MSG_INSECURE
+			: locked
+				? MSG_TRACK_LOCKED
+				: busy
+					? 'Oota, kuni vastus on valmis.'
+					: undefined
 	);
 
 	// Pass the tracker's news (a fix, a status) to the lookup while it waits. The tracker has
@@ -71,6 +82,11 @@
 
 	// Leaving the page (e.g. the chat panel unmounts): stop looking.
 	$effect(() => () => lookup.cancel());
+
+	// A track started recording: a lookup still open can't open anything now.
+	$effect(() => {
+		if (locked) untrack(() => lookup.cancel());
+	});
 
 	function toggle() {
 		if (lookup.open) return close();

@@ -202,7 +202,13 @@
 
 ## Frontend: the pure pieces
 
-### T6: `track.ts` (§4.2, §7.2, §7.3) · *needs nothing*
+### T6: `track.ts` (§4.2, §7.2, §7.3) · *needs nothing* · ✅ done
+> `Fix` lives here (pure), re-exported by `gps.svelte.ts`; also `UNDO_TRACK_MS` (10 s, for
+> T13). `addFix` returns the same array when a fix is too close (1 mm slack, so exactly 5 m
+> counts). `simplify` uses a stack, not recursion, and a local plane in metres on the same
+> Earth radius as `ol/sphere`. `simplifyTrack` always simplifies at 1 m first (as §7.3
+> says), and gives the ends and pinned points alone if even they exceed `maxPoints`, so T13
+> must cap pinned points with the two ends in mind. 20 tests.
 - `lib/map/track.ts` (new, pure): the constants of §4.2 and `BORDER_ASK_METERS = 15`;
   `usable(fix, now, maxAccuracy?)`; `TrackPoint = { point: LonLat; pinned: boolean; time:
   number }`; `addFix(track, fix, { manual })` (thinning by `TRACK_SPACING` from the last
@@ -215,7 +221,14 @@
   removes a straight line's middle, keeps a corner; `simplifyTrack` of a 5000-point zigzag
   reaches ≤ 100; pinned points survive any tolerance; the length.
 
-### T7: `ScreenLock` (§4.3) · *needs nothing*
+### T7: `ScreenLock` (§4.3) · *needs nothing* · ✅ done
+> `nosleep.js` 0.12.0: MIT, ships its own types. **Limit:** it uses `navigator.wakeLock`
+> itself whenever that exists and plays its video only when the API is missing, so the
+> fallback after a *refused* native request asks the native API again and usually ends in
+> `'none'`. `createScreenLock(deps)` returns the `ScreenLock`; it has an `onchange` callback
+> (the tracker mirrors `kind` into its state). On becoming visible it asks again for a
+> dropped native lock and restarts the fallback's video. A request still in flight when
+> `release()` comes lets go of what it gets. 14 tests.
 - `npm install nosleep.js` (check the licence is MIT and that it has types, else a small
   `.d.ts`).
 - `lib/map/wake.ts` (new): `ScreenLock` as in §4.3: native first, `nosleep.js` (lazy import)
@@ -226,7 +239,16 @@
   when `request` rejects; `none` when both fail; re-acquired after the page is hidden and
   visible again, not after `release()`; `release()` for each kind.
 
-### T8: `GpsTracker` (§4.1) · *needs T7*
+### T8: `GpsTracker` (§4.1) · *needs T7* · ✅ done
+> The test is `gps.spec.ts`, not `gps.svelte.spec.ts`: that name runs in the browser project
+> here; node specs of `.svelte.ts` modules are `*.spec.ts` (as `state.spec.ts`). Extras:
+> `supported`, `secure`, `wants(reason)`, `active`, `stop()`, `screenLock` (the lock's kind,
+> reactive). A fix's `time` is when it arrived (the injected clock), not the device's GPS
+> timestamp. `denied` clears the watch; turning a reason **on** tries again, turning one off
+> doesn't. Timeouts and `POSITION_UNAVAILABLE` keep the watch and the last fix. 16 tests
+> (frontend: 602 passed).
+> Running vitest from Git Bash fails with `vite_ssr_environment_not_runnable` (the cwd's
+> drive letter is `c:`, Vite loads twice as `c:` and `C:`); run it from a `C:\` path.
 - `lib/map/gps.svelte.ts` (new): the class of §4.1 with `want(reason, on)`; watches while any
   reason wants it; the statuses; holds the `ScreenLock` while `'map'` or `'measure'` wants
   it. Geolocation, `isSecureContext`, the screen lock and the clock injectable.

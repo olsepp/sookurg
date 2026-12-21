@@ -105,9 +105,10 @@
 	import type { LandLayerStatus } from '#lib/map/land-layer.svelte.js';
 	import { MSG_DENIED, MSG_INSECURE, MSG_UNAVAILABLE } from '#lib/map/locate.svelte.js';
 	import { KEY_STEP, type MapSplit } from '#lib/map/split.svelte.js';
-	import { usable } from '#lib/map/track.js';
+	import { BORDER_ASK_METERS, borderCandidates, usable } from '#lib/map/track.js';
 	import type { LineTool, MapState, MapTool } from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
+	import GpsControls from './GpsControls.svelte';
 	import NoteDialog from './NoteDialog.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Spinner from './Spinner.svelte';
@@ -169,6 +170,30 @@
 
 	/** Set once the map exists: centre on the newest fix (and zoom in, for "Minu asukoht"). */
 	let centreOnFix: ((zoomIn: boolean) => void) | null = null;
+
+	/** A measuring tool is on (not `select` or `note`). */
+	const measuring = $derived(map.tool === 'measure' || map.tool === 'path' || map.tool === 'area');
+
+	// GPS mode wants the position while a measuring tool is on (spec 15 §6.1). The "GPS"
+	// toggle also calls `want` from its tap, for the screen lock; this keeps it in step with
+	// the tool.
+	$effect(() => {
+		const on = map.gpsMode && measuring;
+		untrack(() => gps?.want('measure', on));
+	});
+
+	// While a track records, each usable fix goes to it (spec 15 §7.2); the rest are skipped,
+	// and the box's amber line says why.
+	$effect(() => {
+		const fix = gps?.fix;
+		if (!fix) return;
+		untrack(() => {
+			if (map.recording && usable(fix, Date.now())) map.addTrackFix(fix.point);
+		});
+	});
+
+	/** Set once the map exists: "Lisa punkt siia", a click at the fix's point, not snapped. */
+	let tapAt: ((point: LonLat) => void) | null = null;
 
 	/** "Minu asukoht": on (centre and follow); on but not following: back to the dot; else off. */
 	function toggleMyPosition() {
@@ -577,6 +602,27 @@
 	/** The popups' tip, above the clicked point; a note's above its pin (spec 14 §6.2). */
 	const POPUP_OFFSET = [0, -12];
 	const NOTE_POPUP_OFFSET = [0, -54];
+
+	/**
+	 * Attachment: the element becomes an OpenLayers overlay centred on `point` once the map
+	 * exists (the border question's markers, spec 15 §7.6). Not clickable: the map under it is.
+	 */
+	function pinAt(point: LonLat) {
+		return (element: HTMLElement) => {
+			const target = olMap;
+			if (!target) return;
+			const overlay = new Overlay({
+				element,
+				positioning: 'center-center',
+				position: fromLonLat(point),
+				stopEvent: false
+			});
+			target.addOverlay(overlay);
+			return () => {
+				target.removeOverlay(overlay);
+			};
+		};
+	}
 
 	/** Attachment: the popup element becomes an OpenLayers overlay once the map exists. */
 	function attachPopup(element: HTMLElement) {
@@ -1304,10 +1350,12 @@
 		/**
 		 * A click in the area tool (spec 10 §6.2): while choosing, pick the side clicked inside;
 		 * else close the area, end the line on an outline, or add the next point, snapped
-		 * (§6.1). `alt`: Alt was held, no snapping.
+		 * (§6.1). `alt`: Alt was held, no snapping. `gps`: "Lisa punkt siia" at the fix: not
+		 * snapped, asked about instead (spec 15 §7.6); no side is picked by it.
 		 */
-		function clickArea(coordinate: number[], alt: boolean) {
+		function clickArea(coordinate: number[], alt: boolean, gps = false) {
 			if (map.areaChoice) {
+				if (gps) return;
 				const side = sideAt(coordinate);
 				if (side !== null) map.chooseSide(side);
 				return; // a click outside both sides does nothing
@@ -1321,10 +1369,10 @@
 			if (points.some((p, i) => (i === 0 || i === points.length - 1) && near(coordinate, p))) {
 				return;
 			}
-			const snapped = snapAt(coordinate, alt);
-			const point = lonLat(snapped?.point ?? coordinate);
+			const snapped = gps ? null : snapAt(coordinate, alt);
+			const point = gps ? lonLat(coordinate) : lonLat(snapped?.point ?? coordinate);
 			const outlines = snapped && points.length > 0 ? outlinesUnder(snapped) : [];
-			const result = map.addAreaPoint(point, snapped?.on ?? [], outlines);
+			const result = map.addAreaPoint(point, snapped?.on ?? [], outlines, { gps });
 			// Said also without a hover (touch).
 			refusal = result === 'sides' || result === 'border' ? result : null;
 		}
@@ -1916,6 +1964,24 @@
 				new Feature({ geometry: new Point(fromLonLat(fix.point)), part: 'dot', grey })
 			]);
 		});
+		// "Lisa punkt siia" (spec 15 §7.1): what a click at the fix would do, never snapped.
+		tapAt = (point) => {
+			const coordinate = fromLonLat(point);
+			if (map.tool === 'area') {
+				clickArea(coordinate, true, true);
+				return;
+			}
+			if (map.tool !== 'measure' && map.tool !== 'path') return;
+			// Standing still: no double point (a click there would finish the line). A track's
+			// pinned point is wanted even there.
+			if (!map.recording && onLastLinePoint(coordinate)) return;
+			map.addLinePoint(point, { gps: true });
+		};
+		// The outlines a GPS start or end could go onto: the shown ones, as clicks snap to.
+		map.setBorderFinder((point) => {
+			const tolerance = BORDER_ASK_METERS / Math.cos((point[1] * Math.PI) / 180);
+			return borderCandidates(point, outlinesNear(fromLonLat(point), tolerance));
+		});
 		centreOnFix = (zoomIn) => {
 			const fix = untrack(() => gps?.fix);
 			if (!fix) return;
@@ -1960,6 +2026,8 @@
 			stopAltUp();
 			olMap = null;
 			centreOnFix = null;
+			tapAt = null;
+			map.setBorderFinder(null);
 			unByKey(stopFollowing);
 			zoomToMatch = null;
 			zoomBy = null;
@@ -2054,10 +2122,12 @@
 			return;
 		}
 		if (event.key !== 'Escape') return;
-		// (After the note box, above.) An open tool menu first, then a dragged point (back where it was), then a line or area
-		// being drawn, then the popup, the panel on the next Escape.
+		// (After the note box, above.) An open tool menu first, then a dragged point (back where it was), then the
+		// border question, then a line or area being drawn, then the popup, the panel on the next Escape.
 		if (lineMenuOpen) closeLineMenu(true);
 		else if (map.drag) map.cancelDrag();
+		// The border question: as "Tagasi" (a start one as "Jäta siia").
+		else if (map.borderQuestion) map.closeBorderQuestion();
 		else if (drawingLine) map.cancelLine();
 		else if (drawingArea) cancelArea();
 		else if (popup || protectionPopup || notificationPopup || notePopup !== null) closePopup();
@@ -2531,6 +2601,16 @@
 								Haaku piiridele
 							</label>
 						{/if}
+						{#if gps && measuring}
+							<GpsControls
+								{gps}
+								{map}
+								ontap={(point) => tapAt?.(point)}
+								onanswer={(result) => {
+									refusal = result === 'sides' || result === 'border' ? result : null;
+								}}
+							/>
+						{/if}
 						{#if totalMeasured > 1}
 							<button
 								type="button"
@@ -2941,6 +3021,25 @@
 					{/snippet}
 				</SegmentedControl>
 			</div>
+
+			<!-- The border question (spec 15 §7.6): a pulsing ring where "Pane piirile" would put
+			     the point, and a dot at the GPS point it is about. -->
+			{#if map.borderQuestion}
+				{@const question = map.borderQuestion}
+				<div {@attach pinAt(question.point)} class="pointer-events-none" aria-hidden="true">
+					<div class="size-2.5 rounded-full bg-fuchsia-700 ring-2 ring-white"></div>
+				</div>
+				<div
+					{@attach pinAt(question.chosen.point)}
+					class="pointer-events-none relative grid size-6 place-items-center"
+					data-testid="border-ring"
+					aria-hidden="true"
+				>
+					<span class="absolute inset-0 rounded-full bg-blue-500/40 motion-safe:animate-ping"
+					></span>
+					<span class="size-3.5 rounded-full border-2 border-blue-600 bg-white"></span>
+				</div>
+			{/if}
 
 			<!-- The stand, notification or protection popup: an overlay at the clicked point. -->
 			<div {@attach attachPopup}>

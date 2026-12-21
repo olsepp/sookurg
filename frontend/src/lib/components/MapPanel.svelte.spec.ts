@@ -1941,5 +1941,89 @@ describe('MapPanel', () => {
 			expect(gps.wants('map')).toBe(true);
 			expect(gps.wants('measure')).toBe(false);
 		});
+
+		describe('measuring on foot (spec 15 §6, §7)', () => {
+			/** Inside the unit's square, about 59 m from its west edge, 111 m from its south one. */
+			const INSIDE: LonLat = [26.001, 58.001];
+			/** About 6 m from the west edge. */
+			const NEAR_EDGE: LonLat = [26.0001, 58.001];
+
+			const tapButton = () => page.getByRole('button', { name: 'Lisa punkt siia' });
+
+			/** The panel with the unit, the multi-point line tool and GPS mode on. */
+			async function measuring() {
+				const { gps, fix } = fakeGps();
+				const map = unitMap();
+				await panel(map, () => {}, undefined, gps);
+				await pickLineTool('Murdjoon');
+				await page.getByRole('button', { name: 'GPS' }).click();
+				return { gps, fix, map };
+			}
+
+			it('GPS mode wants the position while a measuring tool is on', async () => {
+				const { gps } = await measuring();
+				expect(gps.wants('measure')).toBe(true);
+				await page.getByRole('button', { name: 'Vali', exact: true }).click();
+				expect(gps.wants('measure')).toBe(false);
+				await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+				expect(gps.wants('measure')).toBe(true);
+			});
+
+			it('a tap adds a point at the fix, not snapped and not asked far from an edge', async () => {
+				const { fix, map } = await measuring();
+				fix(INSIDE);
+				await tapButton().click();
+				expect(map.linePoints).toEqual([INSIDE]);
+				expect(map.borderQuestion).toBeNull();
+				await tapButton().click(); // standing still: no double point
+				expect(map.linePoints).toEqual([INSIDE]);
+			});
+
+			it('a tap near an outline asks, and "Pane piirile" puts the point on it', async () => {
+				const { fix, map } = await measuring();
+				fix(NEAR_EDGE);
+				await tapButton().click();
+				await expect
+					.element(page.getByText('Algpunkt on piirist 6 m kaugusel.'))
+					.toBeInTheDocument();
+				await expect.element(page.getByTestId('border-ring')).toBeInTheDocument();
+				expect(map.linePoints).toEqual([NEAR_EDGE]);
+				await page.getByRole('button', { name: 'Pane piirile' }).click();
+				expect(map.linePoints[0][0]).toBeCloseTo(26, 7);
+				expect(map.linePoints[0][1]).toBeCloseTo(58.001, 7);
+				await expect.element(page.getByTestId('border-ring')).not.toBeInTheDocument();
+			});
+
+			it('Escape closes the question first, then drops the line', async () => {
+				const { fix, map } = await measuring();
+				fix(NEAR_EDGE);
+				await tapButton().click();
+				await expect.element(page.getByText(/Algpunkt on piirist/)).toBeInTheDocument();
+				await userEvent.keyboard('{Escape}');
+				expect(map.borderQuestion).toBeNull();
+				expect(map.linePoints).toEqual([NEAR_EDGE]); // as "Jäta siia"
+				await userEvent.keyboard('{Escape}');
+				expect(map.linePoints).toEqual([]);
+			});
+
+			it('a recording track takes each good fix, not a poor one', async () => {
+				const { fix, map } = await measuring();
+				await page.getByRole('button', { name: 'Rada' }).click();
+				fix(INSIDE);
+				await page.getByRole('button', { name: 'Alusta' }).click();
+				expect(map.recording).toBe(true);
+				fix([26.001, 58.0011]); // 11 m on
+				await expect.poll(() => map.track.length).toBe(2);
+				fix([26.001, 58.0012], 30); // poor: skipped
+				fix([26.001, 58.00121], 30);
+				expect(map.track).toHaveLength(2);
+				await page.getByRole('button', { name: 'Peata' }).click();
+				fix([26.001, 58.0013]);
+				expect(map.track).toHaveLength(2); // paused
+				await page.getByRole('button', { name: 'Lõpeta' }).click();
+				expect(map.recording).toBe(false);
+				expect(map.measurements[0].points).toEqual([INSIDE, [26.001, 58.0011]]);
+			});
+		});
 	});
 });

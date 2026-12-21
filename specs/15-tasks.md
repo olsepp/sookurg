@@ -420,7 +420,23 @@
 - Name the type `BorderCandidate` (`BorderOption` is taken).
 - **Tests (`state.spec.ts`):** the "border question" items of spec §11.
 
-### T15: `GpsControls` and the panel wiring (§6, §7.1, §7.2, §7.6) · *needs T12, T13, T14*
+### T15: `GpsControls` and the panel wiring (§6, §7.1, §7.2, §7.6) · *needs T12, T13, T14* · ✅ done
+> `GpsControls` props: the tracker, `MapState`, `ontap(point)` (the panel's `tapAt`, the
+> click path with `gps: true` and no snapping), `onanswer(result)` (an area's refusal for
+> the box's line) and an injectable `now`. "GPS" also turns the dot on (`want('map')`, §8),
+> both from the tap; the panel's effect keeps `'measure'` in step with the tool. "Lõpeta",
+> "Võta tagasi" and "Katkesta" of a track are the panel's existing line buttons (a track is
+> the line being drawn), not repeated. "Punktid" / "Rada" is hidden while recording (no
+> switching mid-walk). "Lisa punkt siia" shows while the status is `on`; disabled (with the
+> reason as title) for a fix that isn't usable, an open end question, a side being chosen,
+> a full tool, or no room for another pinned point ("Rohkem käsitsi punkte joonele ei mahu.
+> Lõpeta joon.", as the cap is 98 on a fresh track, T13). A tap on the last point of a line
+> adds nothing (no double point; it doesn't finish the line as a click does), except a
+> track's pinned point. The panel sets `MapState`'s border finder over `outlinesNear` (the
+> shown outlines) and clears it on unmount. The question's markers are overlays: a pulsing
+> ring (`motion-safe:animate-ping`) where "Pane piirile" would put the point, a small dot
+> at the GPS point. Escape closes an open question before dropping the line. "Alusta" is
+> not yet disabled while an answer streams (T16). 15 tests (frontend: 712 passed).
 - `GpsControls.svelte` (new; props: the tracker, `MapState`, callbacks for a tap point and
   the candidates): the "GPS" toggle, the status lines of §6.2 (and the screen lock's grey
   line), "Punktid" | "Rada" in the multi-point line tool, the large "Lisa punkt siia",

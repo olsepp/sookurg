@@ -74,7 +74,7 @@ class ConversationSummary:
 @dataclass(frozen=True)
 class StoredMessage:
     position: int
-    role: str  # "user" at even positions, "assistant" at odd ones
+    role: str  # "user", its "assistant" answer next, or "map" (a map note, spec 15 §5.4)
     content: str
     error: str | None = None
     stopped: bool = False
@@ -147,6 +147,13 @@ class ConversationRepo(Protocol):
         empty."""
         ...
 
+    async def get_message_map_events(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, position: int
+    ) -> list[dict[str, Any]] | None:
+        """One message's ``map_events`` (for a map note's context line, spec 15 §5.4); None
+        if there is no such conversation or message."""
+        ...
+
     async def set_measurements(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, measurements: dict[str, Any] | None
     ) -> bool:
@@ -181,9 +188,25 @@ class ConversationRepo(Protocol):
         ...
 
     async def delete_last_turn(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
-        """Delete the last user message and its answer, but only if the answer has an
-        ``error`` and was not ``stopped`` (otherwise ``LastTurnNotRetryable``). False if there
-        is no such conversation."""
+        """Delete the last user message and its answer, but only if the answer is the last
+        message, has an ``error`` and was not ``stopped`` (otherwise
+        ``LastTurnNotRetryable``; so a map note is never deleted). False if there is no such
+        conversation."""
+        ...
+
+    async def append_map_note(
+        self,
+        user_id: uuid.UUID,
+        conversation_id: uuid.UUID | None,
+        title: str,
+        content: str,
+        map_events: list[dict[str, Any]],
+        sources: list[dict[str, Any]] | None = None,
+    ) -> ConversationSummary | None:
+        """Store a map note (role ``map``, spec 15 §5.4) at the next position and touch
+        ``updated_at``. ``conversation_id`` None creates the conversation first, titled
+        ``title`` (ignored otherwise). Returns the conversation, or None if there is no such
+        conversation. Raises ``TurnConflict`` if the position was taken meanwhile."""
         ...
 
 
@@ -390,6 +413,16 @@ class PgConversationRepo(_PgRepo):
             measurements=head.measurements,
         )
 
+    async def get_message_map_events(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, position: int
+    ) -> list[dict[str, Any]] | None:
+        async with self._tx() as s:
+            return await s.scalar(
+                select(m.Message.map_events)
+                .join(m.Conversation, m.Conversation.id == m.Message.conversation_id)
+                .where(self._owned(user_id, conversation_id), m.Message.position == position)
+            )
+
     async def set_measurements(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, measurements: dict[str, Any] | None
     ) -> bool:
@@ -503,6 +536,64 @@ class PgConversationRepo(_PgRepo):
                 .returning(m.Message.id)
             )
         return updated is not None
+
+    async def append_map_note(
+        self,
+        user_id: uuid.UUID,
+        conversation_id: uuid.UUID | None,
+        title: str,
+        content: str,
+        map_events: list[dict[str, Any]],
+        sources: list[dict[str, Any]] | None = None,
+    ) -> ConversationSummary | None:
+        now = self._clock()
+        try:
+            async with self._tx() as s:
+                if conversation_id is None:
+                    created = m.Conversation(
+                        id=uuid.uuid4(),
+                        user_id=user_id,
+                        title=title,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    s.add(created)
+                    await s.flush()
+                    summary = _summary(created)
+                    position = 0
+                else:
+                    row = (
+                        await s.execute(
+                            update(m.Conversation)
+                            .where(self._owned(user_id, conversation_id))
+                            .values(updated_at=now)
+                            .returning(*_SUMMARY_COLUMNS)
+                        )
+                    ).first()
+                    if row is None:
+                        return None
+                    summary = _summary(row)
+                    last = await s.scalar(
+                        select(func.max(m.Message.position)).where(
+                            m.Message.conversation_id == conversation_id
+                        )
+                    )
+                    position = 0 if last is None else last + 1
+                s.add(
+                    m.Message(
+                        conversation_id=summary.id,
+                        position=position,
+                        role="map",
+                        content=content,
+                        sources=list(sources or []),
+                        map_events=map_events,
+                        created_at=now,
+                    )
+                )
+                await s.flush()
+        except IntegrityError as e:
+            raise TurnConflict() from e
+        return summary
 
     async def delete_last_turn(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
         async with self._tx() as s:

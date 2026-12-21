@@ -1,5 +1,5 @@
-"""The user's saved conversations: list and search, open, rename, delete (spec 06 §6), and
-the measurements saved with them (spec 11 §5.2).
+"""The user's saved conversations: list and search, open, rename, delete (spec 06 §6), the
+measurements saved with them (spec 11 §5.2), and map notes (spec 15 §5.4).
 
 Every endpoint needs a session. Another user's conversation is answered exactly like a
 missing one (404), so IDs can't be probed.
@@ -7,16 +7,25 @@ missing one (404), so IDs can't be probed.
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.api.deps import check_origin, get_conversation_repo, get_current_user
+from app.api.deps import check_origin, get_conversation_repo, get_current_user, get_tool_deps
+from app.api.map import opening, opening_citations, opening_events
 from app.config import Settings, get_settings
-from app.db.repo import ConversationRepo, ConversationSummary, LastTurnNotRetryable, User
+from app.db.repo import (
+    ConversationRepo,
+    ConversationSummary,
+    LastTurnNotRetryable,
+    TurnConflict,
+    User,
+)
 from app.history.measurements import Measurements
-from app.history.rules import collapse_whitespace, final_map_events, final_scope
+from app.history.rules import collapse_whitespace, final_map_events, final_scope, make_title
+from app.tools.base import ToolDeps
+from app.tools.units import NOTE_PREFIX
 
 router = APIRouter(prefix="/api/conversations")
 
@@ -25,6 +34,7 @@ NOT_RETRYABLE = "Viimast vastust ei saa uuesti küsida."
 INVALID_TITLE = "Pealkiri peab olema 1–100 märki pikk."
 INVALID_MEASUREMENTS = "Mõõtmised on vigased."
 QUERY_TOO_LONG = "Otsingusõna võib olla kuni 200 märki pikk."
+CHANGED_MEANWHILE = "Vestlust muudeti samal ajal. Proovi uuesti."
 TITLE_MAX_CHARS = 100
 QUERY_MAX_CHARS = 200
 
@@ -65,6 +75,28 @@ class ConversationDetail(ConversationOut):
 
 class RenameBody(BaseModel):
     title: str
+
+
+class OpenMapBody(BaseModel):
+    """Both ``conversation_id`` (null: a new chat) and ``kind`` are required, as in
+    ``/api/chat``'s saved shape."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: uuid.UUID | None
+    kind: Literal["unit", "property"]
+    cadastral_id: str
+
+
+class ConversationRef(BaseModel):
+    id: uuid.UUID
+    title: str
+
+
+class OpenMapOut(BaseModel):
+    conversation: ConversationRef
+    events: list[dict[str, Any]]
+    citations: list[dict[str, Any]]
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -165,6 +197,43 @@ async def set_measurements(
     if not await conversations.set_measurements(user.id, conversation_id, stored):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return Response(status_code=204)
+
+
+@router.post("/open-map", dependencies=[Depends(check_origin)])
+async def open_map(
+    body: OpenMapBody,
+    user: CurrentUser,
+    conversations: Conversations,
+    deps: Annotated[ToolDeps, Depends(get_tool_deps)],
+) -> OpenMapOut:
+    """Open a unit or its property on the map without the model (spec 15 §5.3) and keep it
+    in the chat as a map note (role ``map``); ``conversation_id`` null starts a new chat,
+    titled with the note's text without "Kaardil: ". The map events and the citation are
+    stored with the note, so a reopened chat shows the same map and source line."""
+    found = await opening(body.kind, body.cadastral_id, deps)
+    events = opening_events(found)
+    citations = opening_citations(found)
+    sources = [
+        {"source": c["source"], "details": [c["detail"]] if c["detail"] else []} for c in citations
+    ]
+    try:
+        conversation = await conversations.append_map_note(
+            user.id,
+            body.conversation_id,
+            make_title(found.title.removeprefix(NOTE_PREFIX)),
+            found.title,
+            events,
+            sources,
+        )
+    except TurnConflict:
+        raise HTTPException(status_code=409, detail=CHANGED_MEANWHILE) from None
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return OpenMapOut(
+        conversation=ConversationRef(id=conversation.id, title=conversation.title),
+        events=events,
+        citations=citations,
+    )
 
 
 @router.patch("/{conversation_id}", dependencies=[Depends(check_origin)])

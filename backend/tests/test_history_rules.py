@@ -259,3 +259,125 @@ def test_final_scope_follows_a_switch() -> None:
 def test_final_scope_keeps_the_property_for_a_stand_of_one_of_its_units() -> None:
     stand = scoped("stand", "ky:20301:002:0962", highlight="4")
     assert final_scope([answer(*property_map()), answer(stand)]) == PROPERTY
+
+
+# --- Map notes (spec 15 §5.4) ---------------------------------------------------------------
+
+UNIT_NOTE = [scoped("parcel", "ky:21401:001:0123", ("21401:001:0123",))]
+
+
+def note(*events: dict, text: str = "Kaardil: …") -> StoredMessage:
+    return StoredMessage(0, "map", text, map_events=list(events))
+
+
+def test_a_note_after_an_answer_switches_the_map() -> None:
+    old = scoped("parcel", "ky:20301:002:0962", ("20301:002:0962",))
+    messages = [StoredMessage(0, "user", "K"), answer(old), note(*property_map())]
+    assert final_map_events(messages) == property_map()
+    assert final_scope(messages) == PROPERTY
+
+
+def test_an_answer_after_a_note_switches_the_map_back() -> None:
+    later = scoped("parcel", "ky:20301:002:0962", ("20301:002:0962",))
+    messages = [note(*property_map()), StoredMessage(1, "user", "K"), answer(later)]
+    assert final_map_events(messages) == [later]
+    assert final_scope(messages) == "ky:20301:002:0962"
+
+
+def test_an_answers_stand_stays_in_a_notes_property() -> None:
+    stand = scoped("stand", "ky:20301:002:0962", highlight="4")
+    messages = [note(*property_map()), StoredMessage(1, "user", "K"), answer(stand)]
+    assert final_map_events(messages) == [*property_map(), stand]
+    assert final_scope(messages) == PROPERTY
+
+
+def test_only_notes() -> None:
+    assert final_map_events([note(*property_map()), note(*UNIT_NOTE)]) == UNIT_NOTE
+    assert final_scope([note(*property_map()), note(*UNIT_NOTE)]) == "ky:21401:001:0123"
+    assert final_scope([note(*UNIT_NOTE), note(*property_map())]) == PROPERTY
+
+
+def row(position: int, role: str, content: str, **fields: object) -> StoredMessage:
+    return StoredMessage(position, role, content, **fields)  # type: ignore[arg-type]
+
+
+PROPERTY_CONTEXT = (
+    "(Kasutaja avas kaardil kinnistu 641740, katastriüksused 20301:002:0961, 20301:002:0962, "
+    "20301:002:0963.)"
+)
+
+
+def test_notes_between_pairs_keep_the_pairs_right() -> None:
+    rows = [
+        row(0, "map", "Kaardil: A", map_events=UNIT_NOTE),
+        row(1, "user", "Esimene"),
+        row(2, "assistant", "Vastus 1"),
+        row(3, "map", "Kaardil: B", map_events=UNIT_NOTE),
+        row(4, "map", "Kaardil: C", map_events=UNIT_NOTE),
+        row(5, "user", "Teine"),
+        row(6, "assistant", "Vastus 2"),
+    ]
+    assert as_pairs(build_history(rows, "Kolmas", 40)) == [
+        ("user", "Esimene"),
+        ("assistant", "Vastus 1"),
+        ("user", "Teine"),
+        ("assistant", "Vastus 2"),
+        ("user", "Kolmas"),  # both notes are older than the last answer
+    ]
+
+
+def test_the_newest_note_goes_in_front_of_the_new_message() -> None:
+    rows = [
+        row(0, "user", "Esimene"),
+        row(1, "assistant", "Vastus"),
+        row(2, "map", "Kaardil: katastriüksus", map_events=UNIT_NOTE),
+        row(3, "map", "Kaardil: kinnistu", map_events=property_map()),
+    ]
+    history = build_history(rows, "Mis puuliigid siin kasvavad?", 40)
+    assert as_pairs(history) == [
+        ("user", "Esimene"),
+        ("assistant", "Vastus"),
+        ("user", f"{PROPERTY_CONTEXT}\nMis puuliigid siin kasvavad?"),
+    ]
+
+
+def test_a_note_at_the_very_start() -> None:
+    rows = [row(0, "map", "Kaardil: katastriüksus", map_events=UNIT_NOTE)]
+    assert as_pairs(build_history(rows, "Mis siin kasvab?", 40)) == [
+        ("user", "(Kasutaja avas kaardil katastriüksuse 21401:001:0123.)\nMis siin kasvab?")
+    ]
+
+
+def test_a_note_before_a_failed_answer_still_counts() -> None:
+    """The failed pair is not sent, so the model never saw the note: it stays the context."""
+    rows = [
+        row(0, "map", "Kaardil: katastriüksus", map_events=UNIT_NOTE),
+        row(1, "user", "Mis siin kasvab?"),
+        row(2, "assistant", "", error="Viga"),
+    ]
+    assert as_pairs(build_history(rows, "Mis siin kasvab?", 40)) == [
+        ("user", "(Kasutaja avas kaardil katastriüksuse 21401:001:0123.)\nMis siin kasvab?")
+    ]
+
+
+def test_the_context_line_does_not_count_against_the_message_limit() -> None:
+    from app.config import get_settings
+
+    longest = "x" * get_settings().chat_max_message_chars
+    rows = [row(0, "map", "Kaardil: katastriüksus", map_events=UNIT_NOTE)]
+    assert build_history(rows, longest, 40)[-1].content.endswith(longest)
+
+
+def test_the_context_line_of_one_unit_property_and_a_big_property() -> None:
+    from app.history.rules import map_note_context
+
+    one = [scoped("parcel", "kinnistu:5765750", ("21401:001:0123",))]
+    assert map_note_context(one) == (
+        "(Kasutaja avas kaardil kinnistu 5765750, katastriüksus 21401:001:0123.)"
+    )
+    many = tuple(f"10000:001:{i:04d}" for i in range(12))
+    big = map_note_context([scoped("parcel", "kinnistu:1", many)])
+    assert big is not None and big.endswith("10000:001:0009 ja veel 2.)")
+    # No parcel event: nothing to say (never coordinates).
+    assert map_note_context([]) is None
+    assert map_note_context([scoped("matches", "otsing:kase|")]) is None

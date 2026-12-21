@@ -333,6 +333,122 @@ async def test_delete_last_turn_rules(repos: Repos) -> None:
     assert await convs.delete_last_turn(user.id, conv.id) is True
 
 
+# --- Map notes (spec 15) --------------------------------------------------------------------
+
+NOTE_EVENT = {
+    "layer": "parcel",
+    "scope": "kinnistu:5765750",
+    "cadastral_id": None,
+    "geojson": {"type": "FeatureCollection", "features": []},
+    "highlight": None,
+    "outline": None,
+}
+NOTE_SOURCES = [
+    {"source": "Maa- ja Ruumiamet, katastriregister", "details": ["muudetud 17.10.2026"]}
+]
+NOTE_TEXT = "Kaardil: kinnistu 5765750 (Surju metskond 4 · 1 katastriüksus)"
+
+
+async def test_map_note_starts_a_new_conversation(repos: Repos) -> None:
+    user = await make_user(repos)
+    convs = repos.conversations
+    conv = await convs.append_map_note(
+        user.id, None, "kinnistu 5765750", NOTE_TEXT, [NOTE_EVENT], NOTE_SOURCES
+    )
+    assert conv is not None
+    assert conv.title == "kinnistu 5765750"
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None
+    [note] = loaded.messages
+    assert (note.position, note.role, note.content) == (0, "map", NOTE_TEXT)
+    assert (note.error, note.stopped, note.stands_scope) == (None, False, None)
+    assert note.sources == NOTE_SOURCES
+    assert note.map_events == [NOTE_EVENT]
+    assert [c.id for c in await convs.list_conversations(user.id, 10)] == [conv.id]
+    # Without map events: the note's text and sources, not its geometry.
+    light = await convs.get_conversation(user.id, conv.id, map_events=False)
+    assert light is not None and light.messages[0].map_events == []
+    assert light.messages[0].content == NOTE_TEXT
+
+
+async def test_map_note_appends_to_a_conversation_and_moves_updated_at(repos: Repos) -> None:
+    user = await make_user(repos)
+    convs = repos.conversations
+    conv = await convs.create_conversation(user.id, "Vestlus")
+    position = await convs.append_turn(user.id, conv.id, "Küsimus")
+    assert position is not None
+    await convs.finish_turn(user.id, conv.id, position, Answer(content="Vastus"))
+    before = await convs.get_conversation(user.id, conv.id)
+    assert before is not None
+
+    appended = await convs.append_map_note(user.id, conv.id, "ignored", NOTE_TEXT, [NOTE_EVENT])
+    assert appended is not None
+    assert (appended.id, appended.title) == (conv.id, "Vestlus")
+    assert appended.updated_at > before.updated_at
+
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None
+    assert [(m.position, m.role) for m in loaded.messages] == [
+        (0, "user"),
+        (1, "assistant"),
+        (2, "map"),
+    ]
+    assert loaded.messages[2].sources == []
+    assert loaded.updated_at == appended.updated_at
+    # A turn after the note takes the next positions.
+    assert await convs.append_turn(user.id, conv.id, "Mis siin kasvab?") == 4
+
+
+async def test_map_note_of_another_user_or_a_missing_conversation(repos: Repos) -> None:
+    owner = await make_user(repos)
+    other = await make_user(repos, "teine@example.ee")
+    convs = repos.conversations
+    conv = await convs.create_conversation(owner.id, "Vestlus")
+    assert await convs.append_map_note(other.id, conv.id, "t", NOTE_TEXT, [NOTE_EVENT]) is None
+    assert await convs.append_map_note(owner.id, uuid.uuid4(), "t", NOTE_TEXT, []) is None
+    loaded = await convs.get_conversation(owner.id, conv.id)
+    assert loaded is not None and loaded.messages == []
+    assert loaded.updated_at == conv.updated_at
+
+
+async def test_one_messages_map_events(repos: Repos) -> None:
+    owner = await make_user(repos)
+    other = await make_user(repos, "teine@example.ee")
+    convs = repos.conversations
+    conv = await convs.create_conversation(owner.id, "Vestlus")
+    await convs.append_turn(owner.id, conv.id, "Küsimus")
+    await convs.append_map_note(owner.id, conv.id, "t", NOTE_TEXT, [NOTE_EVENT])
+    assert await convs.get_message_map_events(owner.id, conv.id, 2) == [NOTE_EVENT]
+    assert await convs.get_message_map_events(owner.id, conv.id, 0) == []
+    assert await convs.get_message_map_events(owner.id, conv.id, 9) is None
+    assert await convs.get_message_map_events(other.id, conv.id, 2) is None
+    assert await convs.get_message_map_events(owner.id, uuid.uuid4(), 2) is None
+
+
+async def test_map_note_text_is_searchable(repos: Repos) -> None:
+    user = await make_user(repos)
+    convs = repos.conversations
+    conv = await convs.create_conversation(user.id, "Vestlus")
+    await convs.append_map_note(user.id, conv.id, "t", NOTE_TEXT, [NOTE_EVENT])
+    assert [c.id for c in await convs.list_conversations(user.id, 10, "surju metskond")] == [
+        conv.id
+    ]
+
+
+async def test_delete_last_turn_never_deletes_a_map_note(repos: Repos) -> None:
+    user = await make_user(repos)
+    convs = repos.conversations
+    conv = await convs.create_conversation(user.id, "Vestlus")
+    failed = await convs.append_turn(user.id, conv.id, "Küsimus")
+    assert failed is not None
+    await convs.finish_turn(user.id, conv.id, failed, Answer(content="", error="Viga"))
+    await convs.append_map_note(user.id, conv.id, "t", NOTE_TEXT, [NOTE_EVENT])
+    with pytest.raises(LastTurnNotRetryable):  # the failed answer is no longer the last
+        await convs.delete_last_turn(user.id, conv.id)
+    loaded = await convs.get_conversation(user.id, conv.id)
+    assert loaded is not None and [m.role for m in loaded.messages] == ["user", "assistant", "map"]
+
+
 # --- Measurements (spec 11) -----------------------------------------------------------------
 
 
@@ -501,6 +617,52 @@ def test_migration_turns_stands_parcel_into_a_unit_scope(postgres_schema: None) 
         command.downgrade(config, "d84437fc722c")
         rows = asyncio.run(run_sql([(select.format(column="stands_parcel"), ids)]))
         assert rows == [(None,), (None,), ("20301:002:0962",)]
+    finally:
+        command.upgrade(config, "head")
+        asyncio.run(run_sql([("DELETE FROM users WHERE id = :user", ids)]))
+
+
+@needs_postgres
+def test_migration_deletes_map_notes_on_downgrade(postgres_schema: None) -> None:
+    """Spec 15: role 'map' is allowed after the upgrade; a downgrade deletes the map notes
+    (the old check would refuse them) and keeps the rest."""
+    assert TEST_DATABASE_URL
+    config = alembic_config(TEST_DATABASE_URL)
+    user_id, conv_id = uuid.uuid4(), uuid.uuid4()
+    ids = {"user": user_id, "conv": conv_id}
+    try:
+        asyncio.run(
+            run_sql(
+                [
+                    (
+                        "INSERT INTO users (id, email, password_hash) VALUES (:user, :email, 'h')",
+                        {"user": user_id, "email": f"{user_id}@example.ee"},
+                    ),
+                    (
+                        "INSERT INTO conversations (id, user_id, title) VALUES (:conv, :user, 'T')",
+                        ids,
+                    ),
+                    (
+                        "INSERT INTO messages (conversation_id, position, role, content) VALUES "
+                        "(:conv, 0, 'user', 'K'), (:conv, 1, 'assistant', 'V'), "
+                        "(:conv, 2, 'map', 'Kaardil: …')",
+                        ids,
+                    ),
+                ]
+            )
+        )
+        command.downgrade(config, "-1")
+        rows = asyncio.run(
+            run_sql(
+                [
+                    (
+                        "SELECT role FROM messages WHERE conversation_id = :conv ORDER BY position",
+                        ids,
+                    )
+                ]
+            )
+        )
+        assert rows == [("user",), ("assistant",)]
     finally:
         command.upgrade(config, "head")
         asyncio.run(run_sql([("DELETE FROM users WHERE id = :user", ids)]))

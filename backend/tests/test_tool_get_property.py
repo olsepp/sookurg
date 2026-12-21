@@ -241,7 +241,11 @@ async def test_by_property_number_is_the_same_property(settings) -> None:
 
     assert filters(requests) == ["kinnistu='641740'"]
     result, expected = dict(by_number.model_result), dict(by_unit.model_result)
-    assert result.pop("fetched_at") and expected.pop("fetched_at")
+    # The fetch times (also the protection's and notifications') may fall in two seconds.
+    for found in (result, expected):
+        assert found.pop("fetched_at")
+        for key in ("protection", "notifications"):
+            found[key] = {k: v for k, v in found[key].items() if k != "fetched_at"}
     assert result == expected
     assert [u.layer for u in by_number.map] == ["parcel", "property"]
     assert by_number.citations == by_unit.citations

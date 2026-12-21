@@ -15,7 +15,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from anthropic import AsyncAnthropic
@@ -33,7 +33,7 @@ from app.agent.events import (
 from app.agent.messages import ChatMessage
 from app.config import Settings
 from app.db.repo import Answer, ConversationRepo, ConversationSummary, User
-from app.history.rules import build_history, make_title
+from app.history.rules import build_history, context_note, make_title
 from app.tools.base import ToolDeps
 
 log = logging.getLogger("app.history")
@@ -174,7 +174,12 @@ async def prepare_saved_turn(
         found = await conversations.get_conversation(user.id, conversation_id, map_events=False)
         if found is None:
             raise ConversationNotFound()
-        history = build_history(found.messages, message, settings.chat_max_messages)
+        rows = found.messages
+        if (note := context_note(rows)) is not None:
+            # Loaded without map events; the context line needs this one note's.
+            events = await conversations.get_message_map_events(user.id, found.id, note.position)
+            rows = [replace(r, map_events=events or []) if r is note else r for r in rows]
+        history = build_history(rows, message, settings.chat_max_messages)
         summary = found
     position = await conversations.append_turn(user.id, summary.id, message)
     if position is None:  # deleted between the lookup and now

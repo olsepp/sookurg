@@ -89,13 +89,14 @@ class Conversation(Base):
 
 
 class Message(Base):
-    """One message of a conversation. Even positions are ``user``, odd ones ``assistant``
-    (the repository enforces this by always appending a pair)."""
+    """One message of a conversation: a ``user`` message and its ``assistant`` answer are
+    always appended as a pair at the next two positions; a ``map`` note (an opening on the
+    map, spec 15 §5.4) is appended alone."""
 
     __tablename__ = "messages"
     __table_args__ = (
         UniqueConstraint("conversation_id", "position"),
-        CheckConstraint("role IN ('user', 'assistant')", name="role"),
+        CheckConstraint("role IN ('user', 'assistant', 'map')", name="role"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -112,8 +113,8 @@ class Message(Base):
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
     stands_scope: Mapped[str | None] = mapped_column(Text)
-    # This answer's `map` events in order, as sent. Large (≈350 KB for 255 stands): never
-    # select it in list or search queries.
+    # This answer's (or map note's) `map` events in order, as sent. Large (≈350 KB for 255
+    # stands): never select it in list or search queries.
     map_events: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )

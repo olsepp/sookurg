@@ -195,6 +195,16 @@ class FakeConversationRepo:
         measurements = copy.deepcopy(found.measurements)
         return Conversation(s.id, s.title, s.created_at, s.updated_at, messages, measurements)
 
+    async def get_message_map_events(
+        self, user_id: uuid.UUID, conversation_id: uuid.UUID, position: int
+    ) -> list[dict] | None:
+        await self.db.io()
+        found = self._owned(user_id, conversation_id)
+        if found is None:
+            return None
+        row = next((r for r in found.messages if r.position == position), None)
+        return copy.deepcopy(row.map_events) if row is not None else None
+
     async def set_measurements(
         self, user_id: uuid.UUID, conversation_id: uuid.UUID, measurements: dict | None
     ) -> bool:
@@ -267,6 +277,37 @@ class FakeConversationRepo:
         )
         self._touch(found)
         return True
+
+    async def append_map_note(
+        self,
+        user_id: uuid.UUID,
+        conversation_id: uuid.UUID | None,
+        title: str,
+        content: str,
+        map_events: list[dict],
+        sources: list[dict] | None = None,
+    ) -> ConversationSummary | None:
+        await self.db.io()
+        if conversation_id is None:
+            now = self.db.clock()
+            found = _Conversation(ConversationSummary(uuid.uuid4(), title, now, now), user_id)
+            self.db.conversations[found.summary.id] = found
+        else:
+            owned = self._owned(user_id, conversation_id)
+            if owned is None:
+                return None
+            found = owned
+            self._touch(found)
+        found.messages.append(
+            StoredMessage(
+                len(found.messages),
+                "map",
+                content,
+                sources=copy.deepcopy(list(sources or [])),
+                map_events=copy.deepcopy(map_events),
+            )
+        )
+        return found.summary
 
     async def delete_last_turn(self, user_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
         await self.db.io()

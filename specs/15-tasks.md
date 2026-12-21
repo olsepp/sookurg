@@ -138,7 +138,18 @@
   over the same fixtures); the title texts; the 404s, 422 and 502; the tools' existing tests
   still pass unchanged.
 
-### T4: Map notes in the database (§5.4) · *needs T3*
+### T4: Map notes in the database (§5.4) · *needs T3* · ✅ done
+> Migration `c3a91f0d5e27` (up, down, up run on the dev and test databases). `append_map_note`
+> also takes `sources` (stored grouped like an answer's), so a reopened note shows its source
+> line; it returns None for another user's or a missing chat, and raises `TurnConflict` on a
+> taken position (→ 409 "Vestlust muudeti samal ajal. Proovi uuesti."). `delete_last_turn`
+> keeps its rule (the last row must be a retryable answer), so it never deletes a note; a
+> note after a failed answer ends its retry, which matches the frontend's `canRetry` (last
+> two messages). `GET /api/conversations/{id}` returns the note as a message (`role: "map"`,
+> its text and sources); its events come back in the chat's `map_events` (the final map
+> state), not per message, so reopening never loads every note's geometry. Endpoint errors
+> pass through from T3 (422 / 404 / 503) with nothing stored. Also: a timing flake in
+> `test_tool_get_property.py` (nested `fetched_at` in two seconds) fixed.
 - Alembic migration: the `messages.role` check becomes `role IN ('user', 'assistant',
   'map')`; downgrade deletes `map` rows first, then restores the old check.
 - `db/models.py`: the constraint. `db/repo.py`: `ConversationRepo.append_map_note(user_id,
@@ -159,7 +170,16 @@
   passed through; `GET /api/conversations/{id}` returns the note (`role: "map"`, its text
   and events).
 
-### T5: Map notes in the history rules (§5.4, §9) · *needs T4*
+### T5: Map notes in the history rules (§5.4, §9) · *needs T4* · ✅ done
+> `rules.py`: `_pairs` (a user row followed by its non-empty answer), `context_note` (the
+> newest note after the last pair **sent**: a note before a failed answer still counts, as
+> the model never saw it) and `map_note_context`: "(Kasutaja avas kaardil katastriüksuse
+> X.)", "(Kasutaja avas kaardil kinnistu N, katastriüksus X.)", or "katastriüksused X, Y, Z"
+> for several units (at most 10, then "ja veel N"). The line goes in front of the new
+> message after the limits are checked (it isn't user input); the stored user message stays
+> plain. `turn.py` loads the history without map events as before, then only that one
+> note's events through a new repo method `get_message_map_events` (contract-tested).
+> `final_map_events` / `final_scope` take answers' and notes' events in row order.
 - `history/rules.py`:
   - `final_map_events` / `final_scope`: map rows' events count like an answer's, in row
     order;

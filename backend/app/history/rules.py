@@ -1,5 +1,5 @@
-"""Pure functions for saved chats: the auto title, the model history built from stored rows,
-and the map state at the end of a conversation."""
+"""Pure functions for saved chats: the auto title, the model history built from stored rows
+(with the context line of a map note), and the map state at the end of a conversation."""
 
 from typing import Any
 
@@ -26,26 +26,77 @@ def make_title(message: str, max_chars: int = TITLE_MAX_CHARS) -> str:
     return cut.rstrip(" ,;:") + "…"
 
 
+def _pairs(rows: list[StoredMessage]) -> list[tuple[int, StoredMessage, StoredMessage]]:
+    """The user/assistant pairs that are sent to the model, with the answer's row index: a
+    user message followed by its assistant answer, skipped when the answer is empty (failed,
+    or stopped before any text). Map notes between them don't break a pair."""
+    pairs = []
+    for i, row in enumerate(rows[:-1]):
+        answer = rows[i + 1]
+        if row.role == "user" and answer.role == "assistant" and answer.content.strip():
+            pairs.append((i + 1, row, answer))
+    return pairs
+
+
+def context_note(rows: list[StoredMessage]) -> StoredMessage | None:
+    """The map note (role ``map``, spec 15 §5.4) the model gets as context with the next
+    message: the newest one after the last pair sent. None when there is none."""
+    pairs = _pairs(rows)
+    after = pairs[-1][0] + 1 if pairs else 0
+    return next((r for r in reversed(rows[after:]) if r.role == "map"), None)
+
+
 def build_history(rows: list[StoredMessage], message: str, max_messages: int) -> list[ChatMessage]:
     """The history to send to the model: the same rules as the frontend's ``toHistory``.
 
-    User/assistant pairs only, skipping pairs whose answer is empty (failed, or stopped
-    before any text); then the new user message; then the newest messages, at most
-    ``max_messages`` and an odd number, so the history starts with ``user``.
+    The pairs of ``_pairs``; map notes are not sent, except that ``context_note`` becomes a
+    context line in front of the new user message (``map_note_context``; it needs that
+    row's ``map_events``). Then the newest messages, at most ``max_messages`` and an odd
+    number, so the history starts with ``user``. The limits are checked before the context
+    line is added: it is not user input.
     """
     history: list[ChatMessage] = []
-    for question, answer in zip(rows[0::2], rows[1::2], strict=False):
-        if question.role != "user" or answer.role != "assistant":
-            continue
-        if not answer.content.strip():
-            continue
+    for _, question, answer in _pairs(rows):
         history.append(ChatMessage(role="user", content=question.content))
         history.append(ChatMessage(role="assistant", content=answer.content))
     history.append(ChatMessage(role="user", content=message))
     keep = max_messages if max_messages % 2 else max_messages - 1
     history = history[-keep:]
     check_history(history)
+    note = context_note(rows)
+    context = map_note_context(note.map_events) if note is not None else None
+    if context:
+        history[-1] = ChatMessage(role="user", content=f"{context}\n{message}")
     return history
+
+
+# At most this many cadastral numbers in a map note's context line; a large state property
+# has hundreds of units.
+CONTEXT_MAX_UNITS = 10
+
+
+def map_note_context(events: list[dict[str, Any]]) -> str | None:
+    """The one line the model gets about a map note: what the user opened, from its events'
+    scope and cadastral numbers, never coordinates. "(Kasutaja avas kaardil kinnistu 5765750,
+    katastriüksus 21401:001:0123.)" or "(Kasutaja avas kaardil katastriüksuse
+    21401:001:0123.)". None when the events show neither (nothing to say)."""
+    parcel = next((e for e in events if e.get("layer") == "parcel"), None)
+    if parcel is None:
+        return None
+    scope = event_scope(parcel)
+    if scope.startswith("ky:"):
+        return f"(Kasutaja avas kaardil katastriüksuse {scope.removeprefix('ky:')}.)"
+    if not scope.startswith("kinnistu:"):
+        return None
+    units = sorted(parcel_units(parcel))
+    text = f"(Kasutaja avas kaardil kinnistu {scope.removeprefix('kinnistu:')}"
+    if len(units) == 1:
+        text += f", katastriüksus {units[0]}"
+    elif units:
+        shown = ", ".join(units[:CONTEXT_MAX_UNITS])
+        more = len(units) - CONTEXT_MAX_UNITS
+        text += f", katastriüksused {shown}" + (f" ja veel {more}" if more > 0 else "")
+    return text + ".)"
 
 
 def event_scope(event: dict[str, Any]) -> str:
@@ -80,8 +131,9 @@ def stays_in_scope(event: dict[str, Any], scope: str | None, units: frozenset[st
     )
 
 
-def _assistant_events(messages: list[StoredMessage]) -> list[dict[str, Any]]:
-    return [e for m in messages if m.role == "assistant" for e in m.map_events]
+def _map_events(messages: list[StoredMessage]) -> list[dict[str, Any]]:
+    """The map events of the answers and map notes (spec 15 §5.4), in row order."""
+    return [e for m in messages if m.role in ("assistant", "map") for e in m.map_events]
 
 
 def _final_scope_start(events: list[dict[str, Any]]) -> tuple[str | None, int]:
@@ -107,7 +159,7 @@ def final_map_events(messages: list[StoredMessage]) -> list[dict[str, Any]]:
     layer counts. The kept events stay in their original order, so the last one is what the
     map zooms to, as after a live answer.
     """
-    events = _assistant_events(messages)
+    events = _map_events(messages)
     _, start = _final_scope_start(events)
     last_by_layer = {e.get("layer"): i for i, e in enumerate(events) if i >= start}
     return [events[i] for i in sorted(last_by_layer.values())]
@@ -117,5 +169,5 @@ def final_scope(messages: list[StoredMessage]) -> str | None:
     """The scope the map shows after replaying ``final_map_events`` (None: no map). Saved
     measurements are returned only while it is the scope they were measured in (spec 11
     §4.3)."""
-    scope, _ = _final_scope_start(_assistant_events(messages))
+    scope, _ = _final_scope_start(_map_events(messages))
     return scope

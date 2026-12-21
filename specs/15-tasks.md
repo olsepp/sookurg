@@ -390,7 +390,24 @@
 - **Tests (`state.spec.ts`):** the `state.spec.ts` items of spec §11 for the track (not the
   border question, not the lock).
 
-### T14: The border question (§7.6) · *needs T13*
+### T14: The border question (§7.6) · *needs T13* · ✅ done
+> **The panel passes a finder, not the candidates:** `MapState.setBorderFinder(point =>
+> candidates)` (T15 sets it on mount, null on unmount), so "Lõpeta", Enter, a click on the
+> last point and T16's "Lõpeta rada" need no extra argument. A GPS point is marked by the
+> caller: `addLinePoint(p, { gps: true })`, `addAreaPoint(p, [], [], { gps: true })`;
+> `startTrack` is always GPS; `addTrackFix(p, { gps })` is GPS unless a map click. `MapState`
+> keeps which line points are GPS, so an end question comes only when the last one is (a
+> dragged point counts as placed by hand). The pure `borderCandidates(point, outlines)` in
+> `track.ts` (with `BorderCandidate`): one per polygon (nearest ring), distance in metres,
+> the place on the outline, and its `on` / `outlines` over **all** outlines (a shared
+> border). **"A corner nearby" is within `BORDER_CORNER_METERS` = 5 m of the GPS point**
+> (a guess, like the other limits; clicks use 10 px). Also: an end question replaces an open
+> start question (as "Jäta siia"); while an end question is open, new points, fixes and area
+> corners are refused (`choosing` for the area) and undo only closes it (as "Tagasi");
+> undoing the first point or a drag of it closes the start question; "Pane piirile" on an
+> area's start that would make its sides cross returns `'sides'` and keeps the corner.
+> `answerBorder` returns `true | AreaRefusal`. Escape with a question open is T15's (the
+> panel's key order). 22 tests (frontend: 697 passed).
 - `MapState`: `borderQuestion`, `chooseBorder(key)`, `answerBorder(onBorder)`, and the hooks
   where it is asked (§7.6's table): the first point of each tool, the end of a line (on
   "Lõpeta" / Enter / a straight line's second point), an area's corner near an outline its

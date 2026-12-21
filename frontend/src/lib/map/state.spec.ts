@@ -16,7 +16,7 @@ import { MAX_NOTES } from './notes';
 import type { NotificationCollection, NotificationGroup } from './notifications';
 import type { ProtectionCollection, ProtectionRelation } from './protection';
 import { MapState } from './state.svelte';
-import { MAX_TRACK_POINTS } from './track';
+import { borderCandidates, MAX_TRACK_POINTS } from './track';
 
 const A = '21401:001:0123';
 const B = '10501:001:0003';
@@ -1332,6 +1332,309 @@ describe('MapState GPS track (spec 15)', () => {
 		map.clear();
 		expect(map.gpsMode).toBe(true);
 		expect(map.gpsTrack).toBe(true);
+	});
+});
+
+describe('MapState border question (spec 15 §7.6)', () => {
+	const START: LonLat = [26.7, 58.38];
+	const M_PER_DEG = (6371008.8 * Math.PI) / 180;
+
+	/** `START` moved `east` and `north` metres. */
+	function at(east: number, north: number): LonLat {
+		const cos = Math.cos((START[1] * Math.PI) / 180);
+		return [START[0] + east / (M_PER_DEG * cos), START[1] + north / M_PER_DEG];
+	}
+
+	/** The outlines of a rectangle `east` × `north` metres from `START`. */
+	function rectangle(owner: Parameters<typeof outlinesOf>[0], east: number, north: number) {
+		const corners = [at(0, 0), at(east, 0), at(east, north), at(0, north), at(0, 0)];
+		return outlinesOf(owner, {
+			type: 'Polygon',
+			coordinates: [corners.map((c) => fromLonLat(c))]
+		});
+	}
+
+	// A 200 m unit, and a stand in its south-west corner sharing its west and south edges.
+	const unit = rectangle({ kind: 'unit', cadastralId: A }, 200, 200);
+	const stand = rectangle({ kind: 'stand', cadastralId: A, stand: '14' }, 50, 100);
+	const outlines = [...unit, ...stand];
+
+	/** 7 m from the unit's west edge (only the unit's: north of the stand). */
+	const NEAR = at(7, 150);
+	/** The place on the west edge nearest `NEAR`. */
+	const ON_EDGE = at(0, 150);
+	/** Far from every edge. */
+	const FAR = at(120, 120);
+
+	/** Within `metres` of `point`. */
+	function close(a: LonLat, b: LonLat, metres = 0.01) {
+		return distance(a, b) < metres;
+	}
+
+	/** A map in `tool` whose panel finds the outlines above. */
+	function asking(tool: 'measure' | 'path' | 'area' = 'path', changes: number[] = []) {
+		let time = 1_000_000;
+		const map = new MapState(
+			fakeFetchStands().fetchStands,
+			undefined,
+			quiet,
+			() => changes.push(1),
+			() => new Date(time++)
+		);
+		map.apply(event('parcel'));
+		map.setBorderFinder((point) => borderCandidates(point, outlines));
+		if (tool === 'area') map.setTool('area');
+		else map.chooseLineTool(tool);
+		return map;
+	}
+
+	const gps = { gps: true };
+
+	it('asks about a GPS start within 15 m, not at 16 m', () => {
+		const map = asking('measure');
+		map.addLinePoint(at(14.9, 150), gps);
+		const question = map.borderQuestion!;
+		expect(question.at).toBe('start');
+		expect(question.point).toEqual(at(14.9, 150));
+		expect(question.candidates.map((c) => c.name)).toEqual([`katastriüksus ${A}`]);
+		expect(question.chosen).toBe(question.candidates[0]);
+		expect(map.linePoints).toEqual([at(14.9, 150)]); // measuring goes on
+
+		const far = asking('measure');
+		far.addLinePoint(at(16, 150), gps);
+		expect(far.borderQuestion).toBeNull();
+	});
+
+	it('asks for the first point of every tool and a new track', () => {
+		const area = asking('area');
+		area.addAreaPoint(NEAR, [], [], gps);
+		expect(area.borderQuestion?.at).toBe('start');
+
+		const track = asking('path');
+		track.startTrack(NEAR);
+		expect(track.borderQuestion?.at).toBe('start');
+		expect(track.recording).toBe(true); // recording goes on
+	});
+
+	it('never asks for a click, with snapping off, or without the panel', () => {
+		const click = asking('measure');
+		click.addLinePoint(NEAR);
+		expect(click.borderQuestion).toBeNull();
+
+		const off = asking('measure');
+		off.snapping = false;
+		off.addLinePoint(NEAR, gps);
+		expect(off.borderQuestion).toBeNull();
+
+		const closed = asking('measure');
+		closed.setBorderFinder(null);
+		closed.addLinePoint(NEAR, gps);
+		expect(closed.borderQuestion).toBeNull();
+	});
+
+	it('never asks about a middle point', () => {
+		const map = asking('path');
+		map.addLinePoint(FAR, gps);
+		map.addLinePoint(NEAR, gps);
+		map.addLinePoint(at(5, 50), gps);
+		expect(map.borderQuestion).toBeNull();
+		expect(map.linePoints).toEqual([FAR, NEAR, at(5, 50)]);
+	});
+
+	it('"Pane piirile" moves the start onto the chosen outline, "Jäta siia" keeps it', () => {
+		const map = asking('path');
+		map.addLinePoint(NEAR, gps);
+		map.addLinePoint(FAR, gps);
+		expect(map.answerBorder(true)).toBe(true);
+		expect(map.borderQuestion).toBeNull();
+		expect(close(map.linePoints[0], ON_EDGE)).toBe(true);
+		expect(map.linePoints[1]).toEqual(FAR);
+
+		const kept = asking('path');
+		kept.addLinePoint(NEAR, gps);
+		kept.answerBorder(false);
+		expect(kept.linePoints).toEqual([NEAR]);
+	});
+
+	it('puts the point on a corner when one is near', () => {
+		const map = asking('measure');
+		map.addLinePoint(at(-3, 197), gps); // 3 m from the unit's north-west corner
+		map.answerBorder(true);
+		expect(close(map.linePoints[0], at(0, 200))).toBe(true);
+	});
+
+	it('lists the outlines nearest first and moves onto the one chosen', () => {
+		const map = asking('measure');
+		map.addLinePoint(at(9, 98), gps); // 2 m from stand 14's north edge, 9 m from the west edge
+		const question = map.borderQuestion!;
+		expect(question.candidates.map((c) => c.name)).toEqual(['eraldis 14', `katastriüksus ${A}`]);
+		map.chooseBorder(question.candidates[1].key);
+		expect(map.borderQuestion!.chosen.name).toBe(`katastriüksus ${A}`);
+		map.chooseBorder('nothing');
+		expect(map.borderQuestion!.chosen.name).toBe(`katastriüksus ${A}`);
+		map.answerBorder(true);
+		expect(close(map.linePoints[0], at(0, 98))).toBe(true);
+	});
+
+	it('counts an open start question as "Jäta siia" when the line is finished', () => {
+		const changes: number[] = [];
+		const map = asking('measure', changes);
+		map.addLinePoint(NEAR, gps);
+		map.addLinePoint(FAR); // a click: never asked about
+		expect(map.borderQuestion).toBeNull();
+		expect(map.measurements[0].points).toEqual([NEAR, FAR]);
+		expect(changes).toEqual([1]);
+	});
+
+	it('waits for the end question of a straight line', () => {
+		const changes: number[] = [];
+		const map = asking('measure', changes);
+		map.addLinePoint(FAR, gps);
+		map.addLinePoint(NEAR, gps);
+		expect(map.borderQuestion?.at).toBe('end');
+		expect(map.measurements).toEqual([]);
+		expect(map.linePoints).toEqual([FAR]);
+		map.addLinePoint(at(100, 100)); // nothing while it is open
+		expect(map.linePoints).toEqual([FAR]);
+
+		expect(map.answerBorder(true)).toBe(true);
+		expect(map.measurements).toHaveLength(1);
+		expect(map.measurements[0].points[0]).toEqual(FAR);
+		expect(close(map.measurements[0].points[1], ON_EDGE)).toBe(true);
+		expect(changes).toEqual([1]);
+	});
+
+	it('blocks finishing a multi-point line until the end question is answered', () => {
+		const changes: number[] = [];
+		const map = asking('path', changes);
+		map.addLinePoint(FAR, gps);
+		map.addLinePoint(at(100, 150), gps);
+		map.addLinePoint(NEAR, gps);
+		expect(map.borderQuestion).toBeNull(); // a middle point, until it is the end
+		expect(map.finishLine()).toBe(false);
+		expect(map.borderQuestion?.at).toBe('end');
+		expect(map.finishLine()).toBe(false); // Enter again: still waiting
+		expect(map.measurements).toEqual([]);
+
+		map.closeBorderQuestion(); // "Tagasi": nothing finished
+		expect(map.borderQuestion).toBeNull();
+		expect(map.linePoints).toEqual([FAR, at(100, 150), NEAR]);
+		expect(changes).toEqual([]);
+
+		map.finishLine();
+		map.answerBorder(false); // "Jäta siia"
+		expect(map.measurements[0].points).toEqual([FAR, at(100, 150), NEAR]);
+		expect(changes).toEqual([1]);
+	});
+
+	it('closes the end question on undo, without dropping a point', () => {
+		const map = asking('path');
+		map.addLinePoint(FAR, gps);
+		map.addLinePoint(NEAR, gps);
+		map.finishLine();
+		map.undoLinePoint();
+		expect(map.borderQuestion).toBeNull();
+		expect(map.linePoints).toEqual([FAR, NEAR]);
+	});
+
+	it('does not ask at the end when the last point is a click or was dragged', () => {
+		const clicked = asking('path');
+		clicked.addLinePoint(FAR, gps);
+		clicked.addLinePoint(NEAR);
+		expect(clicked.finishLine()).toBe(true);
+
+		const dragged = asking('path');
+		dragged.addLinePoint(FAR, gps);
+		dragged.addLinePoint(at(100, 100), gps);
+		dragged.startDrag({ kind: 'lineDrawing', index: 1 });
+		dragged.dragTo(NEAR);
+		dragged.endDrag();
+		expect(dragged.finishLine()).toBe(true);
+	});
+
+	it('drops the question with the line or the tool', () => {
+		const undone = asking('path');
+		undone.addLinePoint(NEAR, gps);
+		undone.undoLinePoint();
+		expect(undone.borderQuestion).toBeNull();
+
+		const cancelled = asking('path');
+		cancelled.addLinePoint(NEAR, gps);
+		cancelled.cancelLine();
+		expect(cancelled.borderQuestion).toBeNull();
+
+		const switched = asking('path');
+		switched.addLinePoint(NEAR, gps);
+		switched.setTool('area');
+		expect(switched.borderQuestion).toBeNull();
+
+		const scope = asking('path');
+		scope.addLinePoint(NEAR, gps);
+		scope.apply(event('parcel', B));
+		expect(scope.borderQuestion).toBeNull();
+	});
+
+	it('asks at both ends of a track, and waits at the end', () => {
+		const changes: number[] = [];
+		const map = asking('path', changes);
+		map.startTrack(NEAR);
+		map.answerBorder(true);
+		expect(close(map.track[0].point, ON_EDGE)).toBe(true);
+		map.addTrackFix(at(60, 150));
+		map.addTrackFix(at(60, 190)); // 10 m from the north edge
+
+		expect(map.finishLine()).toBe(false);
+		expect(map.borderQuestion?.at).toBe('end');
+		expect(map.addTrackFix(at(60, 170))).toBe(false); // standing at the end
+		expect(map.recording).toBe(true);
+
+		map.answerBorder(true);
+		expect(map.recording).toBe(false);
+		const { points } = map.measurements[0];
+		expect(close(points[0], ON_EDGE)).toBe(true);
+		expect(close(points.at(-1)!, at(60, 200))).toBe(true);
+		expect(changes).toEqual([1]);
+	});
+
+	it("asks at the end of an area that would end on its first corner's outline", () => {
+		const map = asking('area');
+		map.addAreaPoint(at(4, 50), [], [], gps); // 4 m from the shared west edge
+		expect(map.answerBorder(true)).toBe(true);
+		expect(close(map.areaPoints[0], at(0, 50))).toBe(true);
+		expect(map.areaStartOn.map((p) => p.key).sort()).toEqual([unit[0].key, stand[0].key].sort());
+		map.addAreaPoint(at(30, 60), [], [], gps);
+		map.addAreaPoint(at(30, 80), [], [], gps);
+		expect(map.borderQuestion).toBeNull(); // middle corners
+
+		expect(map.addAreaPoint(at(4, 90), [], [], gps)).toBe(true);
+		expect(map.borderQuestion?.at).toBe('end');
+		expect(map.areaPoints).toHaveLength(3); // waiting
+		expect(map.addAreaPoint(at(20, 20))).toBe('choosing');
+
+		expect(map.answerBorder(true)).toBe(true);
+		expect(map.areaChoice).not.toBeNull(); // the side choice follows
+		expect(close(map.areaChoice!.points.at(-1)!, at(0, 90))).toBe(true);
+	});
+
+	it('takes an area\'s end question answered "Jäta siia" as a corner', () => {
+		const map = asking('area');
+		map.addAreaPoint(at(4, 50), [], [], gps);
+		map.answerBorder(true);
+		map.addAreaPoint(at(30, 60), [], [], gps);
+		map.addAreaPoint(at(4, 90), [], [], gps);
+		expect(map.answerBorder(false)).toBe(true);
+		expect(map.areaChoice).toBeNull();
+		expect(map.areaPoints).toEqual([map.areaPoints[0], at(30, 60), at(4, 90)]);
+	});
+
+	it('does not ask at an area corner when the first corner is not on an outline', () => {
+		const map = asking('area');
+		map.addAreaPoint(at(4, 50), [], [], gps);
+		map.answerBorder(false); // the first corner stays off the outline
+		map.addAreaPoint(at(30, 60), [], [], gps);
+		map.addAreaPoint(at(4, 90), [], [], gps);
+		expect(map.borderQuestion).toBeNull();
+		expect(map.areaPoints).toHaveLength(3);
 	});
 });
 

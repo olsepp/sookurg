@@ -37,7 +37,16 @@ import { MAX_NOTES, noteText, type MapNote } from './notes';
 import type { NotificationCollection } from './notifications';
 import { anyOverlaps, type ProtectionCollection } from './protection';
 import { fromSaved, toSaved, type SavedMeasurements } from './saved';
-import { addFix, MAX_TRACK_POINTS, simplifyTrack, UNDO_TRACK_MS, type TrackPoint } from './track';
+import {
+	addFix,
+	BORDER_ASK_METERS,
+	MAX_BORDER_CANDIDATES,
+	MAX_TRACK_POINTS,
+	simplifyTrack,
+	UNDO_TRACK_MS,
+	type BorderCandidate,
+	type TrackPoint
+} from './track';
 
 /** A measuring point being dragged; `to` is null until the pointer has moved. */
 export interface PointDrag {
@@ -81,6 +90,22 @@ export interface AreaChoice {
 	/** The one whose sides are shown; by default the smallest (spec 10 §9.1). */
 	chosen: BorderOption;
 }
+
+/**
+ * A GPS start or end point lies near a visible outline: should it go onto it (spec 15 §7.6)?
+ */
+export interface BorderQuestion {
+	at: 'start' | 'end';
+	/** The GPS point it is about, where "Jäta siia" keeps it. */
+	point: LonLat;
+	/** Nearest first, at most `MAX_BORDER_CANDIDATES`, all within `BORDER_ASK_METERS`. */
+	candidates: readonly BorderCandidate[];
+	/** The one "Pane piirile" puts the point on; by default the nearest. */
+	chosen: BorderCandidate;
+}
+
+/** The outlines near a GPS point, as `borderCandidates` gives them (the map panel's). */
+export type BorderFinder = (point: LonLat) => readonly BorderCandidate[];
 
 /** `loading`: the checkbox request is running. `empty`: the scope has no stands. */
 export type StandsStatus = 'idle' | 'loading' | 'empty' | 'error';
@@ -265,7 +290,15 @@ export class MapState {
 	get paused(): boolean {
 		return this.#paused;
 	}
+	/**
+	 * A GPS start or end point near an outline asks whether it goes onto it (spec 15 §7.6);
+	 * null when nothing is asked.
+	 */
+	borderQuestion = $state.raw<BorderQuestion | null>(null);
 	#track = $state.raw<readonly TrackPoint[]>([]);
+	/** For each point of `linePoints`: it is a GPS point (asked about at the end), not a click. */
+	#lineGps: readonly boolean[] = [];
+	#findBorder: BorderFinder | null = null;
 	#recording = $state(false);
 	#paused = $state(false);
 	/**
@@ -536,8 +569,9 @@ export class MapState {
 	 */
 	setTool(tool: MapTool): void {
 		if (tool !== this.tool) {
-			this.linePoints = [];
+			this.#setLine([], []);
 			this.#stopTrack();
+			this.borderQuestion = null;
 		}
 		this.tool = tool;
 		if (tool !== 'area') this.#resetArea();
@@ -550,26 +584,45 @@ export class MapState {
 	}
 
 	/**
+	 * Where the outlines near a GPS point come from, for the border question (spec 15 §7.6):
+	 * the map panel sets it while it is shown (only it has the features); null otherwise,
+	 * and then nothing is asked.
+	 */
+	setBorderFinder(find: BorderFinder | null): void {
+		this.#findBorder = find;
+	}
+
+	/**
 	 * A click in a line tool. Straight line (`measure`): the start of a new line, or the end
 	 * of the line being drawn. Multi-point line (`path`): the start, or the next point;
 	 * nothing once the line has `MAX_LINE_POINTS`. A start is ignored while
 	 * `MAX_MEASUREMENTS` lines are finished. While a track records, a pinned track point
-	 * (as "Lisa punkt siia").
+	 * (as "Lisa punkt siia"). Nothing while an end question is open.
+	 *
+	 * `gps`: the point is the phone's position ("Lisa punkt siia"), not a click. Near an
+	 * outline, a start asks the start question and a straight line's end the end question,
+	 * which the line then waits for (spec 15 §7.6).
 	 */
-	addLinePoint(point: LonLat): void {
+	addLinePoint(point: LonLat, { gps = false }: { gps?: boolean } = {}): void {
+		if (this.borderQuestion?.at === 'end') return;
 		if (this.#recording) {
-			this.addTrackFix(point, { manual: true });
+			this.addTrackFix(point, { manual: true, gps });
 			return;
 		}
 		const points = this.linePoints;
 		if (points.length === 0) {
-			if (this.canStartMeasurement) this.linePoints = [point];
+			if (!this.canStartMeasurement) return;
+			this.#setLine([point], [gps]);
+			if (gps) this.#ask('start', point);
 			return;
 		}
 		if (this.tool === 'path') {
-			if (points.length < MAX_LINE_POINTS) this.linePoints = [...points, point];
+			if (points.length < MAX_LINE_POINTS) {
+				this.#setLine([...points, point], [...this.#lineGps, gps]);
+			}
 			return;
 		}
+		if (gps && this.#ask('end', point)) return;
 		this.#addLine([points[0], point]);
 	}
 
@@ -583,42 +636,61 @@ export class MapState {
 	 * finished. Ignored (returns false) unless `canFinishLine`. A track is simplified to at
 	 * most `MAX_LINE_POINTS` points, keeping its ends and pinned points (spec 15 §7.3), and
 	 * stops recording.
+	 *
+	 * When the last point is a GPS point near an outline, the end question opens instead and
+	 * the line waits for its answer (returns false; spec 15 §7.6).
 	 */
 	finishLine(): boolean {
-		if (!this.canFinishLine) return false;
+		if (!this.canFinishLine || this.borderQuestion?.at === 'end') return false;
+		if (this.#lineGps.at(-1) && this.#ask('end', this.linePoints.at(-1)!)) return false;
+		this.#finishLineNow();
+		return true;
+	}
+
+	#finishLineNow(): void {
 		const points = this.#recording ? simplifyTrack(this.#track, MAX_LINE_POINTS) : this.linePoints;
 		this.#stopTrack();
 		this.#addLine(points);
-		return true;
 	}
 
 	#addLine(points: readonly LonLat[]): void {
 		this.measurements = [...this.measurements, makeLine(this.#nextId++, points)];
-		this.linePoints = [];
+		this.#setLine([], []);
+		// A start question still open counts as "Jäta siia".
+		this.borderQuestion = null;
 		this.#onMeasurementsChange();
 	}
 
 	/**
 	 * Backspace or "Võta tagasi" while a line is being drawn: drop its last point. While a
 	 * track records: drop its points of the last `UNDO_TRACK_MS`, or the last one if none is
-	 * that new (spec 15 §7.2); recording goes on.
+	 * that new (spec 15 §7.2); recording goes on. While an end question is open: only close
+	 * it, as "Tagasi".
 	 */
 	undoLinePoint(): void {
-		if (!this.#recording) {
-			this.linePoints = this.linePoints.slice(0, -1);
+		if (this.borderQuestion?.at === 'end') {
+			this.borderQuestion = null;
 			return;
 		}
-		const since = this.#now().getTime() - UNDO_TRACK_MS;
-		let keep = this.#track.length;
-		while (keep > 0 && this.#track[keep - 1].time >= since) keep--;
-		if (keep === this.#track.length) keep--;
-		this.#setTrack(this.#track.slice(0, Math.max(keep, 0)));
+		if (!this.#recording) {
+			this.#setLine(this.linePoints.slice(0, -1), this.#lineGps.slice(0, -1));
+		} else {
+			const since = this.#now().getTime() - UNDO_TRACK_MS;
+			let keep = this.#track.length;
+			while (keep > 0 && this.#track[keep - 1].time >= since) keep--;
+			if (keep === this.#track.length) keep--;
+			keep = Math.max(keep, 0);
+			this.#setTrack(this.#track.slice(0, keep), this.#lineGps.slice(0, keep));
+		}
+		// The first point is gone: the start question with it.
+		if (this.linePoints.length === 0) this.borderQuestion = null;
 	}
 
 	/** Escape or "Katkesta" while a line is being drawn: drop it (a track too). */
 	cancelLine(): void {
-		this.linePoints = [];
+		this.#setLine([], []);
 		this.#stopTrack();
+		this.borderQuestion = null;
 	}
 
 	/**
@@ -656,30 +728,38 @@ export class MapState {
 	/**
 	 * "Alusta" (spec 15 §7.2): start recording at `point`, the current fix. A line being drawn
 	 * is continued: its points become pinned track points (they were placed by hand), and
-	 * `point` follows them as an automatic one. Ignored unless `canStartTrack`.
+	 * `point` follows them as an automatic one. Ignored unless `canStartTrack`. A new track's
+	 * first point near an outline asks the start question (spec 15 §7.6).
 	 */
 	startTrack(point: LonLat): boolean {
 		if (!this.canStartTrack) return false;
 		// Time 0, older than any fix: the 10 s undo takes them back one at a time.
 		const drawn = this.linePoints.map((p): TrackPoint => ({ point: p, pinned: true, time: 0 }));
+		const track = addFix(drawn, { point, time: this.#now().getTime() });
 		this.#recording = true;
 		this.#paused = false;
-		this.#setTrack(addFix(drawn, { point, time: this.#now().getTime() }));
+		this.#setTrack(track, track === drawn ? this.#lineGps : [...this.#lineGps, true]);
+		if (drawn.length === 0) this.#ask('start', point);
 		return true;
 	}
 
 	/**
 	 * A fix while a track records (spec 15 §7.2): added once it is `TRACK_SPACING` from the
 	 * last point, not while paused or `trackFull`. `manual` ("Lisa punkt siia", a map click):
-	 * always added, pinned, also while paused, unless `canPinTrackPoint` is false. Returns
-	 * whether it was added. The caller passes only usable fixes.
+	 * always added, pinned, also while paused, unless `canPinTrackPoint` is false. `gps`:
+	 * the point is the phone's position (true but for a map click). Nothing while an end
+	 * question is open: the user stands at the end. Returns whether it was added. The caller
+	 * passes only usable fixes.
 	 */
-	addTrackFix(point: LonLat, { manual = false }: { manual?: boolean } = {}): boolean {
-		if (!this.#recording) return false;
+	addTrackFix(
+		point: LonLat,
+		{ manual = false, gps = true }: { manual?: boolean; gps?: boolean } = {}
+	): boolean {
+		if (!this.#recording || this.borderQuestion?.at === 'end') return false;
 		if (manual ? !this.canPinTrackPoint : this.#paused || this.trackFull) return false;
 		const track = addFix(this.#track, { point, time: this.#now().getTime() }, { manual });
 		if (track === this.#track) return false;
-		this.#setTrack(track);
+		this.#setTrack(track, [...this.#lineGps, gps]);
 		return true;
 	}
 
@@ -693,9 +773,17 @@ export class MapState {
 		this.#paused = false;
 	}
 
-	#setTrack(track: readonly TrackPoint[]): void {
+	#setLine(points: readonly LonLat[], gps: readonly boolean[]): void {
+		this.linePoints = points;
+		this.#lineGps = gps;
+	}
+
+	#setTrack(track: readonly TrackPoint[], gps: readonly boolean[]): void {
 		this.#track = track;
-		this.linePoints = track.map(({ point }) => point);
+		this.#setLine(
+			track.map(({ point }) => point),
+			gps
+		);
 	}
 
 	/** No track records; `linePoints` is left to the caller. */
@@ -703,6 +791,98 @@ export class MapState {
 		this.#track = [];
 		this.#recording = false;
 		this.#paused = false;
+	}
+
+	/**
+	 * The border question for the GPS `point` (spec 15 §7.6): opened when snapping is on and
+	 * an outline (of those `only` keeps) is within `BORDER_ASK_METERS`. An end question
+	 * replaces a start question still open, which then counts as "Jäta siia". Returns
+	 * whether it opened.
+	 */
+	#ask(
+		at: BorderQuestion['at'],
+		point: LonLat,
+		only: (candidate: BorderCandidate) => boolean = () => true
+	): boolean {
+		if (!this.snapping || this.#findBorder === null) return false;
+		const candidates = this.#findBorder(point)
+			.filter((c) => c.distance <= BORDER_ASK_METERS && only(c))
+			.sort((a, b) => a.distance - b.distance)
+			.slice(0, MAX_BORDER_CANDIDATES);
+		if (candidates.length === 0) return false;
+		this.borderQuestion = { at, point, candidates, chosen: candidates[0] };
+		return true;
+	}
+
+	/** A row of the border question: the outline "Pane piirile" would put the point on. */
+	chooseBorder(key: string): void {
+		const question = this.borderQuestion;
+		const chosen = question?.candidates.find((candidate) => candidate.key === key);
+		if (question && chosen) this.borderQuestion = { ...question, chosen };
+	}
+
+	/**
+	 * "Pane piirile" (`onBorder`) or "Jäta siia" (spec 15 §7.6). A start: the first point
+	 * moves onto the chosen outline, or stays. An end: the point goes where chosen and the
+	 * line is finished, or the area takes it as a click there (an end on an outline its first
+	 * corner shares leads to the side choice). Returns true, or why the area refused the
+	 * point (then the question is closed and nothing else changes).
+	 */
+	answerBorder(onBorder: boolean): true | AreaRefusal {
+		const question = this.borderQuestion;
+		if (question === null) return true;
+		this.borderQuestion = null;
+		const { chosen } = question;
+		const point = onBorder ? chosen.point : question.point;
+		if (question.at === 'start') {
+			return onBorder ? this.#moveStart(chosen) : true;
+		}
+		if (this.tool === 'area') {
+			return onBorder
+				? this.addAreaPoint(point, chosen.on, chosen.outlines)
+				: this.addAreaPoint(point);
+		}
+		if (this.tool === 'measure') {
+			if (this.linePoints.length > 0) this.#addLine([this.linePoints[0], point]);
+			return true;
+		}
+		if (!this.canFinishLine) return true;
+		if (onBorder) this.#moveLinePoint(this.linePoints.length - 1, point);
+		this.#finishLineNow();
+		return true;
+	}
+
+	/** "Tagasi": close the question; nothing is finished, the point stays as taken. */
+	closeBorderQuestion(): void {
+		this.borderQuestion = null;
+	}
+
+	/** The start question's "Pane piirile": the first point (or corner) onto `chosen`. */
+	#moveStart(chosen: BorderCandidate): true | AreaRefusal {
+		if (this.tool === 'area') {
+			if (this.areaPoints.length === 0) return true;
+			const moved = movePoint(this.#measured(), { kind: 'drawing', index: 0 }, chosen.point);
+			if (moved === null) return true;
+			if (!moved.valid) return 'sides';
+			this.areaPoints = moved.sketch.areaPoints;
+			this.areaStartOn = chosen.on;
+			return true;
+		}
+		if (this.linePoints.length > 0) this.#moveLinePoint(0, chosen.point);
+		return true;
+	}
+
+	/** Point `index` of the line being drawn (or the track) to `to`. */
+	#moveLinePoint(index: number, to: LonLat): void {
+		if (this.#recording) {
+			const track = this.#track.map((p, i) => (i === index ? { ...p, point: to } : p));
+			this.#setTrack(track, this.#lineGps);
+		} else {
+			this.#setLine(
+				this.linePoints.map((p, i) => (i === index ? to : p)),
+				this.#lineGps
+			);
+		}
 	}
 
 	/** A line's ✕. */
@@ -745,23 +925,36 @@ export class MapState {
 	 * Returns true when the point was taken, else why it was refused; nothing changes then.
 	 * Of several shared outlines, those the line would cross are left out; the point is
 	 * refused (`border`) only when it would cross them all.
+	 *
+	 * `gps`: the point is the phone's position, not snapped (spec 15 §7.6). Near an outline,
+	 * the first corner asks the start question; a corner near an outline the first corner
+	 * lies on asks the end question, and the area waits for its answer (true). While an end
+	 * question is open, every point is refused (`choosing`).
 	 */
 	addAreaPoint(
 		point: LonLat,
 		on: readonly BorderPosition[] = [],
-		outlines: readonly Outline[] = []
+		outlines: readonly Outline[] = [],
+		{ gps = false }: { gps?: boolean } = {}
 	): true | AreaRefusal {
 		const points = this.areaPoints;
-		if (this.areaChoice !== null) return 'choosing';
+		if (this.areaChoice !== null || this.borderQuestion?.at === 'end') return 'choosing';
 		if (points.length === 0) {
 			if (!this.canStartArea) return 'full';
 			this.areaPoints = [point];
 			this.areaStartOn = on;
+			if (gps) this.#ask('start', point);
 			return true;
 		}
 		if (point[0] === points[0][0] && point[1] === points[0][1]) {
 			// With fewer than 3 corners: a side back along the first one.
 			return this.closeArea() ? true : 'sides';
+		}
+		if (gps && this.canEndAlongOutline) {
+			const start = this.areaStartOn;
+			const shared = (c: BorderCandidate) =>
+				c.on.some((position) => start.some((s) => s.key === position.key));
+			if (this.#ask('end', point, shared)) return true;
 		}
 		const line = [...points, point];
 		const options = this.canEndAlongOutline ? this.#borderOptions(line, on, outlines) : null;
@@ -821,6 +1014,7 @@ export class MapState {
 		const border = { name, ring, direction: side.direction, start, end };
 		this.areas = [...this.areas, makeBorderArea(this.#nextId++, choice.points, border)];
 		this.#resetArea();
+		this.borderQuestion = null; // a start question counts as "Jäta siia"
 		this.#onMeasurementsChange();
 		return true;
 	}
@@ -848,6 +1042,7 @@ export class MapState {
 		if (!this.canCloseArea || crossesOutline(points, points[0])) return false;
 		this.areas = [...this.areas, makeArea(this.#nextId++, points)];
 		this.#resetArea();
+		this.borderQuestion = null; // a start question counts as "Jäta siia"
 		this.#onMeasurementsChange();
 		return true;
 	}
@@ -951,10 +1146,19 @@ export class MapState {
 			areaPoints: this.areaPoints,
 			notes: this.notes
 		} = moved.sketch);
+		const { handle } = drag;
 		// The first corner of the area being drawn: where it lies now.
-		if (drag.handle.kind === 'drawing' && drag.handle.index === 0) this.areaStartOn = drag.on;
+		if (handle.kind === 'drawing' && handle.index === 0) this.areaStartOn = drag.on;
+		if (handle.kind === 'lineDrawing') {
+			// Placed by hand now: never asked about at the end.
+			this.#lineGps = this.#lineGps.map((gps, i) => gps && i !== handle.index);
+		}
+		// The user moved the first point: the start question is answered.
+		const first =
+			(handle.kind === 'drawing' || handle.kind === 'lineDrawing') && handle.index === 0;
+		if (first && this.borderQuestion?.at === 'start') this.borderQuestion = null;
 		// Not `lineDrawing` or `drawing`: the line or area being drawn isn't saved.
-		const { kind } = drag.handle;
+		const { kind } = handle;
 		if (kind === 'line' || kind === 'area' || kind === 'border' || kind === 'note') {
 			this.#onMeasurementsChange();
 		}
@@ -971,12 +1175,19 @@ export class MapState {
 	 * side is being chosen: back to drawing, without the line's end.
 	 */
 	undoAreaPoint(): void {
+		if (this.borderQuestion?.at === 'end') {
+			this.borderQuestion = null; // as "Tagasi"
+			return;
+		}
 		if (this.areaChoice !== null) {
 			this.areaChoice = null;
 			return;
 		}
 		this.areaPoints = this.areaPoints.slice(0, -1);
-		if (this.areaPoints.length === 0) this.areaStartOn = [];
+		if (this.areaPoints.length === 0) {
+			this.areaStartOn = [];
+			this.borderQuestion = null; // the first corner is gone: its question with it
+		}
 		// Undone below where it went on freely: it can end along the outline again.
 		const freely = this.#drawnFreelyFrom;
 		if (freely !== null && this.areaPoints.length < freely) this.#drawnFreelyFrom = null;
@@ -985,6 +1196,7 @@ export class MapState {
 	/** Escape or "Katkesta" while an area is being drawn or its side chosen: drop it. */
 	cancelArea(): void {
 		this.#resetArea();
+		this.borderQuestion = null;
 	}
 
 	/** An area's ✕. */
@@ -1058,8 +1270,9 @@ export class MapState {
 	/** Every line and area, and the one being drawn (a track too), without saving. */
 	#dropLinesAndAreas(): void {
 		this.measurements = [];
-		this.linePoints = [];
+		this.#setLine([], []);
 		this.#stopTrack();
+		this.borderQuestion = null;
 		this.areas = [];
 		this.#resetArea();
 		this.drag = null;

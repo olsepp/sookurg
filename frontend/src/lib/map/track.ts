@@ -4,7 +4,16 @@
  * track to a line of at most `MAX_LINE_POINTS` points. Coordinates are EPSG:4326
  * (`[lon, lat]`); distances are metres on the ground.
  */
-import { distanceMeters, type LonLat } from './measure';
+import { fromLonLat, toLonLat } from 'ol/proj';
+import {
+	distanceMeters,
+	nearestOnOutline,
+	ON_OUTLINE,
+	snap,
+	type BorderPosition,
+	type LonLat,
+	type Outline
+} from './measure';
 
 /** A worse fix (accuracy in metres) lays down no measuring point; it is still shown. */
 export const MAX_ACCURACY = 20;
@@ -23,6 +32,15 @@ export const MAX_TRACK_POINTS = 5000;
 
 /** A GPS start or end point this close (metres) to a visible outline asks to go onto it. */
 export const BORDER_ASK_METERS = 15;
+
+/** How many outlines the border question lists (spec 15 §7.6). */
+export const MAX_BORDER_CANDIDATES = 3;
+
+/**
+ * "Pane piirile" puts the point on an outline's corner within this many metres of the GPS
+ * point, else at the outline's nearest place (spec 15 §7.6: a corner nearby wins).
+ */
+export const BORDER_CORNER_METERS = 5;
 
 /** "Võta tagasi" during a track drops the points of this many ms (spec 15 §7.2). */
 export const UNDO_TRACK_MS = 10_000;
@@ -164,4 +182,67 @@ export function simplifyTrack(track: readonly TrackPoint[], maxPoints: number): 
 		}
 		if (line.length <= maxPoints || line.length === anchors.length) return line;
 	}
+}
+
+/** An outline a GPS start or end point could go onto (spec 15 §7.6). */
+export interface BorderCandidate {
+	/** The outline's key (`Outline.key`), for `MapState.chooseBorder`. */
+	key: string;
+	/** As in the snapping tooltips, e.g. "eraldis 14", "katastriüksus …", "kinnistu". */
+	name: string;
+	/** Metres from the GPS point to the outline. */
+	distance: number;
+	/** Where "Pane piirile" puts the point: a corner nearby, else the nearest place. */
+	point: LonLat;
+	/** Every outline `point` lies on, as a snapped click's `on` (for a border area). */
+	on: readonly BorderPosition[];
+	/** Those outlines' rings, for `MapState.addAreaPoint`. */
+	outlines: readonly Outline[];
+}
+
+/** `meters` on the ground as view units (Web Mercator) at latitude `lat`. */
+function viewUnits(meters: number, lat: number): number {
+	return meters / Math.cos(lat * RADIANS);
+}
+
+/**
+ * The outlines of `outlines` (view) within `BORDER_ASK_METERS` of the GPS `point`, nearest
+ * first, at most `MAX_BORDER_CANDIDATES`, each with where "Pane piirile" would put the point.
+ * One per polygon owner (its nearest ring), so the highlighted stand, also among the stands,
+ * counts once.
+ */
+export function borderCandidates(point: LonLat, outlines: readonly Outline[]): BorderCandidate[] {
+	const at = fromLonLat(point);
+	const cornerTolerance = viewUnits(BORDER_CORNER_METERS, point[1]);
+	const nearest = new Map<string, BorderCandidate>();
+	for (const outline of outlines) {
+		const edge = nearestOnOutline(outline, at);
+		const distance = distanceMeters(point, lonLat(edge.point));
+		if (distance > BORDER_ASK_METERS) continue;
+		const owner = outline.key.split('#')[0];
+		const known = nearest.get(owner);
+		if (known && known.distance <= distance) continue;
+
+		const corner = snap(at, [outline], cornerTolerance);
+		const onto = corner?.corner ? corner.point : edge.point;
+		// Every outline the new place lies on, not only this one (a shared border).
+		const on = snap(onto, outlines, ON_OUTLINE)?.on ?? [];
+		const keys = new Set(on.map((position) => position.key));
+		nearest.set(owner, {
+			key: outline.key,
+			name: outline.name,
+			distance,
+			point: lonLat(onto),
+			on,
+			outlines: outlines.filter((o) => keys.has(o.key))
+		});
+	}
+	return [...nearest.values()]
+		.sort((a, b) => a.distance - b.distance)
+		.slice(0, MAX_BORDER_CANDIDATES);
+}
+
+function lonLat(coordinate: number[]): LonLat {
+	const [lon, lat] = toLonLat(coordinate);
+	return [lon, lat];
 }

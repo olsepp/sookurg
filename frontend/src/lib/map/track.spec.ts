@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { distanceMeters, MAX_LINE_POINTS, type LonLat } from './measure';
+import { fromLonLat } from 'ol/proj';
+import {
+	distanceMeters,
+	MAX_LINE_POINTS,
+	outlinesOf,
+	type LonLat,
+	type OutlineOwner
+} from './measure';
 import {
 	addFix,
+	BORDER_ASK_METERS,
+	BORDER_CORNER_METERS,
+	borderCandidates,
 	MAX_ACCURACY,
 	MAX_FIX_AGE,
 	simplify,
@@ -183,5 +193,82 @@ describe('simplifyTrack', () => {
 		const line = simplifyTrack(track, MAX_LINE_POINTS);
 		const length = line.slice(1).reduce((sum, p, i) => sum + distanceMeters(line[i], p), 0);
 		expect(length).toBeLessThan(trackLength(track));
+	});
+});
+
+describe('borderCandidates', () => {
+	/** The outlines of a rectangle `east` × `north` metres with its south-west corner at `sw`. */
+	function rectangle(owner: OutlineOwner, sw: LonLat, east: number, north: number) {
+		const corners = [sw, moved(sw, east), moved(sw, east, north), moved(sw, 0, north), sw];
+		return outlinesOf(owner, { type: 'Polygon', coordinates: [corners.map((c) => fromLonLat(c))] });
+	}
+
+	const unit = rectangle({ kind: 'unit', cadastralId: '21401:001:0123' }, START, 200, 200);
+	/** A stand in the unit's south-west corner: it shares the unit's west and south edges. */
+	const stand = rectangle(
+		{ kind: 'stand', cadastralId: '21401:001:0123', stand: '14' },
+		START,
+		50,
+		100
+	);
+
+	it('finds an outline within 15 m, and the place on it nearest the point', () => {
+		const point = moved(START, -7, 150);
+		const [candidate, ...rest] = borderCandidates(point, unit);
+		expect(rest).toEqual([]);
+		expect(candidate.name).toBe('katastriüksus 21401:001:0123');
+		expect(candidate.key).toBe(unit[0].key);
+		expect(candidate.distance).toBeCloseTo(7, 1);
+		expect(distanceMeters(candidate.point, moved(START, 0, 150))).toBeLessThan(0.01);
+		expect(candidate.on.map((p) => p.key)).toEqual([unit[0].key]);
+		expect(candidate.outlines).toEqual(unit);
+	});
+
+	it('asks from 15 m, not from 16 m', () => {
+		expect(BORDER_ASK_METERS).toBe(15);
+		expect(borderCandidates(moved(START, -14.9, 150), unit)).toHaveLength(1);
+		expect(borderCandidates(moved(START, -16, 150), unit)).toEqual([]);
+	});
+
+	it('puts the point on a corner within 5 m, else on the nearest place', () => {
+		expect(BORDER_CORNER_METERS).toBe(5);
+		const [corner] = borderCandidates(moved(START, -3, -3), unit);
+		expect(distanceMeters(corner.point, START)).toBeLessThan(0.01);
+		expect(corner.distance).toBeCloseTo(Math.hypot(3, 3), 1);
+
+		const [edge] = borderCandidates(moved(START, -2, 6), unit);
+		expect(distanceMeters(edge.point, moved(START, 0, 6))).toBeLessThan(0.01);
+	});
+
+	it('lists every outline the place lies on, for a border area', () => {
+		const [candidate] = borderCandidates(moved(START, -4, 50), [...unit, ...stand]);
+		expect(candidate.on.map((p) => p.key).sort()).toEqual([stand[0].key, unit[0].key].sort());
+		expect(candidate.outlines).toHaveLength(2);
+	});
+
+	it('gives the nearest first, at most 3, each polygon once', () => {
+		const property = rectangle({ kind: 'property' }, moved(START, 0, -12), 200, 300);
+		const other = rectangle(
+			{ kind: 'stand', cadastralId: '21401:001:0123', stand: '15' },
+			moved(START, 0, 110),
+			50,
+			50
+		);
+		// 4 m from the unit's and the property's west edge and stand 14's corner, 10.8 m from
+		// stand 15's corner. Stand 14 twice, as the highlighted stand is.
+		const point = moved(START, -4, 100);
+		const candidates = borderCandidates(point, [
+			...property,
+			...other,
+			...stand,
+			...unit,
+			...stand
+		]);
+		expect(candidates).toHaveLength(3);
+		const names = candidates.map((c) => c.name);
+		expect(new Set(names).size).toBe(3);
+		expect(names).not.toContain('eraldis 15');
+		const distances = candidates.map((c) => c.distance);
+		expect(distances).toEqual([...distances].sort((a, b) => a - b));
 	});
 });

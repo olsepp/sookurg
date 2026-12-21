@@ -532,6 +532,15 @@ export function snap(
 	return { point, corner, on };
 }
 
+/** The point of `outline`'s ring nearest to `p` (view), and how far it is (view units). */
+export function nearestOnOutline(
+	outline: Outline,
+	p: ViewCoordinate
+): { point: number[]; distance: number } {
+	const { point, distance } = nearestOn(outline.ring, p);
+	return { point, distance };
+}
+
 /** The point of the closed `ring` nearest to `p`: on which edge, how far along, how far away. */
 function nearestOn(
 	ring: readonly ViewCoordinate[],

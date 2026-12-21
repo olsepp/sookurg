@@ -1,8 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { getChat } from '#lib/context.js';
+	import { GpsTracker } from '#lib/map/gps.svelte.js';
 	import { MapSplit } from '#lib/map/split.svelte.js';
 	import ChatInput from './ChatInput.svelte';
+	import LocateButton from './LocateButton.svelte';
 	import MapPanel from './MapPanel.svelte';
 	import MessageList from './MessageList.svelte';
 	import ShowMapButton from './ShowMapButton.svelte';
@@ -17,6 +19,11 @@
 	const chat = getChat();
 	/** How wide the map is beside the chat; the user drags it. */
 	const split = new MapSplit();
+	/** The phone's position: "Kus ma olen?" now, the map's dot and GPS measuring later. */
+	const gps = new GpsTracker();
+
+	// Leaving the chat: let go of the position and the screen lock.
+	$effect(() => () => gps.stop());
 
 	const examples = [
 		'Räägi katastriüksusest 21401:001:0123',
@@ -98,6 +105,7 @@
 			onstop={() => chat.stop()}
 		>
 			{#snippet actions()}
+				<LocateButton {gps} {chat} />
 				<ShowMapButton map={chat.map} {@attach focusAfterClose} />
 			{/snippet}
 		</ChatInput>

@@ -312,7 +312,17 @@
   empty set, an error changes nothing, refused while streaming. `Message.svelte.spec.ts`:
   the note line and its click.
 
-### T11: "Kus ma olen?" (§5.2) · *needs T8, T10*
+### T11: "Kus ma olen?" (§5.2) · *needs T8, T10* · ✅ done
+> The lookup's logic is a runes class, `LocateLookup` in `lib/map/locate.svelte.ts`;
+> `LocateButton` renders it and passes the tracker's fixes and status on in one effect. The
+> 15 s wait is an injectable `schedule` (a prop), not fake timers: `expect.element` polls with
+> timers. No fix at all after 15 s → it takes the first one that comes; `unavailable` shows
+> as an amber line while waiting and becomes the error after 15 s; `denied` ends at once.
+> Not inside any unit: "Sa ei ole üheski katastriüksuses. Vali lähim:" and the "Ava …"
+> buttons appear under the picked row. The button is also disabled while a chat loads (title
+> "Oota, kuni vastus on valmis."). Privacy line key `sookurg.locatePrivacySeen`. `ChatPanel`
+> creates the tracker and stops it on unmount; `MapPanel` gets it in T12. Not checked in a
+> real browser yet. 18 tests (frontend: 653 passed).
 - `ChatPanel.svelte` creates the `GpsTracker` (as it creates `MapSplit`) and passes it to
   `ChatInput`'s actions and to `MapPanel`.
 - `LocateButton.svelte` (new; props: the tracker, `ChatStore`, `fetchUnitsNear`): the button

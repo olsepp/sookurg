@@ -1,10 +1,19 @@
 import type { SavedMeasurements } from '../map/saved';
-import { MapState } from '../map/state.svelte';
+import { fetchOpenMap as fetchOpenMapFromBackend, type FetchStands } from '../map/api';
+import { MapState, type LandFetchers } from '../map/state.svelte';
 import { createHistoryApi, type HistoryApi, type StoredMessage } from '../history/api';
 import { ApiError, errorMessage, MSG_UNEXPECTED } from '../http';
 import { streamChat as streamChatFromBackend, toMapEvent } from './api';
 import { toHistory } from './history';
-import type { ChatEvent, ChatRequest, MapEvent, MessageRole, MessageSource } from './types';
+import type {
+	ChatEvent,
+	ChatRequest,
+	MapEvent,
+	MapOpening,
+	MessageRole,
+	MessageSource,
+	OpenKind
+} from './types';
 
 export type { MessageSource } from './types';
 export { MAX_INPUT_CHARS } from './history';
@@ -50,8 +59,23 @@ export interface ConversationUpdate {
 /** What the chat store needs of the history API. */
 export type ChatHistoryApi = Pick<
 	HistoryApi,
-	'getConversation' | 'deleteLastTurn' | 'saveMeasurements'
+	'getConversation' | 'deleteLastTurn' | 'saveMeasurements' | 'openMapInConversation'
 >;
+
+/** An opening without the model and without storing anything (anonymous chats). */
+export type FetchOpenMap = (kind: OpenKind, cadastralId: string) => Promise<MapOpening>;
+
+/** What `openOnMap` gets: a unit, or the whole property containing it (spec 15 §5.5). */
+export interface MapOpeningRequest {
+	kind: OpenKind;
+	cadastralId: string;
+}
+
+/** `openOnMap` while an answer streams or a chat is being opened (the button is disabled then). */
+export const MSG_BUSY = 'Oota, kuni vastus on valmis.';
+
+/** The map note's prefix, left out of a chat's title (as the backend does). */
+const NOTE_PREFIX = 'Kaardil: ';
 
 /** Shown in the map panel when the measurements couldn't be saved (spec 11 §6.4). */
 export const MSG_MEASUREMENTS_NOT_SAVED = 'Mõõtmisi ja märkmeid ei õnnestunud salvestada.';
@@ -64,6 +88,10 @@ export interface ChatStoreOptions {
 	saving?: () => boolean;
 	/** Called on every saved turn, when the server says which conversation it is stored in. */
 	onConversation?: (update: ConversationUpdate) => void;
+	/** For `openOnMap` in an anonymous chat. */
+	fetchOpenMap?: FetchOpenMap;
+	/** The map's loaders (`MapState`'s first three arguments); tests pass fakes. */
+	mapFetchers?: { stands?: FetchStands; propertyStands?: FetchStands; land?: LandFetchers };
 }
 
 /**
@@ -111,12 +139,15 @@ export class ChatStore {
 	 * What the map panel shows: fed by the `map` events of this conversation. The lines and
 	 * areas the user measures in a saved chat are saved with it.
 	 */
-	readonly map = new MapState(undefined, undefined, undefined, () => this.#saveMeasurements());
+	readonly map: MapState;
+	/** A unit or property is being opened on the map (`openOnMap`). */
+	openingMap = $state(false);
 
 	readonly #streamChat: StreamChat;
 	readonly #history: ChatHistoryApi;
 	readonly #saving: () => boolean;
 	readonly #onConversation: (update: ConversationUpdate) => void;
+	readonly #fetchOpenMap: FetchOpenMap;
 
 	#controller: AbortController | null = null;
 	#nextId = 0;
@@ -145,8 +176,14 @@ export class ChatStore {
 		streamChat = streamChatFromBackend,
 		history = createHistoryApi(),
 		saving = () => false,
-		onConversation = () => {}
+		onConversation = () => {},
+		fetchOpenMap = (kind, cadastralId) => fetchOpenMapFromBackend(kind, cadastralId),
+		mapFetchers = {}
 	}: ChatStoreOptions = {}) {
+		this.map = new MapState(mapFetchers.stands, mapFetchers.propertyStands, mapFetchers.land, () =>
+			this.#saveMeasurements()
+		);
+		this.#fetchOpenMap = fetchOpenMap;
 		this.#streamChat = streamChat;
 		this.#history = history;
 		this.#saving = saving;
@@ -155,7 +192,7 @@ export class ChatStore {
 
 	async send(text: string): Promise<void> {
 		const content = text.trim();
-		if (!content || this.streaming || this.loading || this.#retrying) return;
+		if (!content || this.#busy) return;
 		this.notice = null;
 
 		this.#mode ??= this.#saving() ? 'saved' : 'anonymous';
@@ -186,13 +223,7 @@ export class ChatStore {
 					if (current) this.#conversation(event.id, event.title);
 				} else if (event.type === 'map') {
 					if (current) {
-						const scope = this.map.scope;
-						const { measurements, areas, notes } = this.map;
-						const measured = measurements.length > 0 || areas.length > 0 || notes.length > 0;
-						this.map.apply(event);
-						// The answer switched the scope, which dropped the measurements and the
-						// notes: none now.
-						if (measured && this.map.scope !== scope) this.#saveMeasurements();
+						this.#applyMapEvent(event);
 						if (event.layer === 'stands') reply.standsScope = event.scope;
 					}
 				} else if (event.type === 'source') {
@@ -211,6 +242,78 @@ export class ChatStore {
 		}
 	}
 
+	/** An answer's or an opening's map event. */
+	#applyMapEvent(event: MapEvent): void {
+		const scope = this.map.scope;
+		const { measurements, areas, notes } = this.map;
+		const measured = measurements.length > 0 || areas.length > 0 || notes.length > 0;
+		this.map.apply(event);
+		// The event switched the scope, which dropped the measurements and the notes: none now.
+		if (measured && this.map.scope !== scope) this.#saveMeasurements();
+	}
+
+	/** An answer streams, a chat is being opened, retried or a map opening is on its way. */
+	get #busy(): boolean {
+		return this.streaming || this.loading || this.#retrying || this.openingMap;
+	}
+
+	/**
+	 * "Ava katastriüksus" / "Ava kogu kinnistu" (spec 15 §5.5): put a unit or its property on
+	 * the map without the model. In the chat's mode, as a message: saved (logged in, the chat
+	 * saved or empty) stores it as a map note, and a new chat gets its ID as from the first
+	 * `conversation` event; anonymous keeps the note in the page only. The note joins the
+	 * messages, its events go to the map as an answer's would, and the map opens with the
+	 * stands. Returns null when done, else the text to show (nothing changed).
+	 */
+	async openOnMap({ kind, cadastralId }: MapOpeningRequest): Promise<string | null> {
+		if (this.#busy) return MSG_BUSY;
+		const mode = this.#mode ?? (this.#saving() ? 'saved' : 'anonymous');
+		const token = this.#openToken;
+		this.notice = null;
+		this.openingMap = true;
+		let opening: MapOpening;
+		let conversation: { id: string; title: string } | null = null;
+		try {
+			if (mode === 'saved') {
+				const saved = await this.#history.openMapInConversation(
+					this.conversationId,
+					kind,
+					cadastralId
+				);
+				({ conversation } = saved);
+				opening = saved;
+			} else {
+				opening = await this.#fetchOpenMap(kind, cadastralId);
+			}
+		} catch (error) {
+			return errorMessage(error);
+		} finally {
+			this.openingMap = false;
+		}
+		// "Uus vestlus" or another chat meanwhile: this one is gone. (A saved note is stored in
+		// its chat all the same, and shows when that chat is opened.)
+		if (token !== this.#openToken) return null;
+
+		this.#mode = mode;
+		if (conversation) this.#conversation(conversation.id, conversation.title);
+		const events = opening.events.flatMap((raw) => toMapEvent(raw) ?? []);
+		const sources = opening.citations.reduce<MessageSource[]>(
+			(all, { source, detail }) => addSource(all, source, detail),
+			[]
+		);
+		this.messages.push({
+			id: this.#nextId++,
+			role: 'map',
+			content: opening.title,
+			mapEvents: events,
+			sources: sources.length ? sources : undefined
+		});
+		for (const event of events) this.#applyMapEvent(event);
+		this.map.show();
+		this.map.setStandsVisible(true);
+		return null;
+	}
+
 	#conversation(id: string, title: string): void {
 		this.conversationId ??= id;
 		if (this.conversationId !== id) return; // can't happen, but never mix two chats
@@ -225,16 +328,20 @@ export class ChatStore {
 	 * anonymous chat, or a saved one before the server has named it). Null for an empty chat.
 	 */
 	get title(): string | null {
-		return this.#savedTitle ?? this.messages.find((m) => m.role === 'user')?.content ?? null;
+		if (this.#savedTitle !== null) return this.#savedTitle;
+		const first = this.messages.find((m) => m.role === 'user' || m.role === 'map');
+		if (!first) return null;
+		// A chat started with an opening is named after it, as the backend names a saved one.
+		return first.role === 'map' && first.content.startsWith(NOTE_PREFIX)
+			? first.content.slice(NOTE_PREFIX.length)
+			: first.content;
 	}
 
 	/** The last answer failed (not stopped) and nothing is streaming: it can be retried. */
 	get canRetry(): boolean {
 		const [question, answer] = this.messages.slice(-2);
 		return (
-			!this.streaming &&
-			!this.loading &&
-			!this.#retrying &&
+			!this.#busy &&
 			question?.role === 'user' &&
 			answer?.role === 'assistant' &&
 			Boolean(answer.error) &&

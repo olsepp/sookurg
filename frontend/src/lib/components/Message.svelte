@@ -53,7 +53,58 @@
 	}
 </script>
 
-{#if message.role === 'user'}
+{#snippet sourcesLine()}
+	{#if message.sources?.length}
+		<p class="mt-3 flex gap-1.5 text-xs leading-relaxed text-stone-500">
+			<svg
+				viewBox="0 0 24 24"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.8"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+				class="mt-0.5 size-3.5 shrink-0"
+				aria-hidden="true"
+			>
+				<ellipse cx="12" cy="6" rx="7" ry="2.5" />
+				<path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5" />
+			</svg>
+			<span
+				><span class="font-medium text-stone-600">Allikad:</span>
+				{formatSources(message.sources)}</span
+			>
+		</p>
+	{/if}
+{/snippet}
+
+{#if message.role === 'map'}
+	<!-- A map note (spec 15 §5.4): the user opened a unit or property on the map. -->
+	<div class="flex justify-start">
+		<div class="min-w-0">
+			<button
+				type="button"
+				onclick={() => map?.show()}
+				title="Näita kaarti"
+				class="flex items-center gap-1.5 rounded-md text-left text-sm text-stone-500 hover:text-spruce-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-spruce-800"
+			>
+				<svg
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.8"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					class="size-4 shrink-0"
+					aria-hidden="true"
+				>
+					<path d="M9 4 3 6.5v13.5L9 17.5l6 2.5 6-2.5V4l-6 2.5L9 4ZM9 4v13.5M15 6.5V20" />
+				</svg>
+				{message.content}
+			</button>
+			{@render sourcesLine()}
+		</div>
+	</div>
+{:else if message.role === 'user'}
 	<div class="flex justify-end">
 		<p
 			class="max-w-[85%] rounded-2xl rounded-br-md bg-spruce-800 px-4 py-2.5 leading-relaxed whitespace-pre-wrap text-white shadow-[0_1px_2px_rgb(16_40_30/0.18)]"
@@ -127,29 +178,7 @@
 					{/if}
 				</div>
 			{/if}
-			{#if message.sources?.length}
-				<p class="mt-3 flex gap-1.5 text-xs leading-relaxed text-stone-500">
-					<svg
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="1.8"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						class="mt-0.5 size-3.5 shrink-0"
-						aria-hidden="true"
-					>
-						<ellipse cx="12" cy="6" rx="7" ry="2.5" />
-						<path
-							d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"
-						/>
-					</svg>
-					<span
-						><span class="font-medium text-stone-600">Allikad:</span>
-						{formatSources(message.sources)}</span
-					>
-				</p>
-			{/if}
+			{@render sourcesLine()}
 		</div>
 	</div>
 {/if}

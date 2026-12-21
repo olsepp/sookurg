@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Conversation, StoredMessage } from '../history/api';
+import type { Conversation, SavedMapOpening, StoredMessage } from '../history/api';
 import { ApiError, MSG_UNREACHABLE } from '../http';
 import { makeLine } from '../map/measure';
 import { toSaved, type SavedMeasurements } from '../map/saved';
@@ -8,11 +8,13 @@ import {
 	addSource,
 	ChatStore,
 	formatSources,
+	MSG_BUSY,
 	MSG_MEASUREMENTS_NOT_SAVED,
 	type ConversationUpdate,
+	type FetchOpenMap,
 	type StreamChat
 } from './store.svelte';
-import type { ChatEvent, ChatRequest } from './types';
+import type { ChatEvent, ChatRequest, MapOpening, OpenKind } from './types';
 
 const CADASTRE = 'Maa- ja Ruumiamet, katastriregister';
 const FOREST = 'Keskkonnaagentuur, metsaregister';
@@ -281,7 +283,14 @@ function conversation(id = ID, title = TITLE): ChatEvent {
 function fakeHistory(
 	conversations: Record<string, Conversation> = {},
 	deleteLastTurn: () => Promise<void> = async () => {},
-	saveMeasurements: (id: string, measurements: SavedMeasurements) => Promise<void> = async () => {}
+	saveMeasurements: (id: string, measurements: SavedMeasurements) => Promise<void> = async () => {},
+	openMap: (
+		id: string | null,
+		kind: OpenKind,
+		cadastralId: string
+	) => Promise<SavedMapOpening> = async () => {
+		throw new Error('not used');
+	}
 ) {
 	const calls: string[] = [];
 	const history = {
@@ -298,6 +307,10 @@ function fakeHistory(
 		async saveMeasurements(id: string, measurements: SavedMeasurements) {
 			calls.push(`saveMeasurements ${id}`);
 			await saveMeasurements(id, measurements);
+		},
+		async openMapInConversation(id: string | null, kind: OpenKind, cadastralId: string) {
+			calls.push(`openMap ${id} ${kind} ${cadastralId}`);
+			return openMap(id, kind, cadastralId);
 		}
 	};
 	return { calls, history };
@@ -567,7 +580,10 @@ describe('ChatStore.open', () => {
 				return stored([{ content: `Q ${id}` }, { content: 'A' }], [], id);
 			},
 			async deleteLastTurn() {},
-			async saveMeasurements() {}
+			async saveMeasurements() {},
+			async openMapInConversation(): Promise<SavedMapOpening> {
+				throw new Error('not used');
+			}
 		};
 		const chat = new ChatStore({ history });
 
@@ -588,7 +604,10 @@ describe('ChatStore.open', () => {
 				return stored([{ content: 'Q' }, { content: 'A' }], [], id);
 			},
 			async deleteLastTurn() {},
-			async saveMeasurements() {}
+			async saveMeasurements() {},
+			async openMapInConversation(): Promise<SavedMapOpening> {
+				throw new Error('not used');
+			}
 		};
 		const chat = new ChatStore({ history });
 		const opening = chat.open(ID);
@@ -707,6 +726,209 @@ Mis siin kasvab?`
 				]
 			}
 		]);
+	});
+});
+
+describe('ChatStore.openOnMap (spec 15 §5.5)', () => {
+	const PROPERTY = 'kinnistu:5765750';
+	const NOTE = 'Kaardil: kinnistu 5765750 (Surju metskond 4 · 1 katastriüksus)';
+	const outlines = {
+		type: 'FeatureCollection' as const,
+		features: [
+			{
+				type: 'Feature' as const,
+				geometry: { type: 'Polygon', coordinates: [] },
+				properties: { cadastral_id: PARCEL }
+			}
+		]
+	};
+	const OPENING: MapOpening = {
+		events: [
+			{ layer: 'parcel', scope: PROPERTY, cadastral_id: null, geojson: outlines },
+			{ layer: 'property', scope: PROPERTY, cadastral_id: null, geojson: outlines },
+			{ layer: 'nonsense' }
+		],
+		title: NOTE,
+		citations: [{ source: CADASTRE, detail: 'muudetud 03.11.2026' }]
+	};
+	const empty = async () => ({ type: 'FeatureCollection' as const, features: [] });
+	/** The map's loaders: the property's stands, no nature protection or notifications. */
+	const mapFetchers = {
+		propertyStands: async () => features('1', '2'),
+		land: {
+			unit: empty,
+			property: empty,
+			notifications: empty,
+			propertyNotifications: empty
+		}
+	};
+	const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+	function anonymous(fetchOpenMap: FetchOpenMap = async () => OPENING) {
+		const opened: string[] = [];
+		const chat = new ChatStore({
+			mapFetchers,
+			fetchOpenMap: async (kind, id) => {
+				opened.push(`${kind} ${id}`);
+				return fetchOpenMap(kind, id);
+			}
+		});
+		return { chat, opened };
+	}
+
+	it('anonymous: gets the opening, keeps the note in the page and opens the map', async () => {
+		const { chat, opened } = anonymous();
+		expect(await chat.openOnMap({ kind: 'property', cadastralId: PARCEL })).toBeNull();
+
+		expect(opened).toEqual([`property ${PARCEL}`]);
+		expect(chat.conversationId).toBeNull();
+		expect(chat.messages).toHaveLength(1);
+		const [note] = chat.messages;
+		expect(note).toMatchObject({
+			role: 'map',
+			content: NOTE,
+			sources: [{ source: CADASTRE, details: ['muudetud 03.11.2026'] }]
+		});
+		// The invalid event is dropped.
+		expect(note.mapEvents?.map((e) => e.layer)).toEqual(['parcel', 'property']);
+		expect(chat.title).toBe('kinnistu 5765750 (Surju metskond 4 · 1 katastriüksus)');
+
+		expect(chat.map.scope).toBe(PROPERTY);
+		expect(chat.map.open).toBe(true);
+		expect(chat.map.standsVisible).toBe(true);
+		await settle();
+		expect(chat.map.stands?.features).toHaveLength(2);
+	});
+
+	it('anonymous: the next question takes the note along', async () => {
+		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
+		const chat = new ChatStore({ streamChat, mapFetchers, fetchOpenMap: async () => OPENING });
+		await chat.openOnMap({ kind: 'property', cadastralId: PARCEL });
+		await chat.send('Mis siin kasvab?');
+		expect(requests).toEqual([
+			{
+				messages: [
+					{
+						role: 'user',
+						content: `(Kasutaja avas kaardil kinnistu 5765750, katastriüksus ${PARCEL}.)\nMis siin kasvab?`
+					}
+				]
+			}
+		]);
+	});
+
+	it('saved: stores the note, and a new chat gets its ID', async () => {
+		const updates: ConversationUpdate[] = [];
+		const { calls, history } = fakeHistory({}, undefined, undefined, async (id) => ({
+			...OPENING,
+			conversation: { id: id ?? ID, title: 'kinnistu 5765750 (…)' }
+		}));
+		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
+		const chat = new ChatStore({
+			history,
+			streamChat,
+			mapFetchers,
+			saving: () => true,
+			onConversation: (update) => updates.push(update)
+		});
+
+		expect(await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBeNull();
+		expect(calls).toEqual([`openMap null unit ${PARCEL}`]);
+		expect(chat.conversationId).toBe(ID);
+		expect(updates.map(({ id, title }) => [id, title])).toEqual([[ID, 'kinnistu 5765750 (…)']]);
+		expect(chat.title).toBe('kinnistu 5765750 (…)');
+		expect(chat.messages.map((m) => [m.role, m.content])).toEqual([['map', NOTE]]);
+		expect(chat.map.open).toBe(true);
+
+		// The chat goes on in saved mode, and a second opening goes to the same chat.
+		await chat.send('Mis siin kasvab?');
+		expect(requests).toEqual([{ conversation_id: ID, message: 'Mis siin kasvab?' }]);
+		await chat.openOnMap({ kind: 'property', cadastralId: PARCEL });
+		expect(calls.at(-1)).toBe(`openMap ${ID} property ${PARCEL}`);
+	});
+
+	it('an anonymous chat stays anonymous after logging in', async () => {
+		let loggedIn = false;
+		const { calls, history } = fakeHistory();
+		const opened: string[] = [];
+		const chat = new ChatStore({
+			history,
+			mapFetchers,
+			saving: () => loggedIn,
+			fetchOpenMap: async (kind) => {
+				opened.push(kind);
+				return OPENING;
+			}
+		});
+		await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL });
+		loggedIn = true;
+		await chat.openOnMap({ kind: 'property', cadastralId: PARCEL });
+		expect(opened).toEqual(['unit', 'property']);
+		expect(calls).toEqual([]);
+	});
+
+	it('changes nothing on an error, and returns its text', async () => {
+		const { chat } = anonymous(async () => {
+			throw new ApiError('Katastriüksusel pole kinnistut.', 404);
+		});
+		expect(await chat.openOnMap({ kind: 'property', cadastralId: PARCEL })).toBe(
+			'Katastriüksusel pole kinnistut.'
+		);
+		expect(chat.messages).toEqual([]);
+		expect(chat.map.scope).toBeNull();
+		expect(chat.map.open).toBe(false);
+		expect(chat.openingMap).toBe(false);
+
+		// The mode isn't fixed by a failed opening.
+		const { history } = fakeHistory({}, undefined, undefined, async () => {
+			throw new ApiError('Serveriga ei saanud ühendust. Kas taustateenus töötab?');
+		});
+		const saved = new ChatStore({ history, mapFetchers, saving: () => true });
+		expect(await saved.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBe(MSG_UNREACHABLE);
+		expect(saved.conversationId).toBeNull();
+	});
+
+	it('is refused while an answer streams', async () => {
+		let release = () => {};
+		const streamChat: StreamChat = async function* () {
+			await new Promise<void>((resolve) => (release = resolve));
+			yield { type: 'done' };
+		};
+		const opened: string[] = [];
+		const chat = new ChatStore({
+			streamChat,
+			mapFetchers,
+			fetchOpenMap: async (kind) => {
+				opened.push(kind);
+				return OPENING;
+			}
+		});
+		const sending = chat.send('Tere');
+		expect(await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBe(MSG_BUSY);
+		release();
+		await sending;
+		expect(opened).toEqual([]);
+		expect(chat.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+	});
+
+	it('sends no question while an opening is on its way', async () => {
+		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
+		const chat = new ChatStore({ streamChat, mapFetchers, fetchOpenMap: async () => OPENING });
+		const pending = chat.openOnMap({ kind: 'unit', cadastralId: PARCEL });
+		expect(chat.openingMap).toBe(true);
+		await chat.send('Tere');
+		await pending;
+		expect(requests).toEqual([]);
+		expect(chat.messages.map((m) => m.role)).toEqual(['map']);
+	});
+
+	it('drops an opening that arrives after "Uus vestlus"', async () => {
+		const { chat } = anonymous();
+		const pending = chat.openOnMap({ kind: 'unit', cadastralId: PARCEL });
+		chat.reset();
+		expect(await pending).toBeNull();
+		expect(chat.messages).toEqual([]);
+		expect(chat.map.scope).toBeNull();
 	});
 });
 
@@ -1013,6 +1235,38 @@ describe('ChatStore measurements (spec 11)', () => {
 		await chat.open(OTHER);
 		await chat.open(ID);
 		expect(chat.map.measurements).toEqual([]); // the empty set wins
+	});
+
+	it('saves the empty set when an opening switches the scope (spec 15)', async () => {
+		const { saves, saveMeasurements } = manualSaves();
+		const outline = {
+			type: 'FeatureCollection' as const,
+			features: [
+				{
+					type: 'Feature' as const,
+					geometry: null,
+					properties: { cadastral_id: UNIT_B }
+				}
+			]
+		};
+		const { calls, history } = fakeHistory(chats(), undefined, saveMeasurements, async (id) => ({
+			conversation: { id: id!, title: TITLE },
+			title: `Kaardil: katastriüksus ${UNIT_B}`,
+			events: [{ layer: 'parcel', scope: `ky:${UNIT_B}`, cadastral_id: UNIT_B, geojson: outline }],
+			citations: []
+		}));
+		const chat = new ChatStore({ history, saving: () => true });
+		await chat.open(ID);
+		measure(chat);
+		saves[0].resolve();
+		await settle();
+
+		expect(await chat.openOnMap({ kind: 'unit', cadastralId: UNIT_B })).toBeNull();
+		expect(calls).toContain(`openMap ${ID} unit ${UNIT_B}`);
+		expect(chat.map.scope).toBe(`ky:${UNIT_B}`);
+		expect(chat.map.measurements).toEqual([]);
+		expect(saves).toHaveLength(2);
+		expect(saves[1].measurements).toMatchObject({ scope: `ky:${UNIT_B}`, lines: [] });
 	});
 
 	/** Place a note at `at` with `text`. */

@@ -285,7 +285,21 @@
   `detail`); `toHistory` cases matching T5's `build_history` ones; `open()` of a chat with a
   map note replays its events.
 
-### T10: `ChatStore.openOnMap` and the map note line (§5.4, §5.5) · *needs T9*
+### T10: `ChatStore.openOnMap` and the map note line (§5.4, §5.5) · *needs T9* · ✅ done
+> `openOnMap` returns null when done, else the text to show: the `ApiError`'s detail, or
+> `MSG_BUSY` "Oota, kuni vastus on valmis." while an answer streams or a chat is being
+> opened. New `openingMap` state; `send()` and `canRetry` wait while it is set. A new chat's
+> ID goes through the same `#conversation` / `onConversation` path as the first
+> `conversation` event, so the root layout's `goto` to `/c/<id>` happens as for a message.
+> The mode is fixed only by a successful opening; an anonymous chat stays anonymous after
+> logging in. An opening that arrives after "Uus vestlus" or another chat is dropped (a
+> saved note stays in its chat). The map events go through `#applyMapEvent`, now shared
+> with `send()` (the empty-set save on a scope switch). New options `fetchOpenMap` and
+> `mapFetchers` (the store's `MapState` loaders, for tests). `title`: a chat started with
+> an opening is named after the note without "Kaardil: ", as the backend names it.
+> `Message.svelte`: the note is a grey button line with a map icon (opens the panel) and
+> the sources line under it (a snippet shared with answers). The stands' load then zooms
+> to the stands, which lie inside the outlines. 11 new tests (frontend: 635 passed).
 - `ChatStore.openOnMap({ kind, cadastralId })` as in §5.5: the mode (saved: the `POST`, a new
   chat `goto`s `/c/<id>` as the first `conversation` event does; anonymous: the `GET`), the
   note added to `messages`, the events applied (`apply`), the scope switch saving the empty

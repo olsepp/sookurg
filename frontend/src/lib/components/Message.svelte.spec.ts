@@ -271,3 +271,30 @@ describe('retry', () => {
 		expect(container.textContent).not.toContain('Proovi uuesti');
 	});
 });
+
+describe('map note', () => {
+	const NOTE = 'Kaardil: kinnistu 5765750 (Surju metskond 4 · 3 katastriüksust)';
+	const sources = [
+		{ source: 'Maa- ja Ruumiamet, katastriregister', details: ['muudetud 03.11.2026'] }
+	];
+
+	it('is a grey line with its sources, no bubble and no retry', async () => {
+		const message: DisplayMessage = { id: 1, role: 'map', content: NOTE, sources };
+		const screen = await render(Message, { props: { message, onretry: () => {} } });
+		await expect.element(screen.getByRole('button', { name: NOTE })).toBeVisible();
+		expect(screen.container.textContent).toContain(
+			'Allikad: Maa- ja Ruumiamet, katastriregister (muudetud 03.11.2026)'
+		);
+		expect(screen.container.querySelector('.prose')).toBeNull();
+		expect(screen.container.textContent).not.toContain('Proovi uuesti');
+	});
+
+	it('opens the map on a click', async () => {
+		const map = new MapState(async () => stands(), undefined, nothingNear);
+		const message: DisplayMessage = { id: 1, role: 'map', content: NOTE };
+		const screen = await render(Message, { props: { message, map } });
+		expect(map.open).toBe(false);
+		await screen.getByRole('button', { name: NOTE }).click();
+		expect(map.open).toBe(true);
+	});
+});

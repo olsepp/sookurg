@@ -1,56 +1,43 @@
-# sv
+# Sookurg frontend
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
-
-## Creating a project
-
-If you're seeing this, you've probably already done this step. Congrats!
-
-```sh
-# create a new project
-npx sv create my-app
-```
-
-To recreate this project with the same configuration:
-
-```sh
-# recreate this project
-npx sv@1.3.0 create --template minimal --types ts --add eslint prettier vitest="usages:unit,component" tailwindcss="plugins:typography,forms" sveltekit-adapter="adapter:auto" ai-tools="ide:claude-code+delivery:plugin+optInSkills:svelte-mcp-feedback" --install npm .
-```
-
-## Adding features
-
-Add features to your project with `sv add`:
-
-```sh
-npx sv add
-```
-
-For example, to add Tailwind CSS:
-
-```sh
-npx sv add tailwindcss
-```
+SvelteKit chat UI with an OpenLayers map panel and a chat history sidebar. See the
+[root README](../README.md) for running the whole app and [CLAUDE.md](../CLAUDE.md) for how it
+is built.
 
 ## Developing
 
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
 ```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
+npm install
+npm run dev        # http://localhost:5173
 ```
 
-## Building
+The dev server forwards `/api` to the backend at `BACKEND_URL` (default
+`http://localhost:8000`), so the browser talks to one origin.
 
-To create a production version of your app:
+## Testing on a phone (HTTPS)
+
+The location features ("Kus ma olen?", GPS measuring) need a secure context, and `localhost` on
+a phone is the phone. With `DEV_HTTPS=1` the dev server uses a self-signed certificate and
+listens on every network interface:
 
 ```sh
-npm run build
+DEV_HTTPS=1 npm run dev                      # bash
+$env:DEV_HTTPS = '1'; npm run dev            # PowerShell
 ```
 
-You can preview the production build with `npm run preview`.
+Vite prints the `Network:` addresses. On a phone in the same network, open
+`https://<computer's LAN address>:5173` and accept the certificate warning once (the
+certificate is self-signed, so the browser can't verify it). The backend stays on
+`localhost:8000`; only the dev server needs to be reachable. If the phone can't connect, allow
+Node.js through the computer's firewall for private networks.
 
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+Login works over it: the proxy keeps the browser's `Host` and sends `X-Forwarded-Proto`, so the
+backend's origin check sees the same origin as the browser.
+
+## Checks
+
+```sh
+npm run check      # svelte-check / types
+npm run lint       # prettier --check + eslint
+npm test           # vitest: node tests (*.spec.ts) and browser tests (*.svelte.spec.ts)
+```

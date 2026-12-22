@@ -1,3 +1,4 @@
+import basicSsl from '@vitejs/plugin-basic-ssl';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
@@ -8,11 +9,21 @@ import { sveltekit } from '@sveltejs/kit/vite';
 // talks to one origin (no CORS). Docker will override this later.
 const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:8000';
 
+// DEV_HTTPS=1 serves the dev server over HTTPS with a self-signed certificate on every network
+// interface, so a phone in the same network can open https://<LAN address>:5173: geolocation
+// needs a secure context, and localhost on the phone is the phone.
+const devHttps = process.env.DEV_HTTPS === '1';
+
 export default defineConfig({
 	server: {
+		host: devHttps ? true : undefined,
 		proxy: {
 			'/api': {
 				target: backendUrl,
+				// Send X-Forwarded-Proto (and -For), so the backend sees the browser's scheme: its
+				// check_origin compares the Origin header with its own scheme and Host (the proxy
+				// keeps the browser's Host; never add changeOrigin).
+				xfwd: true,
 				configure(proxy) {
 					// When the browser aborts a streaming request (the stop button), close the
 					// upstream request too, so the backend stops generating instead of finishing.
@@ -26,6 +37,7 @@ export default defineConfig({
 		}
 	},
 	plugins: [
+		devHttps && basicSsl(),
 		tailwindcss(),
 		sveltekit({
 			compilerOptions: {

@@ -21,7 +21,7 @@ from app import main as app_main
 from app.api.deps import get_anthropic_client, get_conversation_repo, get_user_repo
 from app.auth import SESSION_COOKIE
 from app.codes import LAYERS, CodeLists, parse_layer
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.db.repo import User
 from app.main import app
 from app.tools.base import ToolDeps
@@ -406,6 +406,12 @@ def fake_client() -> FakeClient:
     return FakeClient()
 
 
+# Every email the API tests use (ALLOWED_EMAILS); not.allowed@example.ee is left out.
+TEST_ALLOWED_EMAILS = ",".join(
+    f"{name}@example.ee" for name in ("oliver", "teine", "keegi", "omanik", "a", "b")
+)
+
+
 def log_in(api: TestClient, db: FakeDb, email: str = "oliver@example.ee") -> User:
     """Make ``api`` send the session cookie of a new user in ``db`` (no argon2, no
     /api/auth round trip)."""
@@ -431,6 +437,7 @@ def api(
         app.dependency_overrides[get_anthropic_client] = lambda: fake_client
         app.dependency_overrides[get_user_repo] = lambda: FakeUserRepo(fake_db)
         app.dependency_overrides[get_conversation_repo] = lambda: FakeConversationRepo(fake_db)
+        monkeypatch.setattr(get_settings(), "allowed_emails", TEST_ALLOWED_EMAILS)
         yield client
     app.dependency_overrides.clear()
 

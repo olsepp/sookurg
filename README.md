@@ -84,7 +84,8 @@ browser ──https──▶ frontend (Caddy) ──/api, private network──�
   edge's `X-Forwarded-Proto` on, so the backend's origin check passes.
 - **backend** ([backend/Dockerfile](backend/Dockerfile)): FastAPI on uvicorn, with no public
   domain. Only the frontend reaches it, at `<name>.railway.internal`, and it is the only
-  service that connects to Postgres. It sets `SESSION_COOKIE_SECURE=true`.
+  service that connects to Postgres. It sets `SESSION_COOKIE_SECURE=true` and `ALLOWED_EMAILS`
+  (who may register and log in; empty means no one).
 - **Postgres**: a Railway database. Migrations are not run on start: `alembic upgrade head` is
   the backend's pre-deploy command.
 

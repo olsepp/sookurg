@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import auth
 from app.api import auth as auth_api
+from app.config import get_settings
 from tests.fakes import FakeDb
 
 EMAIL = "oliver@example.ee"
@@ -157,6 +158,42 @@ def test_expired_session_is_401(api: TestClient, fake_db: FakeDb) -> None:
     fake_db.clock.advance(days=1)
     assert api.get("/api/auth/me").status_code == 401
     assert fake_db.sessions == {}
+
+
+# --- ALLOWED_EMAILS -------------------------------------------------------------------------
+
+NOT_ALLOWED = "not.allowed@example.ee"
+
+
+def test_register_with_an_email_not_allowed_is_403(api: TestClient, fake_db: FakeDb) -> None:
+    response = register(api, email=NOT_ALLOWED)
+    assert (response.status_code, response.json()) == (
+        403,
+        {"detail": "Selle e-postiga ei saa kontot luua."},
+    )
+    assert fake_db.users == {}
+    assert "set-cookie" not in response.headers
+
+
+def test_login_of_a_user_not_allowed_looks_like_wrong_credentials(
+    api: TestClient, fake_db: FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(api)
+    api.cookies.clear()
+    monkeypatch.setattr(get_settings(), "allowed_emails", "teine@example.ee")
+    response = login(api)
+    assert (response.status_code, response.json()) == (401, {"detail": "Vale e-post või parool."})
+
+
+def test_session_of_a_user_no_longer_allowed_is_401(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(api)
+    assert api.get("/api/auth/me").status_code == 200
+    monkeypatch.setattr(get_settings(), "allowed_emails", "teine@example.ee")
+    assert api.get("/api/auth/me").status_code == 401
+    chat = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
+    assert chat.status_code == 401
 
 
 # --- Origin check, database down, logging ---------------------------------------------------

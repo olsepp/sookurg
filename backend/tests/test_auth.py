@@ -62,6 +62,9 @@ def test_session_cookie_flags(secure: bool) -> None:
     assert "Max-Age=0" in cleared.headers["set-cookie"]
 
 
+ALLOWED = Settings(_env_file=None, allowed_emails="oliver@example.ee")
+
+
 def request_with_cookie(token: str | None) -> Request:
     headers = [(b"cookie", f"sookurg_session={token}".encode())] if token else []
     return Request({"type": "http", "headers": headers})
@@ -73,9 +76,9 @@ async def test_current_user_from_session() -> None:
     user = await users.create_user("oliver@example.ee", "hash")
     await users.create_session(auth.hash_token("tok"), user.id, timedelta(days=30))
 
-    assert await get_current_user_optional(request_with_cookie("tok"), users) == user
-    assert await get_current_user_optional(request_with_cookie("other"), users) is None
-    assert await get_current_user_optional(request_with_cookie(None), users) is None
+    assert await get_current_user_optional(request_with_cookie("tok"), users, ALLOWED) == user
+    assert await get_current_user_optional(request_with_cookie("other"), users, ALLOWED) is None
+    assert await get_current_user_optional(request_with_cookie(None), users, ALLOWED) is None
     assert await get_current_user(user) == user
     with pytest.raises(HTTPException) as error:
         await get_current_user(None)
@@ -88,13 +91,33 @@ async def test_expired_session_is_no_user() -> None:
     user = await users.create_user("oliver@example.ee", "hash")
     await users.create_session(auth.hash_token("tok"), user.id, timedelta(days=30))
     db.clock.advance(days=30)
-    assert await get_current_user_optional(request_with_cookie("tok"), users) is None
+    assert await get_current_user_optional(request_with_cookie("tok"), users, ALLOWED) is None
     assert db.sessions == {}  # deleted when found
+
+
+async def test_session_of_a_user_not_allowed_is_no_user() -> None:
+    db = FakeDb()
+    users = FakeUserRepo(db)
+    user = await users.create_user("teine@example.ee", "hash")
+    await users.create_session(auth.hash_token("tok"), user.id, timedelta(days=30))
+    assert await get_current_user_optional(request_with_cookie("tok"), users, ALLOWED) is None
+
+
+def test_email_allowed() -> None:
+    settings = Settings(_env_file=None, allowed_emails=" Oliver@Example.ee , teine@example.ee,")
+    assert settings.email_allowed("oliver@example.ee")
+    assert settings.email_allowed(" TEINE@example.ee")
+    assert not settings.email_allowed("keegi@example.ee")
+    assert not settings.email_allowed("")
+    assert not Settings(_env_file=None).email_allowed("oliver@example.ee")  # empty: no one
 
 
 async def test_no_cookie_does_not_touch_the_database() -> None:
     db = FakeDb(down=True)
-    assert await get_current_user_optional(request_with_cookie(None), FakeUserRepo(db)) is None
+    assert (
+        await get_current_user_optional(request_with_cookie(None), FakeUserRepo(db), ALLOWED)
+        is None
+    )
 
 
 @pytest.fixture

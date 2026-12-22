@@ -224,7 +224,14 @@ once per minute); until then they show raw codes.
 
 Users register and log in with an email and a password (argon2id hashes). The session is an
 HttpOnly cookie, `sookurg_session`, backed by the `sessions` table (only the SHA-256 of the token
-is stored; fixed lifetime `SESSION_TTL_DAYS`, `Secure` from `SESSION_COOKIE_SECURE`). Every error
+is stored; fixed lifetime `SESSION_TTL_DAYS`, `Secure` from `SESSION_COOKIE_SECURE`).
+
+Only the emails in `ALLOWED_EMAILS` (comma-separated, case-insensitive; empty means no one) can
+use an account: register answers `403` for any other email, login answers the usual `401` "Vale
+e-post või parool.", and a session whose user is not in the list counts as logged out (so
+removing an email ends that user's sessions at once). Set it in `.env` for local use too.
+
+Every error
 before streaming is JSON `{"detail": "<Estonian text>"}`. If Postgres is down, endpoints that need
 it answer `503 {"detail": "Andmebaas pole kättesaadav."}` and log one `db_unavailable` line; the
 app itself starts without the database, and the map endpoints keep working (the chat needs a

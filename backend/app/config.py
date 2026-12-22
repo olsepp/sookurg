@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     # Accounts: fixed session lifetime (not sliding); set the cookie's Secure flag behind HTTPS
     session_ttl_days: int = 30
     session_cookie_secure: bool = False
+    # Who may register, log in and use a session: comma-separated emails, case-insensitive.
+    # Empty means no one (closed by default).
+    allowed_emails: str = ""
 
     # Chat history: the conversation list holds at most this many (newest first)
     conversation_list_limit: int = 200
@@ -76,6 +79,10 @@ class Settings(BaseSettings):
     def empty_key_is_none(cls, value: object) -> object:
         # `ANTHROPIC_API_KEY=` (empty, as in .env.example) means "not configured".
         return None if isinstance(value, str) and not value.strip() else value
+
+    def email_allowed(self, email: str) -> bool:
+        allowed = {e.strip().lower() for e in self.allowed_emails.split(",") if e.strip()}
+        return email.strip().lower() in allowed
 
     @field_validator("database_url")
     @classmethod

@@ -1,5 +1,7 @@
 """Accounts: register, log in, log out and "who am I" (spec 06 §5).
 
+Only the emails in ``ALLOWED_EMAILS`` may register or log in (``Settings.email_allowed``).
+
 Every endpoint can answer 503 when Postgres is down (see ``api/errors.py``). Log lines carry
 the user ID and the status, never the email or the password.
 """
@@ -38,6 +40,7 @@ _email = TypeAdapter(EmailStr)
 INVALID_EMAIL = "Sisesta korrektne e-posti aadress."
 INVALID_PASSWORD = f"Parool peab olema {PASSWORD_MIN_CHARS}–{PASSWORD_MAX_CHARS} märki pikk."
 EMAIL_TAKEN = "Selle e-postiga konto on juba olemas."
+REGISTRATION_CLOSED = "Selle e-postiga ei saa kontot luua."
 WRONG_CREDENTIALS = "Vale e-post või parool."
 
 
@@ -86,6 +89,9 @@ async def register(
     except ValidationError:
         _log("auth_register", 422)
         raise HTTPException(status_code=422, detail=INVALID_EMAIL) from None
+    if not settings.email_allowed(email):
+        _log("auth_register", 403)
+        raise HTTPException(status_code=403, detail=REGISTRATION_CLOSED)
     if not PASSWORD_MIN_CHARS <= len(body.password) <= PASSWORD_MAX_CHARS:
         _log("auth_register", 422)
         raise HTTPException(status_code=422, detail=INVALID_PASSWORD)
@@ -105,7 +111,9 @@ async def register(
 async def login(
     body: Credentials, response: Response, users: Users, settings: AppSettings
 ) -> UserOut:
-    user = await users.get_user_by_email(normalize_email(body.email))
+    email = normalize_email(body.email)
+    # Someone not in ALLOWED_EMAILS gets the same answer as an unknown email.
+    user = await users.get_user_by_email(email) if settings.email_allowed(email) else None
     password = body.password
     if user is None or len(password) > PASSWORD_MAX_CHARS:
         # Same work as a real verify, so the timing doesn't reveal which emails exist. An

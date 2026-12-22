@@ -57,7 +57,7 @@ async def chat(
     # Every turn spends model tokens, so both shapes need a session, checked before anything
     # else runs.
     check_origin(request)
-    user = await get_current_user(await get_current_user_optional(request, users))
+    user = await get_current_user(await get_current_user_optional(request, users, settings))
     if body.saved:
         assert body.message is not None  # checked by ChatRequest
         try:

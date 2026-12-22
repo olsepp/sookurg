@@ -35,14 +35,20 @@ def get_conversation_repo(request: Request) -> ConversationRepo:
 
 
 async def get_current_user_optional(
-    request: Request, users: Annotated[UserRepo, Depends(get_user_repo)]
+    request: Request,
+    users: Annotated[UserRepo, Depends(get_user_repo)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> User | None:
-    """The logged-in user, or None (no cookie, or an unknown or expired session). Raises
-    ``DatabaseUnavailable`` (→ 503) only when there is a cookie to check."""
+    """The logged-in user, or None (no cookie, an unknown or expired session, or a user no
+    longer in ``ALLOWED_EMAILS``). Raises ``DatabaseUnavailable`` (→ 503) only when there is a
+    cookie to check."""
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return None
-    return await users.get_session_user(hash_token(token))
+    user = await users.get_session_user(hash_token(token))
+    if user is None or not settings.email_allowed(user.email):
+        return None
+    return user
 
 
 async def get_current_user(

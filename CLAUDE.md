@@ -97,7 +97,9 @@ still reads the measurements (small).
 
 **Auth** (`app/auth.py`, `api/auth.py`): email + password (argon2id), an HttpOnly session cookie
 `sookurg_session` backed by the `sessions` table (SHA-256 of the token only). Dependencies
-`get_current_user_optional` / `get_current_user` (401 "Palun logi sisse."). `check_origin` rejects
+`get_current_user_optional` / `get_current_user` (401 "Palun logi sisse."). Only emails in
+`ALLOWED_EMAILS` (`Settings.email_allowed`; empty = no one) may register (else 403) or log in
+(else the usual 401), and a session of any other user counts as none. `check_origin` rejects
 a foreign `Origin` (403) on every mutating endpoint, including register and login; it works
 because the Vite proxy keeps the browser's `Host` — never add `changeOrigin` to the proxy.
 

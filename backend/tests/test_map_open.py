@@ -1,5 +1,5 @@
-"""Opening a unit or a property on the map without the model: ``GET /api/map/open/unit/{id}``
-and ``GET /api/map/open/property/{id}`` (spec 15 T3)."""
+"""Opening a unit or a property on the map without the model (spec 15 T3), through
+``POST /api/conversations/open-map`` (its storing is tested in ``test_open_map_api.py``)."""
 
 from datetime import UTC, datetime
 
@@ -12,7 +12,7 @@ from app.main import app
 from app.tools import cadastral_unit, get_property
 from app.tools.base import Citation, ToolDeps
 from app.tools.units import Property, load_property, property_opening, unit_opening
-from tests.conftest import is_land_lookup, load_codes, load_fixture, make_wfs
+from tests.conftest import is_land_lookup, load_codes, load_fixture, log_in, make_wfs
 
 STATE = "21401:001:0123"  # Surju metskond 4, property 5765750
 KONNU = "20301:002:0962"  # one of property 641740's 3 "Kõnnu" units
@@ -24,14 +24,20 @@ def payloads(output) -> list[dict]:
     return [map_event(update).model_dump(exclude={"type"}) for update in output.map]
 
 
+def open_on_map(api, kind: str, cadastral_id: str):
+    body = {"conversation_id": None, "kind": kind, "cadastral_id": cadastral_id}
+    return api.post("/api/conversations/open-map", json=body)
+
+
 @pytest.fixture
-def served(api, deps):
+def served(api, deps, fake_db):
     app.dependency_overrides[get_tool_deps] = lambda: deps
+    log_in(api, fake_db)
     return api
 
 
-async def test_open_unit_gives_the_tools_events(served, deps, app_logs) -> None:
-    response = served.get(f"/api/map/open/unit/{STATE}")
+async def test_open_unit_gives_the_tools_events(served, deps) -> None:
+    response = open_on_map(served, "unit", STATE)
     assert response.status_code == 200
     body = response.json()
 
@@ -48,12 +54,10 @@ async def test_open_unit_gives_the_tools_events(served, deps, app_logs) -> None:
     assert body["citations"] == [
         {"source": output.citations[0].source, "detail": "muudetud 17.10.2026"}
     ]
-    (record,) = app_logs("map_open")
-    assert (record["kind"], record["cadastral_id"], record["status"]) == ("unit", STATE, 200)
 
 
 async def test_open_property_gives_the_tools_events(served, deps) -> None:
-    response = served.get(f"/api/map/open/property/{KONNU}")
+    response = open_on_map(served, "property", KONNU)
     assert response.status_code == 200
     body = response.json()
 
@@ -72,30 +76,28 @@ async def test_open_property_gives_the_tools_events(served, deps) -> None:
 
 def test_open_requests_only_the_cadastre(served, wfs_requests) -> None:
     """Nature protection and notifications are not looked up: the map loads them itself."""
-    assert served.get(f"/api/map/open/unit/{STATE}").status_code == 200
-    assert served.get(f"/api/map/open/property/{KONNU}").status_code == 200
+    assert open_on_map(served, "unit", STATE).status_code == 200
+    assert open_on_map(served, "property", KONNU).status_code == 200
     assert wfs_requests
     assert not any(is_land_lookup(r) for r in wfs_requests)
     assert {r.url.params["typeNames"] for r in wfs_requests} == {"kataster:ky_kehtiv"}
 
 
-def test_open_property_of_a_unit_without_a_property_is_404(served, app_logs) -> None:
-    response = served.get(f"/api/map/open/property/{NO_PROPERTY}")
+def test_open_property_of_a_unit_without_a_property_is_404(served) -> None:
+    response = open_on_map(served, "property", NO_PROPERTY)
     assert response.status_code == 404
     assert response.json() == {"detail": "Katastriüksusel pole kinnistut."}
-    (record,) = app_logs("map_open")
-    assert record["status"] == 404
 
 
 def test_open_unit_without_a_property_works(served) -> None:
-    response = served.get(f"/api/map/open/unit/{NO_PROPERTY}")
+    response = open_on_map(served, "unit", NO_PROPERTY)
     assert response.status_code == 200
     assert response.json()["title"] == "Kaardil: katastriüksus 35402:003:0543 (Ronni)"
 
 
 @pytest.mark.parametrize("kind", ["unit", "property"])
 def test_open_unknown_unit_is_404(served, kind) -> None:
-    response = served.get(f"/api/map/open/{kind}/{UNKNOWN}")
+    response = open_on_map(served, kind, UNKNOWN)
     assert response.status_code == 404
     assert response.json() == {"detail": "Katastriüksust ei leitud."}
 
@@ -103,18 +105,19 @@ def test_open_unknown_unit_is_404(served, kind) -> None:
 @pytest.mark.parametrize("kind", ["unit", "property"])
 @pytest.mark.parametrize("bad", ["21401-001-0123", "21401:001:0123'", "x", "2140100010123"])
 def test_open_bad_number_is_422_without_a_request(served, wfs_requests, kind, bad) -> None:
-    response = served.get(f"/api/map/open/{kind}/{bad}")
+    response = open_on_map(served, kind, bad)
     assert response.status_code == 422
     assert response.json() == {"detail": "Vigane katastritunnus."}
     assert wfs_requests == []
 
 
 @pytest.mark.parametrize("kind", ["unit", "property"])
-def test_open_with_the_cadastre_down_is_503(api, settings, kind) -> None:
+def test_open_with_the_cadastre_down_is_503(api, fake_db, settings, kind) -> None:
     wfs, _ = make_wfs(lambda request: httpx.Response(503))
     failing = ToolDeps(wfs=wfs, settings=settings, codes=load_codes())
     app.dependency_overrides[get_tool_deps] = lambda: failing
-    response = api.get(f"/api/map/open/{kind}/{STATE}")
+    log_in(api, fake_db)
+    response = open_on_map(api, kind, STATE)
     assert response.status_code == 503
     assert response.json() == {"detail": "Katastri teenus ei vastanud. Proovi hiljem uuesti."}
 

@@ -1,7 +1,7 @@
 """The async engine and session factory, created once at startup (see ``main.lifespan``).
 
 Creating the engine does not connect: the first connection is made when a request needs the
-database, so the app starts (and anonymous chat works) while Postgres is down.
+database, so the app starts (and the map endpoints work) while Postgres is down.
 """
 
 from sqlalchemy.ext.asyncio import (

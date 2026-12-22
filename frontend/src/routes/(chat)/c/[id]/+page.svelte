@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
-	import type { AuthStatus } from '#lib/auth/store.svelte.js';
+	import { MSG_UNAVAILABLE, type AuthStatus } from '#lib/auth/store.svelte.js';
 	import { getAuth, getChat, getHistory } from '#lib/context.js';
 	import { errorMessage } from '#lib/http.js';
 	import { ApiError } from '#lib/http.js';
@@ -33,7 +33,7 @@
 		if (status === 'unknown') return;
 		if (status === 'unavailable') {
 			chat.reset();
-			chat.notice = 'Vestluste ajalugu pole hetkel saadaval.';
+			chat.notice = MSG_UNAVAILABLE;
 			void goto(resolve('/(chat)'), { replace: true });
 		} else if (auth.user === null) {
 			void goto(resolve('/login'), { replace: true });

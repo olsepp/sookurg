@@ -1,5 +1,5 @@
 import { isFeatureCollection } from '../chat/api';
-import type { FeatureCollection, MapOpening, OpenKind } from '../chat/types';
+import type { FeatureCollection } from '../chat/types';
 import { requestJson } from '../http';
 import type { LonLat } from './measure';
 import type { NotificationCollection } from './notifications';
@@ -210,17 +210,4 @@ export function fetchUnitsNear(
 	// 6 decimals (about 10 cm) is all the backend uses.
 	const query = new URLSearchParams({ lon: lon.toFixed(6), lat: lat.toFixed(6) });
 	return requestJson(fetchFn, `/api/map/units-near?${query}`, { signal });
-}
-
-/**
- * A unit (`unit`) or the whole property containing it (`property`) for the map, without the
- * model and without storing anything (anonymous chats). Errors are `ApiError`s with the
- * backend's `detail` (404 "Katastriüksust ei leitud.", "Katastriüksusel pole kinnistut.").
- */
-export function fetchOpenMap(
-	kind: OpenKind,
-	cadastralId: string,
-	fetchFn: typeof fetch = fetch
-): Promise<MapOpening> {
-	return requestJson(fetchFn, `/api/map/open/${kind}/${encodeURIComponent(cadastralId)}`);
 }

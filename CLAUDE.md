@@ -103,13 +103,13 @@ still reads the measurements (small).
 a foreign `Origin` (403) on every mutating endpoint, including register and login; it works
 because the Vite proxy keeps the browser's `Host` — never add `changeOrigin` to the proxy.
 
-**Saved chats** (`app/history/`): `POST /api/chat` takes either `{messages}` (anonymous, nothing
-stored) or `{conversation_id: uuid | null, message}` (saved; both keys required). Both need a
-session (401 before any model call). `history/turn.py` wraps `run_turn` (which stays DB-free): it stores the user message plus
+**Saved chats** (`app/history/`): every chat is saved. `POST /api/chat` takes
+`{conversation_id: uuid | null, message}` (both keys required, nothing else) and needs a session
+(401 before any model call). `history/turn.py` wraps `run_turn` (which stays DB-free): it stores the user message plus
 an assistant placeholder up front, yields a `conversation` event (`{id, title}`) first, passes the
 agent events through while collecting them, and overwrites the placeholder on `done`, or with
 `stopped=true` (a shielded write) when the client aborts. `history/rules.py` has the pure
-`make_title`, `build_history` (mirrors the frontend's `toHistory`) and `final_map_events` (the map
+`make_title`, `build_history` (the history sent to the model) and `final_map_events` (the map
 state a reopened chat replays, following the scope rule). `messages.stands_scope` keeps the scope
 of an answer's `stands` event, so its stand names link to the map only while the map shows that
 scope. Conversations API: `api/conversations.py`.
@@ -120,7 +120,7 @@ source line), stored by `POST /api/conversations/open-map` (`append_map_note`; a
 `conversation_id` starts a chat). Notes count in `final_map_events` / `final_scope` in row
 order with the answers, and `build_history` skips them, except that the newest note after the
 last pair the model saw (a user message and its non-empty answer) becomes a context line ("(Kasutaja avas kaardil …)") in front of the new
-message (`map_note_context`, mirrored by the frontend's `lib/chat/history.ts`). The model
+message (`map_note_context`). The model
 never sees coordinates. `delete_last_turn` never deletes a note.
 
 **Saved measurements** (spec 11): a saved chat's finished lines and areas live in
@@ -138,7 +138,8 @@ callback after user actions only (never on `apply`, `clear`, a scope switch or r
 `ChatStore` then saves, one `PUT` in flight per chat with only the newest set waiting, and keeps
 the last set per chat id, which `open()` restores in preference to the server's copy (the latest
 set in the page wins). A live answer that switches the scope saves the empty set. A failed save
-sets `MapState.measurementsSaveError` (404 and 401 are ignored). Anonymous chats save nothing.
+sets `MapState.measurementsSaveError` (404 and 401 are ignored). A new chat saves nothing until
+it has an ID.
 
 **Production** (README "Deploy"): two services, each with its own `Dockerfile`. The frontend
 (`frontend/Dockerfile`) is built static (`adapter-static`, fallback `index.html`) and served
@@ -154,10 +155,9 @@ as the backend's pre-deploy command, never on start.
 client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat. Spec 15 adds
 `GET /api/map/units-near?lon=&lat=` (the units containing the position or within 50 m, at most
 5, no geometry; one cadastre `BBOX` request, `units.py:units_near`; the position is never
-logged) and `GET /api/map/open/{unit,property}/{cadastral_id}` (the map events
-`get_cadastral_unit` / `get_property` would emit, the note's text and the citation, without
-the model; cadastre only, no EELIS or notifications; nothing stored: an anonymous chat keeps
-the note in the page).
+logged). `map.py:opening` gives the map events `get_cadastral_unit` / `get_property` would
+emit, the note's text and the citation, without the model (cadastre only, no EELIS or
+notifications), for `POST /api/conversations/open-map`.
 
 **Code lists** (`codes.py`): forest register `kl_*` lists loaded at startup; if the service is down the
 app still starts and tools retry the load lazily (raw codes shown meanwhile). Call
@@ -212,19 +212,19 @@ apply a `parcel` pass fakes) are
 injectable for tests. JSON calls go through `lib/http.ts` (`ApiError` carries the backend's
 Estonian `detail` and the status). Imports use the `#lib/*` alias.
 
-A chat keeps the mode it started in: saved while logged in (`{conversation_id, message}`), else
-anonymous (the whole history). Routes: `/` and `/c/[id]` share the `(chat)` group layout (sidebar,
+The chat needs a login: the `(chat)` layout shows nothing until the auth status is known and
+sends a logged-out visitor to `/login` (with the backend down, `unavailable`, it shows the chat
+with `MSG_UNAVAILABLE`). There is no register page: accounts are limited to `ALLOWED_EMAILS`
+(the backend's `/api/auth/register` still works for those). Routes: `/` and `/c/[id]` share the `(chat)` group layout (sidebar,
 `ChatPanel`), so the chat stays mounted when a new chat's first `conversation` event `goto`s it to
 `/c/<id>` (`replace: true, reset: false`); the pages only reset or `open()` the chat. Route IDs
-include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Plus `/login` and
-`/register`.
+include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Plus `/login`.
 
-**Cross-app constants** that must stay in sync: `MAX_HISTORY_MESSAGES`/`MAX_INPUT_CHARS` in
-`lib/chat/history.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`);
+**Cross-app constants** that must stay in sync: `MAX_INPUT_CHARS` in `lib/chat/history.ts`
+mirrors backend `CHAT_MAX_MESSAGE_CHARS` (`config.py`);
 `MAX_MEASUREMENTS`/`MAX_AREAS`/`MAX_LINE_POINTS` in `lib/map/measure.ts` and `MAX_NOTES` in
 `lib/map/notes.ts` mirror `MAX_LINES`/`MAX_AREAS`/`MAX_LINE_POINTS`/`MAX_NOTES` in
-`history/measurements.py`; the map note's context line in `lib/chat/history.ts`
-(`mapNoteContext`) mirrors `history/rules.py:map_note_context`.
+`history/measurements.py`.
 
 ## Testing
 

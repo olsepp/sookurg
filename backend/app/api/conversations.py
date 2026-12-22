@@ -95,7 +95,7 @@ class ConversationRef(BaseModel):
 
 class OpenMapOut(BaseModel):
     conversation: ConversationRef
-    # The map note's text, as GET /api/map/open/... gives it (the chat's title may differ).
+    # The map note's text (the chat's title may differ).
     title: str
     events: list[dict[str, Any]]
     citations: list[dict[str, Any]]

@@ -4,7 +4,7 @@ import { ApiError, MSG_UNREACHABLE } from '../http';
 import { makeLine, type LonLat } from '../map/measure';
 import { MSG_TRACK_LOCKED } from '../map/state.svelte';
 import { toSaved, type SavedMeasurements } from '../map/saved';
-import { ChatRequestError, toMapEvent } from './api';
+import { ChatRequestError } from './api';
 import {
 	addSource,
 	ChatStore,
@@ -12,7 +12,6 @@ import {
 	MSG_BUSY,
 	MSG_MEASUREMENTS_NOT_SAVED,
 	type ConversationUpdate,
-	type FetchOpenMap,
 	type StreamChat
 } from './store.svelte';
 import type { ChatEvent, ChatRequest, MapOpening, OpenKind } from './types';
@@ -71,7 +70,7 @@ describe('formatSources', () => {
 });
 
 describe('ChatStore sources', () => {
-	it('collects source events on the answer and leaves them out of the history', async () => {
+	it('collects source events on the answer', async () => {
 		const { requests, streamChat } = fakeStreamChat(
 			[
 				{ type: 'source', source: CADASTRE, detail: 'muudetud 17.10.2026' },
@@ -91,13 +90,7 @@ describe('ChatStore sources', () => {
 
 		await chat.send('Kas seal on mände?');
 		expect(chat.messages[3].sources).toBeUndefined(); // an answer without tool data
-		expect(requests[1]).toEqual({
-			messages: [
-				{ role: 'user', content: 'Räägi katastriüksusest 21401:001:0123' },
-				{ role: 'assistant', content: 'Katastriüksusel on 255 eraldist.' },
-				{ role: 'user', content: 'Kas seal on mände?' }
-			]
-		});
+		expect(requests[1]).toEqual({ conversation_id: null, message: 'Kas seal on mände?' });
 	});
 });
 
@@ -206,7 +199,7 @@ describe('ChatStore retry', () => {
 			['user', 'Mis on boniteet?', undefined],
 			['assistant', 'Vastus.', undefined]
 		]);
-		expect(requests[1]).toEqual({ messages: [{ role: 'user', content: 'Mis on boniteet?' }] });
+		expect(requests[1]).toEqual({ conversation_id: null, message: 'Mis on boniteet?' });
 		expect(chat.canRetry).toBe(false);
 	});
 
@@ -224,7 +217,7 @@ describe('ChatStore retry', () => {
 		expect(chat.messages[1].content).toBe('Vastus.');
 	});
 
-	it('keeps the history before the failed question', async () => {
+	it('keeps the messages before the failed question', async () => {
 		const { requests, streamChat } = fakeStreamChat(
 			[{ type: 'text', delta: 'Esimene vastus.' }],
 			[{ type: 'error', message: 'Viga.' }],
@@ -241,13 +234,7 @@ describe('ChatStore retry', () => {
 			'Teine',
 			'Teine vastus.'
 		]);
-		expect(requests[2]).toEqual({
-			messages: [
-				{ role: 'user', content: 'Esimene' },
-				{ role: 'assistant', content: 'Esimene vastus.' },
-				{ role: 'user', content: 'Teine' }
-			]
-		});
+		expect(requests[2]).toEqual({ conversation_id: null, message: 'Teine' });
 	});
 
 	it('does not retry a stopped answer or a good one', async () => {
@@ -353,7 +340,7 @@ function features(...names: string[]) {
 	};
 }
 
-describe('ChatStore saving mode', () => {
+describe('ChatStore conversations', () => {
 	it('starts a saved conversation, then continues it by its ID', async () => {
 		const { requests, streamChat } = fakeStreamChat(
 			[conversation(), { type: 'text', delta: 'Vastus.' }, { type: 'done' }],
@@ -362,7 +349,6 @@ describe('ChatStore saving mode', () => {
 		const updates: ConversationUpdate[] = [];
 		const chat = new ChatStore({
 			streamChat,
-			saving: () => true,
 			onConversation: (update) => updates.push(update)
 		});
 
@@ -384,43 +370,9 @@ describe('ChatStore saving mode', () => {
 		]);
 	});
 
-	it('sends the anonymous shape while not saving', async () => {
-		const { requests, streamChat } = fakeStreamChat([{ type: 'text', delta: 'Vastus.' }]);
-		const chat = new ChatStore({ streamChat, saving: () => false });
-		await chat.send('Tere');
-		expect(requests[0]).toEqual({ messages: [{ role: 'user', content: 'Tere' }] });
-		expect(chat.conversationId).toBeNull();
-	});
-
-	it('keeps an anonymous chat anonymous after logging in; a new chat is saved', async () => {
-		const { requests, streamChat } = fakeStreamChat(
-			[{ type: 'text', delta: 'Esimene.' }],
-			[{ type: 'text', delta: 'Teine.' }],
-			[conversation()]
-		);
-		let loggedIn = false;
-		const chat = new ChatStore({ streamChat, saving: () => loggedIn });
-
-		await chat.send('Esimene');
-		loggedIn = true;
-		await chat.send('Teine');
-		expect(requests[1]).toEqual({
-			messages: [
-				{ role: 'user', content: 'Esimene' },
-				{ role: 'assistant', content: 'Esimene.' },
-				{ role: 'user', content: 'Teine' }
-			]
-		});
-
-		chat.reset();
-		await chat.send('Kolmas');
-		expect(requests[2]).toEqual({ conversation_id: null, message: 'Kolmas' });
-	});
-
 	it('titles the chat by the first question until the server names it', async () => {
 		let release: () => void = () => {};
 		const chat = new ChatStore({
-			saving: () => true,
 			streamChat: async function* () {
 				await new Promise<void>((resolve) => (release = resolve));
 				yield conversation(ID, 'Katastriüksus 21401:001:0123');
@@ -437,7 +389,7 @@ describe('ChatStore saving mode', () => {
 		expect(chat.title).toBeNull();
 	});
 
-	it('titles an anonymous chat by its first question', async () => {
+	it('titles a chat the server has not named by its first question', async () => {
 		const { streamChat } = fakeStreamChat([{ type: 'text', delta: 'Vastus.' }], []);
 		const chat = new ChatStore({ streamChat });
 		await chat.send('Mis on boniteet?');
@@ -447,7 +399,7 @@ describe('ChatStore saving mode', () => {
 
 	it('reset clears the conversation ID', async () => {
 		const { streamChat } = fakeStreamChat([conversation()]);
-		const chat = new ChatStore({ streamChat, saving: () => true });
+		const chat = new ChatStore({ streamChat });
 		await chat.send('Tere');
 		expect(chat.conversationId).toBe(ID);
 		chat.reset();
@@ -459,7 +411,6 @@ describe('ChatStore saving mode', () => {
 		let release: () => void = () => {};
 		const updates: ConversationUpdate[] = [];
 		const chat = new ChatStore({
-			saving: () => true,
 			onConversation: (update) => updates.push(update),
 			streamChat: async function* () {
 				await new Promise<void>((resolve) => (release = resolve));
@@ -631,7 +582,7 @@ describe('ChatStore.open', () => {
 	it('continues an opened chat in it', async () => {
 		const { history } = fakeHistory({ [ID]: stored([{ content: 'Q' }, { content: 'A' }]) });
 		const { requests, streamChat } = fakeStreamChat([conversation()]);
-		const chat = new ChatStore({ history, streamChat, saving: () => true });
+		const chat = new ChatStore({ history, streamChat });
 		await chat.open(ID);
 		await chat.send('Edasi');
 		expect(requests[0]).toEqual({ conversation_id: ID, message: 'Edasi' });
@@ -695,39 +646,6 @@ describe('ChatStore map notes (spec 15 §5.4)', () => {
 		await chat.open(ID);
 		expect(chat.canRetry).toBe(false);
 	});
-
-	it('an anonymous question takes the newest note along as one context line', async () => {
-		const { requests, streamChat } = fakeStreamChat(
-			[{ type: 'text', delta: 'Kuused.' }, { type: 'done' }],
-			[{ type: 'done' }]
-		);
-		const chat = new ChatStore({ streamChat });
-		const event = toMapEvent(parcel)!;
-		chat.messages.push({ id: 100, role: 'map', content: NOTE, mapEvents: [event] });
-
-		await chat.send('Mis siin kasvab?');
-		await chat.send('Ja veel?');
-
-		expect(requests).toEqual([
-			{
-				messages: [
-					{
-						role: 'user',
-						content: `(Kasutaja avas kaardil kinnistu 5765750, katastriüksus ${PARCEL}.)
-Mis siin kasvab?`
-					}
-				]
-			},
-			{
-				// The note is older than the last answer now; the stored question stays plain.
-				messages: [
-					{ role: 'user', content: 'Mis siin kasvab?' },
-					{ role: 'assistant', content: 'Kuused.' },
-					{ role: 'user', content: 'Ja veel?' }
-				]
-			}
-		]);
-	});
 });
 
 describe('ChatStore.openOnMap (spec 15 §5.5)', () => {
@@ -765,128 +683,76 @@ describe('ChatStore.openOnMap (spec 15 §5.5)', () => {
 	};
 	const settle = () => new Promise((resolve) => setTimeout(resolve));
 
-	function anonymous(fetchOpenMap: FetchOpenMap = async () => OPENING) {
-		const opened: string[] = [];
+	const SAVED_TITLE = 'kinnistu 5765750 (Surju metskond 4 · 1 katastriüksus)';
+
+	/** A chat whose openings the fake history answers with `openMap` (default: `OPENING`). */
+	function opener(
+		openMap: (id: string | null, kind: OpenKind) => Promise<SavedMapOpening> = async (id) => ({
+			...OPENING,
+			conversation: { id: id ?? ID, title: SAVED_TITLE }
+		}),
+		streamChat?: StreamChat
+	) {
+		const updates: ConversationUpdate[] = [];
+		const { calls, history } = fakeHistory({}, undefined, undefined, openMap);
 		const chat = new ChatStore({
+			history,
+			streamChat,
 			mapFetchers,
-			fetchOpenMap: async (kind, id) => {
-				opened.push(`${kind} ${id}`);
-				return fetchOpenMap(kind, id);
-			}
+			onConversation: (update) => updates.push(update)
 		});
-		return { chat, opened };
+		return { chat, calls, updates };
 	}
 
-	it('anonymous: gets the opening, keeps the note in the page and opens the map', async () => {
-		const { chat, opened } = anonymous();
-		expect(await chat.openOnMap({ kind: 'property', cadastralId: PARCEL })).toBeNull();
+	it('stores the note, opens the map, and a new chat gets its ID', async () => {
+		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
+		const { chat, calls, updates } = opener(undefined, streamChat);
 
-		expect(opened).toEqual([`property ${PARCEL}`]);
-		expect(chat.conversationId).toBeNull();
+		expect(await chat.openOnMap({ kind: 'property', cadastralId: PARCEL })).toBeNull();
+		expect(calls).toEqual([`openMap null property ${PARCEL}`]);
+		expect(chat.conversationId).toBe(ID);
+		expect(updates.map(({ id, title }) => [id, title])).toEqual([[ID, SAVED_TITLE]]);
+		expect(chat.title).toBe(SAVED_TITLE);
 		expect(chat.messages).toHaveLength(1);
-		const [note] = chat.messages;
-		expect(note).toMatchObject({
+		expect(chat.messages[0]).toMatchObject({
 			role: 'map',
 			content: NOTE,
 			sources: [{ source: CADASTRE, details: ['muudetud 03.11.2026'] }]
 		});
-		// The invalid event is dropped.
-		expect(note.mapEvents?.map((e) => e.layer)).toEqual(['parcel', 'property']);
-		expect(chat.title).toBe('kinnistu 5765750 (Surju metskond 4 · 1 katastriüksus)');
 
+		// The invalid event is dropped; the map shows the property with its stands.
 		expect(chat.map.scope).toBe(PROPERTY);
 		expect(chat.map.open).toBe(true);
 		expect(chat.map.standsVisible).toBe(true);
 		await settle();
 		expect(chat.map.stands?.features).toHaveLength(2);
-	});
 
-	it('anonymous: the next question takes the note along', async () => {
-		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
-		const chat = new ChatStore({ streamChat, mapFetchers, fetchOpenMap: async () => OPENING });
-		await chat.openOnMap({ kind: 'property', cadastralId: PARCEL });
-		await chat.send('Mis siin kasvab?');
-		expect(requests).toEqual([
-			{
-				messages: [
-					{
-						role: 'user',
-						content: `(Kasutaja avas kaardil kinnistu 5765750, katastriüksus ${PARCEL}.)\nMis siin kasvab?`
-					}
-				]
-			}
-		]);
-	});
-
-	it('saved: stores the note, and a new chat gets its ID', async () => {
-		const updates: ConversationUpdate[] = [];
-		const { calls, history } = fakeHistory({}, undefined, undefined, async (id) => ({
-			...OPENING,
-			conversation: { id: id ?? ID, title: 'kinnistu 5765750 (…)' }
-		}));
-		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
-		const chat = new ChatStore({
-			history,
-			streamChat,
-			mapFetchers,
-			saving: () => true,
-			onConversation: (update) => updates.push(update)
-		});
-
-		expect(await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBeNull();
-		expect(calls).toEqual([`openMap null unit ${PARCEL}`]);
-		expect(chat.conversationId).toBe(ID);
-		expect(updates.map(({ id, title }) => [id, title])).toEqual([[ID, 'kinnistu 5765750 (…)']]);
-		expect(chat.title).toBe('kinnistu 5765750 (…)');
-		expect(chat.messages.map((m) => [m.role, m.content])).toEqual([['map', NOTE]]);
-		expect(chat.map.open).toBe(true);
-
-		// The chat goes on in saved mode, and a second opening goes to the same chat.
+		// The chat goes on by its ID, and a second opening goes to the same chat.
 		await chat.send('Mis siin kasvab?');
 		expect(requests).toEqual([{ conversation_id: ID, message: 'Mis siin kasvab?' }]);
-		await chat.openOnMap({ kind: 'property', cadastralId: PARCEL });
-		expect(calls.at(-1)).toBe(`openMap ${ID} property ${PARCEL}`);
-	});
-
-	it('an anonymous chat stays anonymous after logging in', async () => {
-		let loggedIn = false;
-		const { calls, history } = fakeHistory();
-		const opened: string[] = [];
-		const chat = new ChatStore({
-			history,
-			mapFetchers,
-			saving: () => loggedIn,
-			fetchOpenMap: async (kind) => {
-				opened.push(kind);
-				return OPENING;
-			}
-		});
 		await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL });
-		loggedIn = true;
-		await chat.openOnMap({ kind: 'property', cadastralId: PARCEL });
-		expect(opened).toEqual(['unit', 'property']);
-		expect(calls).toEqual([]);
+		expect(calls.at(-1)).toBe(`openMap ${ID} unit ${PARCEL}`);
 	});
 
 	it('changes nothing on an error, and returns its text', async () => {
-		const { chat } = anonymous(async () => {
+		const { chat } = opener(async () => {
 			throw new ApiError('Katastriüksusel pole kinnistut.', 404);
 		});
 		expect(await chat.openOnMap({ kind: 'property', cadastralId: PARCEL })).toBe(
 			'Katastriüksusel pole kinnistut.'
 		);
 		expect(chat.messages).toEqual([]);
+		expect(chat.conversationId).toBeNull();
 		expect(chat.map.scope).toBeNull();
 		expect(chat.map.open).toBe(false);
 		expect(chat.openingMap).toBe(false);
 
-		// The mode isn't fixed by a failed opening.
-		const { history } = fakeHistory({}, undefined, undefined, async () => {
+		const unreachable = opener(async () => {
 			throw new ApiError('Serveriga ei saanud ühendust. Kas taustateenus töötab?');
-		});
-		const saved = new ChatStore({ history, mapFetchers, saving: () => true });
-		expect(await saved.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBe(MSG_UNREACHABLE);
-		expect(saved.conversationId).toBeNull();
+		}).chat;
+		expect(await unreachable.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBe(
+			MSG_UNREACHABLE
+		);
 	});
 
 	it('is refused while an answer streams', async () => {
@@ -895,26 +761,18 @@ describe('ChatStore.openOnMap (spec 15 §5.5)', () => {
 			await new Promise<void>((resolve) => (release = resolve));
 			yield { type: 'done' };
 		};
-		const opened: string[] = [];
-		const chat = new ChatStore({
-			streamChat,
-			mapFetchers,
-			fetchOpenMap: async (kind) => {
-				opened.push(kind);
-				return OPENING;
-			}
-		});
+		const { chat, calls } = opener(undefined, streamChat);
 		const sending = chat.send('Tere');
 		expect(await chat.openOnMap({ kind: 'unit', cadastralId: PARCEL })).toBe(MSG_BUSY);
 		release();
 		await sending;
-		expect(opened).toEqual([]);
+		expect(calls).toEqual([]);
 		expect(chat.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
 	});
 
 	it('sends no question while an opening is on its way', async () => {
 		const { requests, streamChat } = fakeStreamChat([{ type: 'done' }]);
-		const chat = new ChatStore({ streamChat, mapFetchers, fetchOpenMap: async () => OPENING });
+		const { chat } = opener(undefined, streamChat);
 		const pending = chat.openOnMap({ kind: 'unit', cadastralId: PARCEL });
 		expect(chat.openingMap).toBe(true);
 		await chat.send('Tere');
@@ -924,7 +782,7 @@ describe('ChatStore.openOnMap (spec 15 §5.5)', () => {
 	});
 
 	it('drops an opening that arrives after "Uus vestlus"', async () => {
-		const { chat } = anonymous();
+		const { chat } = opener();
 		const pending = chat.openOnMap({ kind: 'unit', cadastralId: PARCEL });
 		chat.reset();
 		expect(await pending).toBeNull();
@@ -946,7 +804,7 @@ describe('ChatStore saved retry', () => {
 			calls.push('send');
 			return streamChat(request, signal);
 		};
-		const chat = new ChatStore({ history, streamChat: sendAfterDelete, saving: () => true });
+		const chat = new ChatStore({ history, streamChat: sendAfterDelete });
 		await chat.open(ID);
 
 		await chat.retry();
@@ -964,7 +822,7 @@ describe('ChatStore saved retry', () => {
 			() => Promise.reject(new ApiError('Viimast vastust ei saa uuesti küsida.', 409))
 		);
 		const { requests, streamChat } = fakeStreamChat();
-		const chat = new ChatStore({ history, streamChat, saving: () => true });
+		const chat = new ChatStore({ history, streamChat });
 		await chat.open(ID);
 
 		await chat.retry();
@@ -979,7 +837,7 @@ describe('ChatStore saved retry', () => {
 			[new ChatRequestError('Serveriga ei saanud ühendust. Kas taustateenus töötab?')],
 			[conversation(), { type: 'text', delta: 'Vastus.' }]
 		);
-		const chat = new ChatStore({ history, streamChat, saving: () => true });
+		const chat = new ChatStore({ history, streamChat });
 		await chat.open(ID);
 		await chat.send('Teine');
 		expect(chat.canRetry).toBe(true);
@@ -996,7 +854,7 @@ describe('ChatStore saved retry', () => {
 			[conversation(), { type: 'error', message: 'Keelemudeli teenus andis vea.' }],
 			[conversation(), { type: 'text', delta: 'Vastus.' }]
 		);
-		const chat = new ChatStore({ history, streamChat, saving: () => true });
+		const chat = new ChatStore({ history, streamChat });
 		await chat.send('Q');
 		await chat.retry();
 		expect(calls).toEqual([`deleteLastTurn ${ID}`]);
@@ -1057,7 +915,7 @@ describe('ChatStore measurements (spec 11)', () => {
 	function savedChat(measurements: unknown = null, streamChat?: StreamChat) {
 		const { saves, saveMeasurements } = manualSaves();
 		const { calls, history } = fakeHistory(chats(measurements), undefined, saveMeasurements);
-		const chat = new ChatStore({ history, streamChat, saving: () => true });
+		const chat = new ChatStore({ history, streamChat });
 		return { chat, calls, saves };
 	}
 
@@ -1188,13 +1046,13 @@ describe('ChatStore measurements (spec 11)', () => {
 		expect(chat.map.measurementsSaveError).toBeNull();
 	});
 
-	it('never saves in an anonymous chat', async () => {
+	it('never saves before the chat has an ID', async () => {
 		const { calls, history } = fakeHistory();
 		const { streamChat } = fakeStreamChat([
 			liveMap('parcel', PARCEL),
 			{ type: 'text', delta: 'A.' }
 		]);
-		const chat = new ChatStore({ history, streamChat, saving: () => false });
+		const chat = new ChatStore({ history, streamChat });
 		await chat.send('Räägi katastriüksusest');
 		measure(chat);
 		chat.map.clearMeasurements();
@@ -1256,7 +1114,7 @@ describe('ChatStore measurements (spec 11)', () => {
 			events: [{ layer: 'parcel', scope: `ky:${UNIT_B}`, cadastral_id: UNIT_B, geojson: outline }],
 			citations: []
 		}));
-		const chat = new ChatStore({ history, saving: () => true });
+		const chat = new ChatStore({ history });
 		await chat.open(ID);
 		measure(chat);
 		saves[0].resolve();
@@ -1382,7 +1240,7 @@ describe('ChatStore measurements (spec 11)', () => {
 			undefined,
 			saveMeasurements
 		);
-		const chat = new ChatStore({ history, saving: () => true });
+		const chat = new ChatStore({ history });
 		measure(chat); // no scope, no chat: nothing to save
 		await chat.open(ID);
 		expect(lines(chat)).toHaveLength(1);
@@ -1408,26 +1266,18 @@ describe('ChatStore locked while a track records (spec 15 §7.4)', () => {
 	const M_PER_DEG = (6371008.8 * Math.PI) / 180;
 	const north = (m: number): LonLat => [26, 58 + m / M_PER_DEG];
 
-	/** An anonymous chat whose answer failed, the map open and a track recording. */
+	/** A new chat whose answer failed, the map open and a track recording. */
 	async function recording() {
 		const { requests, streamChat } = fakeStreamChat([new Error('katki')], []);
-		const opened: string[] = [];
 		const { calls, history } = fakeHistory({ [ID]: stored([{ content: 'Tere' }]) });
-		const chat = new ChatStore({
-			streamChat,
-			history,
-			fetchOpenMap: async (kind, id) => {
-				opened.push(`${kind} ${id}`);
-				throw new Error('not used');
-			}
-		});
+		const chat = new ChatStore({ streamChat, history });
 		await chat.send('Mis on boniteet?');
 		expect(chat.canRetry).toBe(true);
 		chat.map.show();
 		chat.map.chooseLineTool('path');
 		chat.map.startTrack(north(0));
 		chat.map.addTrackFix(north(10));
-		return { chat, requests, opened, calls };
+		return { chat, requests, calls };
 	}
 
 	it('locks while recording or paused, not before or after', async () => {
@@ -1446,7 +1296,7 @@ describe('ChatStore locked while a track records (spec 15 §7.4)', () => {
 	});
 
 	it('send, retry, openOnMap, open, reset and closing the map do nothing', async () => {
-		const { chat, requests, opened, calls } = await recording();
+		const { chat, requests, calls } = await recording();
 		const before = JSON.parse(JSON.stringify(chat.messages));
 
 		await chat.send('Veel üks küsimus');
@@ -1457,7 +1307,6 @@ describe('ChatStore locked while a track records (spec 15 §7.4)', () => {
 		chat.map.close();
 
 		expect(requests).toHaveLength(1); // only the first question
-		expect(opened).toEqual([]);
 		expect(calls).toEqual([]);
 		expect(JSON.parse(JSON.stringify(chat.messages))).toEqual(before);
 		expect(chat.map.open).toBe(true);

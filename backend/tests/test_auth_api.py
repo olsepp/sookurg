@@ -192,7 +192,7 @@ def test_session_of_a_user_no_longer_allowed_is_401(
     assert api.get("/api/auth/me").status_code == 200
     monkeypatch.setattr(get_settings(), "allowed_emails", "teine@example.ee")
     assert api.get("/api/auth/me").status_code == 401
-    chat = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
+    chat = api.post("/api/chat", json={"conversation_id": None, "message": "Tere"})
     assert chat.status_code == 401
 
 

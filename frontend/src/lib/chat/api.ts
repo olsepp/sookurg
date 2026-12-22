@@ -17,8 +17,8 @@ export const ChatRequestError = ApiError;
 export type ChatRequestError = ApiError;
 
 /**
- * Send a chat request (anonymous `{messages}` or saved `{conversation_id, message}`) to the
- * backend and yield its events as they stream in.
+ * Send a chat request (`{conversation_id, message}`) to the backend and yield its events as
+ * they stream in.
  *
  * `EventSource` only supports GET, so this uses `fetch` and reads the body stream.
  * Unknown event types and malformed events are skipped, so the backend can add new ones safely.

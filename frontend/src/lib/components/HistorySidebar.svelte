@@ -175,30 +175,6 @@
 
 	{#if status === 'unavailable'}
 		<p class="px-4 py-5 text-sm text-stone-600">Vestluste ajalugu pole hetkel saadaval.</p>
-	{:else if status === 'ready' && user === null}
-		<div class="flex flex-col gap-4 px-4 py-5">
-			<p class="text-sm leading-relaxed text-stone-600">
-				Logi sisse, et vestlused salvestuksid ja saaksid nende juurde hiljem tagasi tulla.
-			</p>
-			<div class="flex flex-col gap-2">
-				<a
-					href={locked ? undefined : resolve('/login')}
-					aria-disabled={locked || undefined}
-					title={lockedTitle}
-					class="rounded-full bg-spruce-900 px-4 py-2 text-center text-sm font-semibold text-white hover:bg-spruce-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-				>
-					Logi sisse
-				</a>
-				<a
-					href={locked ? undefined : resolve('/register')}
-					aria-disabled={locked || undefined}
-					title={lockedTitle}
-					class="rounded-full border border-stone-300 bg-white px-4 py-2 text-center text-sm font-semibold text-spruce-900 hover:border-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-				>
-					Loo konto
-				</a>
-			</div>
-		</div>
 	{:else if user !== null}
 		<div class="flex shrink-0 flex-col gap-2.5 px-3 pt-3 pb-2">
 			<button

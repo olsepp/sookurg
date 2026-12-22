@@ -3,10 +3,13 @@ import { createAuthApi, type AuthApi, type User } from './api';
 
 /**
  * `unknown`: `init()` hasn't answered yet. `ready`: we know whether someone is logged in.
- * `unavailable`: the backend or its database is down (503 or no connection), so accounts
- * and history can't be used, but the anonymous chat still works.
+ * `unavailable`: the backend or its database is down (503 or no connection), so no one can
+ * log in or chat.
  */
 export type AuthStatus = 'unknown' | 'ready' | 'unavailable';
+
+/** Shown in the chat while the status is `unavailable`. */
+export const MSG_UNAVAILABLE = 'Sookurg pole hetkel kättesaadav. Proovi hiljem uuesti.';
 
 /** Who is logged in. One instance for the app, created in the root layout. */
 export class AuthStore {
@@ -45,10 +48,6 @@ export class AuthStore {
 	/** Throws an `ApiError` with the Estonian message to show under the form. */
 	async login(email: string, password: string): Promise<void> {
 		this.#loggedIn(await this.#api.login(email, password));
-	}
-
-	async register(email: string, password: string): Promise<void> {
-		this.#loggedIn(await this.#api.register(email, password));
 	}
 
 	/**

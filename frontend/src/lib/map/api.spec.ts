@@ -4,7 +4,6 @@ import { fakeFetch as recordingFetch, json } from '../testing';
 import {
 	fetchComposition,
 	fetchNotifications,
-	fetchOpenMap,
 	fetchUnitsNear,
 	fetchPropertyNotifications,
 	fetchPropertyProtection,
@@ -225,29 +224,5 @@ describe('fetchUnitsNear', () => {
 		const error = await fetchUnitsNear([10, 50], undefined, fetchFn).catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(ApiError);
 		expect(error).toMatchObject({ message: 'Asukoht ei ole Eestis.', status: 422 });
-	});
-});
-
-describe('fetchOpenMap', () => {
-	const answer = {
-		events: [{ layer: 'parcel', scope: 'ky:21401:001:0123' }],
-		title: 'Kaardil: katastriüksus 21401:001:0123 (Surju metskond 4)',
-		citations: [{ source: 'Maa- ja Ruumiamet, katastriregister', detail: null }]
-	};
-
-	it('gets a unit or a property, the number escaped', async () => {
-		const { requests, fetchFn } = recordingFetch(json(200, answer), json(200, answer));
-		expect(await fetchOpenMap('unit', '21401:001:0123', fetchFn)).toEqual(answer);
-		await fetchOpenMap('property', '21401:001:0123', fetchFn);
-		expect(requests.map((r) => [r.method, r.url])).toEqual([
-			['GET', '/api/map/open/unit/21401%3A001%3A0123'],
-			['GET', '/api/map/open/property/21401%3A001%3A0123']
-		]);
-	});
-
-	it("throws an ApiError with the backend's detail", async () => {
-		const { fetchFn } = recordingFetch(json(404, { detail: 'Katastriüksust ei leitud.' }));
-		const error = await fetchOpenMap('unit', '21401:001:9999', fetchFn).catch((e: unknown) => e);
-		expect(error).toMatchObject({ message: 'Katastriüksust ei leitud.', status: 404 });
 	});
 });

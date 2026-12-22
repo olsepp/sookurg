@@ -1,9 +1,9 @@
-"""The chat request body and the rules for a conversation history."""
+"""The chat request body and the rules for the history sent to the model."""
 
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.config import get_settings
 
@@ -40,38 +40,22 @@ def check_history(messages: list[ChatMessage]) -> None:
 
 
 class ChatRequest(BaseModel):
-    """Exactly one of two shapes (anything else is a 422):
-
-    - anonymous: ``{"messages": [...]}``, the whole text-only history from the browser;
-      nothing is stored;
-    - saved: ``{"conversation_id": "<uuid>" | null, "message": "..."}``, only the new message;
-      the server loads the history and stores the turn (``null`` starts a new conversation).
-
-    Both need a session (``api/chat.py``).
+    """``{"conversation_id": "<uuid>" | null, "message": "..."}``: only the new message; the
+    server loads the history and stores the turn (``null`` starts a new conversation). Both
+    keys are required and nothing else is accepted (else a 422). Needs a session
+    (``api/chat.py``).
     """
 
-    messages: list[ChatMessage] | None = None
-    conversation_id: uuid.UUID | None = None
-    message: str | None = None
+    model_config = ConfigDict(extra="forbid")
 
-    @property
-    def saved(self) -> bool:
-        return self.messages is None
+    conversation_id: uuid.UUID | None
+    message: str
 
-    @model_validator(mode="after")
-    def check_shape(self) -> ChatRequest:
-        fields = self.model_fields_set & {"messages", "conversation_id", "message"}
-        if fields == {"messages"}:
-            if self.messages is None:
-                raise ValueError("messages must be a list")
-            check_history(self.messages)
-        elif fields == {"conversation_id", "message"}:
-            check_user_message(self.message)
-        else:
-            raise ValueError(
-                "send either {messages} or {conversation_id, message}, not both or neither"
-            )
-        return self
+    @field_validator("message")
+    @classmethod
+    def check_message(cls, message: str) -> str:
+        check_user_message(message)
+        return message
 
 
 def check_user_message(message: str | None) -> None:

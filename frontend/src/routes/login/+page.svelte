@@ -16,16 +16,4 @@
 	<title>Logi sisse · Sookurg</title>
 </svelte:head>
 
-<AuthForm mode="login" onsubmit={(email, password) => auth.login(email, password)}>
-	{#snippet footer()}
-		<p>
-			Kontot veel pole?
-			<a href={resolve('/register')} class="font-medium text-emerald-800 hover:underline"
-				>Loo konto</a
-			>
-		</p>
-		<a href={resolve('/(chat)')} class="text-stone-500 hover:text-stone-800 hover:underline"
-			>Tagasi vestlusesse</a
-		>
-	{/snippet}
-</AuthForm>
+<AuthForm onsubmit={(email, password) => auth.login(email, password)} />

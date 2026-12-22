@@ -47,18 +47,15 @@ describe('AuthStore.init', () => {
 	});
 });
 
-describe('AuthStore login, register and logout', () => {
-	it('sets the user on login and register', async () => {
-		const { auth } = store(json(200, USER), json(204), json(201, USER));
+describe('AuthStore login and logout', () => {
+	it('sets the user on login, clears it on logout', async () => {
+		const { auth } = store(json(200, USER), json(204));
 		await auth.login('oliver@example.ee', 'salasõna1');
 		expect(auth.user).toEqual(USER);
 		expect(auth.status).toBe('ready');
 
 		await auth.logout();
 		expect(auth.user).toBeNull();
-
-		await auth.register('oliver@example.ee', 'salasõna1');
-		expect(auth.user).toEqual(USER);
 	});
 
 	it('a failed login throws the message and stays logged out', async () => {

@@ -5,7 +5,7 @@
 	const chat = getChat();
 
 	// A new chat. Coming here from a saved one ("Uus vestlus", or the back button), start
-	// empty; an anonymous chat in progress stays.
+	// empty; a new chat in progress (no ID yet) stays.
 	onMount(() => {
 		if (chat.conversationId !== null) chat.reset();
 	});

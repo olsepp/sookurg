@@ -20,7 +20,7 @@ function fakeFetch(chunks: string[], status = 200): typeof fetch {
 async function collect(fetchFn: typeof fetch): Promise<ChatEvent[]> {
 	const events: ChatEvent[] = [];
 	for await (const event of streamChat(
-		{ messages: [{ role: 'user', content: 'Tere' }] },
+		{ conversation_id: null, message: 'Tere' },
 		undefined,
 		fetchFn
 	)) {
@@ -162,17 +162,17 @@ describe('streamChat request and conversation events', () => {
 		return new Response(events.join(''), { headers: { 'Content-Type': 'text/event-stream' } });
 	}
 
-	it('sends either body shape as is', async () => {
+	it('sends the body as is', async () => {
 		const { requests, fetchFn } = recordingFetch(sse(), sse());
 		const drain = async (request: ChatRequest) => {
 			for await (const event of streamChat(request, undefined, fetchFn)) void event;
 		};
-		await drain({ messages: [{ role: 'user', content: 'Tere' }] });
 		await drain({ conversation_id: null, message: 'Tere' });
+		await drain({ conversation_id: 'c1', message: 'Veel' });
 
 		expect(requests.map((r) => [r.method, r.url, r.body])).toEqual([
-			['POST', '/api/chat', { messages: [{ role: 'user', content: 'Tere' }] }],
-			['POST', '/api/chat', { conversation_id: null, message: 'Tere' }]
+			['POST', '/api/chat', { conversation_id: null, message: 'Tere' }],
+			['POST', '/api/chat', { conversation_id: 'c1', message: 'Veel' }]
 		]);
 	});
 

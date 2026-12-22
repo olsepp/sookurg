@@ -1,20 +1,15 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
 	import { errorMessage } from '#lib/http.js';
 	import Crane from './Crane.svelte';
 
 	interface Props {
-		mode: 'login' | 'register';
-		/** Log in or register. Throws an `ApiError` whose message is shown under the form. */
+		/** Log in. Throws an `ApiError` whose message is shown under the form. */
 		onsubmit: (email: string, password: string) => Promise<void>;
-		/** Links under the card: the other page, back to the chat. */
-		footer?: Snippet;
 	}
 
-	let { mode, onsubmit, footer }: Props = $props();
+	let { onsubmit }: Props = $props();
 
-	/** Must match the backend's password rules. */
-	const PASSWORD_MIN = 8;
+	/** Must match the backend's PASSWORD_MAX_CHARS. */
 	const PASSWORD_MAX = 128;
 
 	let email = $state('');
@@ -22,16 +17,12 @@
 	let error = $state<string | null>(null);
 	let sending = $state(false);
 
-	const title = $derived(mode === 'login' ? 'Logi sisse' : 'Loo konto');
+	const title = 'Logi sisse';
 
 	/** The checks that need no server; null if the form may be sent. */
 	function check(): string | null {
 		if (!email.trim()) return 'Sisesta e-posti aadress.';
-		if (mode === 'register') {
-			if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
-				return `Parool peab olema ${PASSWORD_MIN}–${PASSWORD_MAX} märki pikk.`;
-			}
-		} else if (!password) return 'Sisesta parool.';
+		if (!password) return 'Sisesta parool.';
 		return null;
 	}
 
@@ -86,23 +77,13 @@
 					<input
 						id="auth-password"
 						type="password"
-						autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
+						autocomplete="current-password"
 						required
 						maxlength={PASSWORD_MAX}
 						bind:value={password}
-						aria-describedby={[
-							mode === 'register' ? 'auth-password-hint' : '',
-							error ? 'auth-error' : ''
-						]
-							.filter(Boolean)
-							.join(' ') || undefined}
+						aria-describedby={error ? 'auth-error' : undefined}
 						class="rounded-xl border-stone-300 text-stone-900 focus:border-emerald-700 focus:ring-emerald-700"
 					/>
-					{#if mode === 'register'}
-						<p id="auth-password-hint" class="text-xs text-stone-500">
-							Vähemalt {PASSWORD_MIN} märki.
-						</p>
-					{/if}
 				</div>
 
 				{#if error}
@@ -124,11 +105,5 @@
 				</button>
 			</form>
 		</div>
-
-		{#if footer}
-			<div class="mt-5 flex flex-col items-center gap-2 text-sm text-stone-600">
-				{@render footer()}
-			</div>
-		{/if}
 	</div>
 </main>

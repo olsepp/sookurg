@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { MSG_TRACK_LOCKED } from '#lib/map/state.svelte.js';
 	import SidebarIcon from './SidebarIcon.svelte';
 
@@ -16,8 +15,6 @@
 		canStartNew: boolean;
 		/** False while the sidebar shows its own "Uus vestlus". */
 		showNewChat: boolean;
-		/** Logged out: a "Logi sisse" link on narrow screens (the sidebar has one on `lg`). */
-		showLogin: boolean;
 		/** The toggle button, so the drawer can give it the focus back when it closes. */
 		toggleButton?: HTMLButtonElement;
 		/** A track records (spec 15 §7.4): every control here is disabled. */
@@ -32,7 +29,6 @@
 		onnewchat,
 		canStartNew,
 		showNewChat,
-		showLogin,
 		toggleButton = $bindable(),
 		locked = false
 	}: Props = $props();
@@ -88,15 +84,5 @@
 				<path d="M17.4 3.6a2 2 0 0 1 3 3L12 15l-3.5 1 1-3.5 7.9-8.9Z" />
 			</svg>
 		</button>
-	{/if}
-	{#if showLogin}
-		<a
-			href={locked ? undefined : resolve('/login')}
-			aria-disabled={locked || undefined}
-			title={locked ? MSG_TRACK_LOCKED : undefined}
-			class="ml-1 shrink-0 rounded-full px-3 py-1.5 text-sm font-semibold text-spruce-900 ring-1 ring-stone-300 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 aria-disabled:cursor-not-allowed aria-disabled:text-stone-400 aria-disabled:hover:bg-transparent lg:hidden"
-		>
-			Logi sisse
-		</a>
 	{/if}
 </header>

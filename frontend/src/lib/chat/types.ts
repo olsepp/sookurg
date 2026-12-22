@@ -4,19 +4,14 @@
  */
 export type MessageRole = 'user' | 'assistant' | 'map';
 
-/** One message in the conversation history sent to the backend. */
-export interface ChatMessage {
-	role: 'user' | 'assistant';
-	content: string;
-}
-
 /**
- * The body of POST /api/chat. Anonymous: the whole text-only history, nothing is stored.
- * Saved (logged in): only the new message; the server loads and stores the history.
- * `conversation_id: null` starts a new saved conversation (the key must be present).
+ * The body of POST /api/chat: only the new message; the server loads and stores the history.
+ * `conversation_id: null` starts a new conversation (the key must be present).
  */
-export type ChatRequest =
-	{ messages: ChatMessage[] } | { conversation_id: string | null; message: string };
+export interface ChatRequest {
+	conversation_id: string | null;
+	message: string;
+}
 
 /** One register an answer's data came from, with its date notes (each kept once). */
 export interface MessageSource {
@@ -106,8 +101,8 @@ export interface SourceEvent {
 export type OpenKind = 'unit' | 'property';
 
 /**
- * A unit or property opened on the map without the model (`GET /api/map/open/{kind}/{id}`,
- * spec 15 §5.3).
+ * A unit or property opened on the map without the model (spec 15 §5.3), as
+ * `POST /api/conversations/open-map` returns it.
  */
 export interface MapOpening {
 	/** The `map` event payloads, as the SSE `map` events carry them. Unchecked: validate each. */
@@ -118,7 +113,7 @@ export interface MapOpening {
 	citations: { source: string; detail: string | null }[];
 }
 
-/** Saved mode only, always the first event: the conversation this turn is stored in. */
+/** Always the first event: the conversation this turn is stored in. */
 export interface ConversationEvent {
 	type: 'conversation';
 	id: string;

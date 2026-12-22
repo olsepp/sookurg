@@ -10,7 +10,6 @@ export interface AuthApi {
 	/** The current user, or null when logged out (401). */
 	me(): Promise<User | null>;
 	login(email: string, password: string): Promise<User>;
-	register(email: string, password: string): Promise<User>;
 	logout(): Promise<void>;
 }
 
@@ -31,12 +30,6 @@ export function createAuthApi(fetchFn: typeof fetch = fetch): AuthApi {
 		},
 		login(email, password) {
 			return requestJson<User>(fetchFn, '/api/auth/login', {
-				method: 'POST',
-				body: { email, password }
-			});
-		},
-		register(email, password) {
-			return requestJson<User>(fetchFn, '/api/auth/register', {
 				method: 'POST',
 				body: { email, password }
 			});

@@ -1,4 +1,4 @@
-"""POST /api/chat in saved mode, and the request shapes (spec 06 §7)."""
+"""POST /api/chat: the request shape, storing the turn (spec 06 §7)."""
 
 import asyncio
 import json
@@ -43,6 +43,7 @@ def send(api: TestClient, message: str = QUESTION, conversation_id: object = Non
     "body",
     [
         {},
+        {"messages": [{"role": "user", "content": "Tere"}]},  # the anonymous shape is gone
         {"messages": [{"role": "user", "content": "Tere"}], "message": "Tere"},
         {"messages": [{"role": "user", "content": "Tere"}], "conversation_id": None},
         {"message": "Tere"},  # conversation_id must be given, even as null
@@ -58,41 +59,6 @@ def test_invalid_shapes_are_422(api: TestClient, fake_db: FakeDb, body: dict) ->
     log_in(api, fake_db)
     assert api.post("/api/chat", json=body).status_code == 422
     assert fake_db.conversations == {}
-
-
-def test_logged_in_user_with_the_anonymous_shape_stores_nothing(
-    api: TestClient, fake_db: FakeDb
-) -> None:
-    log_in(api, fake_db)
-    response = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
-    assert response.status_code == 200
-    assert events_of(response)[0] == ("text", {"delta": "Tere"})
-    assert fake_db.conversations == {}
-
-
-def test_anonymous_shape_with_the_database_down_is_503(api: TestClient, fake_db: FakeDb) -> None:
-    log_in(api, fake_db)  # the session must be checked, so it needs the database
-    fake_db.down = True
-    response = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
-    assert response.status_code == 503
-
-
-def test_anonymous_shape_without_a_session_is_401(
-    api: TestClient, fake_db: FakeDb, fake_client: FakeClient
-) -> None:
-    response = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
-    assert (response.status_code, response.json()) == (401, {"detail": "Palun logi sisse."})
-    assert fake_client.messages.calls == []
-
-
-def test_anonymous_shape_from_a_foreign_origin_is_403(api: TestClient, fake_db: FakeDb) -> None:
-    log_in(api, fake_db)
-    response = api.post(
-        "/api/chat",
-        json={"messages": [{"role": "user", "content": "Tere"}]},
-        headers={"Origin": "https://evil.example"},
-    )
-    assert response.status_code == 403
 
 
 # --- Errors before streaming ----------------------------------------------------------------
@@ -260,16 +226,14 @@ def test_save_failure_is_reported_in_the_stream(
     ]
 
 
-def test_chat_request_log_has_saved_and_conversation_id(
+def test_chat_request_log_has_the_conversation_id(
     api: TestClient, fake_db: FakeDb, app_logs: Callable[[str], list[dict]]
 ) -> None:
     log_in(api, fake_db)
     send(api)
-    api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
     [conv] = fake_db.conversations.values()
     assert app_logs("chat_request") == [
-        {"saved": True, "conversation_id": str(conv.summary.id), "message_count": 1},
-        {"saved": False, "conversation_id": None, "message_count": 1},
+        {"conversation_id": str(conv.summary.id), "message_count": 1},
     ]
 
 

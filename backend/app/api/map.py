@@ -11,10 +11,9 @@
   of a whole property (spec 13 §7).
 - ``GET /api/map/units-near?lon=&lat=``: the cadastral units at or near the phone's position,
   for "Kus ma olen?" (spec 15 §5.1). The position is never logged.
-- ``GET /api/map/open/unit/{cadastral_id}`` and ``/api/map/open/property/{cadastral_id}``: a
-  unit or the property containing it opened on the map without the model (spec 15 §5.3): the
-  map events get_cadastral_unit / get_property would emit, the map note's text and the
-  citation. Nothing is stored; a saved chat uses ``POST /api/conversations/open-map``.
+
+``opening`` (a unit or the property containing it opened on the map without the model, spec
+15 §5.3) is used by ``POST /api/conversations/open-map``, which stores it as a map note.
 """
 
 import logging
@@ -98,7 +97,7 @@ OpenKind = Literal["unit", "property"]
 async def opening(kind: OpenKind, cadastral_id: str, deps: ToolDeps) -> MapOpening:
     """A unit or its property opened on the map. Raises HTTPException: 422 for a malformed
     number, 404 for an unknown unit or (``property``) one without a property number, 503
-    when the cadastre fails. Shared with ``POST /api/conversations/open-map``."""
+    when the cadastre fails."""
     valid_id = normalize_id(cadastral_id)
     if valid_id is None:
         raise HTTPException(status_code=422, detail=MSG_INVALID_ID)
@@ -121,42 +120,6 @@ def opening_events(found: MapOpening) -> list[dict]:
 
 def opening_citations(found: MapOpening) -> list[dict]:
     return [{"source": found.citation.source, "detail": found.citation.detail}]
-
-
-async def open_on_map(kind: OpenKind, cadastral_id: str, deps: ToolDeps) -> dict:
-    started = time.perf_counter()
-    record: dict = {"kind": kind, "cadastral_id": normalize_id(cadastral_id), "status": 200}
-    try:
-        found = await opening(kind, cadastral_id, deps)
-        return {
-            "events": opening_events(found),
-            "title": found.title,
-            "citations": opening_citations(found),
-        }
-    except HTTPException as exc:
-        record["status"] = exc.status_code
-        raise
-    finally:
-        record["duration_ms"] = round((time.perf_counter() - started) * 1000)
-        level = logging.INFO if record["status"] == 200 else logging.WARNING
-        log.log(level, "map_open", extra={"fields": record})
-
-
-@router.get("/api/map/open/unit/{cadastral_id}")
-async def open_unit_on_map(
-    cadastral_id: str, deps: Annotated[ToolDeps, Depends(get_tool_deps)]
-) -> dict:
-    """One unit on the map, as get_cadastral_unit puts it there (scope ``ky:<id>``)."""
-    return await open_on_map("unit", cadastral_id, deps)
-
-
-@router.get("/api/map/open/property/{cadastral_id}")
-async def open_property_on_map(
-    cadastral_id: str, deps: Annotated[ToolDeps, Depends(get_tool_deps)]
-) -> dict:
-    """The property containing the unit on the map, as get_property puts it there (scope
-    ``kinnistu:<number>``)."""
-    return await open_on_map("property", cadastral_id, deps)
 
 
 @router.get("/api/map/stands/{cadastral_id}")

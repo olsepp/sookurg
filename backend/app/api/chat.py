@@ -1,7 +1,7 @@
 """POST /api/chat: validate the request, run one agent turn, stream events as SSE.
 
-Two request shapes (see ``ChatRequest``): anonymous (the browser sends the whole history,
-nothing is stored) and saved (the server loads and stores the history). Both need a session.
+The browser sends only the new message (see ``ChatRequest``); the server loads and stores the
+history (``history/turn.py``). Needs a session.
 Errors before the stream starts (401, 404, 409, 422, 503) are plain HTTP responses.
 """
 
@@ -15,7 +15,6 @@ from anthropic import AsyncAnthropic
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.agent.chat import run_turn
 from app.agent.events import Event
 from app.agent.messages import ChatRequest
 from app.api.conversations import NOT_FOUND
@@ -54,36 +53,25 @@ async def chat(
     users: Annotated[UserRepo, Depends(get_user_repo)],
     conversations: Annotated[ConversationRepo, Depends(get_conversation_repo)],
 ) -> StreamingResponse:
-    # Every turn spends model tokens, so both shapes need a session, checked before anything
-    # else runs.
+    # Every turn spends model tokens: the session is checked before anything else runs.
     check_origin(request)
     user = await get_current_user(await get_current_user_optional(request, users, settings))
-    if body.saved:
-        assert body.message is not None  # checked by ChatRequest
-        try:
-            turn = await prepare_saved_turn(
-                user, body.conversation_id, body.message, conversations, settings
-            )
-        except ConversationNotFound:
-            raise HTTPException(status_code=404, detail=NOT_FOUND) from None
-        except TurnConflict:
-            raise HTTPException(status_code=409, detail=TURN_IN_PROGRESS) from None
-        events = turn.events(client, settings, deps)
-        conversation_id: str | None = str(turn.conversation.id)
-        message_count = len(turn.history)
-    else:
-        assert body.messages is not None
-        events = run_turn(body.messages, client, settings, deps)
-        conversation_id = None
-        message_count = len(body.messages)
+    try:
+        turn = await prepare_saved_turn(
+            user, body.conversation_id, body.message, conversations, settings
+        )
+    except ConversationNotFound:
+        raise HTTPException(status_code=404, detail=NOT_FOUND) from None
+    except TurnConflict:
+        raise HTTPException(status_code=409, detail=TURN_IN_PROGRESS) from None
+    events = turn.events(client, settings, deps)
 
     log.info(
         "chat_request",
         extra={
             "fields": {
-                "saved": body.saved,
-                "conversation_id": conversation_id,
-                "message_count": message_count,
+                "conversation_id": str(turn.conversation.id),
+                "message_count": len(turn.history),
             }
         },
     )

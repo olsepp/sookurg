@@ -47,7 +47,7 @@ def context_note(rows: list[StoredMessage]) -> StoredMessage | None:
 
 
 def build_history(rows: list[StoredMessage], message: str, max_messages: int) -> list[ChatMessage]:
-    """The history to send to the model: the same rules as the frontend's ``toHistory``.
+    """The history to send to the model.
 
     The pairs of ``_pairs``; map notes are not sent, except that ``context_note`` becomes a
     context line in front of the new user message (``map_note_context``; it needs that

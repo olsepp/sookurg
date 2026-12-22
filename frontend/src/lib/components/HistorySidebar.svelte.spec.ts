@@ -167,18 +167,6 @@ describe('HistorySidebar', () => {
 		await expect.element((await screen).getByText('Ühtegi vestlust ei leitud.')).toBeVisible();
 	});
 
-	it('logged out: the login prompt, no list', async () => {
-		const s = await setup({ user: null }).screen;
-		await expect
-			.element(s.getByRole('link', { name: 'Logi sisse' }))
-			.toHaveAttribute('href', '/login');
-		await expect
-			.element(s.getByRole('link', { name: 'Loo konto' }))
-			.toHaveAttribute('href', '/register');
-		expect(s.container.querySelector('nav')).toBeNull();
-		expect(s.container.textContent).not.toContain('Kustuta kõik vestlused');
-	});
-
 	it('database down: says the history is unavailable', async () => {
 		const s = await setup({ user: null, status: 'unavailable' }).screen;
 		await expect.element(s.getByText('Vestluste ajalugu pole hetkel saadaval.')).toBeVisible();
@@ -211,26 +199,5 @@ describe('HistorySidebar while locked (spec 15 §7.4)', () => {
 		expect(row.getAttribute('title')).toBe(LOCKED);
 		expect(onnewchat).not.toHaveBeenCalled();
 		expect(onlogout).not.toHaveBeenCalled();
-	});
-
-	it('disables "Logi sisse" and "Loo konto" when logged out', async () => {
-		const s = await setup({ user: null, locked: true }).screen;
-		expect(s.getByRole('link').elements()).toHaveLength(0);
-		expect(s.getByText('Logi sisse', { exact: true }).element().getAttribute('aria-disabled')).toBe(
-			'true'
-		);
-		expect(s.getByText('Loo konto', { exact: true }).element().getAttribute('aria-disabled')).toBe(
-			'true'
-		);
-	});
-
-	it('all come back when the lock ends', async () => {
-		const { screen } = setup({ locked: true });
-		const s = await screen;
-		await s.rerender({ locked: false });
-		await expect.element(s.getByRole('button', { name: 'Logi välja' })).toBeEnabled();
-		await expect
-			.element(s.getByRole('link', { name: 'Mis on boniteet?' }))
-			.toHaveAttribute('href', '/c/b');
 	});
 });

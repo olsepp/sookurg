@@ -132,7 +132,8 @@ Setting up Railway:
    - `PORT` = `8080` (where Caddy listens).
 6. The frontend → **Settings → Networking → Generate domain**, port `8080`.
 7. Deploy both. Open `https://<frontend domain>/api/health` (that also proves the private
-   network works), then the domain itself: register, log in, ask a question, open the map. On
+   network works), then the domain itself: register (an email in `ALLOWED_EMAILS`, with the `curl` from
+   [backend/README.md](backend/README.md)), log in, ask a question, open the map. On
    a phone, "Kus ma olen?" works as the page is HTTPS.
 
 Every push to `main` redeploys the services whose watch paths it touches (an answer streaming

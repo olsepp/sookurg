@@ -1,24 +1,23 @@
 import pytest
 from pydantic import ValidationError
 
-from app.agent.messages import ChatRequest
+from app.agent.messages import ChatMessage, ChatRequest, check_history
 
 
-def user(text: str = "Mis on eraldis?") -> dict:
-    return {"role": "user", "content": text}
+def user(text: str = "Mis on eraldis?") -> ChatMessage:
+    return ChatMessage(role="user", content=text)
 
 
-def assistant(text: str = "Eraldis on ...") -> dict:
-    return {"role": "assistant", "content": text}
+def assistant(text: str = "Eraldis on ...") -> ChatMessage:
+    return ChatMessage(role="assistant", content=text)
 
 
 def test_valid_multi_turn_history() -> None:
-    request = ChatRequest(messages=[user(), assistant(), user("Aga kvartal?")])
-    assert len(request.messages) == 3
+    check_history([user(), assistant(), user("Aga kvartal?")])
 
 
 def test_long_assistant_answer_is_allowed() -> None:
-    ChatRequest(messages=[user(), assistant("x" * 20_000), user()])
+    check_history([user(), assistant("x" * 20_000), user()])
 
 
 @pytest.mark.parametrize(
@@ -28,8 +27,6 @@ def test_long_assistant_answer_is_allowed() -> None:
         [assistant()],
         [user(), assistant()],
         [user(), user()],
-        [user("")],
-        [{"role": "system", "content": "x"}],
         [user("x" * 4001)],
         [user(), assistant()] * 20 + [user()],
     ],
@@ -38,12 +35,31 @@ def test_long_assistant_answer_is_allowed() -> None:
         "starts-with-assistant",
         "ends-with-assistant",
         "not-alternating",
-        "empty-content",
-        "bad-role",
         "too-long",
         "too-many",
     ],
 )
-def test_invalid_history_is_rejected(messages: list[dict]) -> None:
+def test_invalid_history_is_rejected(messages: list[ChatMessage]) -> None:
+    with pytest.raises(ValueError):
+        check_history(messages)
+
+
+def test_chat_request() -> None:
+    request = ChatRequest.model_validate({"conversation_id": None, "message": "Tere"})
+    assert (request.conversation_id, request.message) == (None, "Tere")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"messages": [{"role": "user", "content": "Tere"}]},  # the old anonymous shape
+        {"conversation_id": None, "message": "Tere", "messages": []},
+        {"message": "Tere"},
+        {"conversation_id": None},
+        {"conversation_id": None, "message": " "},
+        {"conversation_id": None, "message": "x" * 4001},
+    ],
+)
+def test_invalid_chat_request_is_rejected(body: dict) -> None:
     with pytest.raises(ValidationError):
-        ChatRequest(messages=messages)
+        ChatRequest.model_validate(body)

@@ -1,15 +1,13 @@
 import type { SavedMeasurements } from '../map/saved';
-import { fetchOpenMap as fetchOpenMapFromBackend, type FetchStands } from '../map/api';
+import type { FetchStands } from '../map/api';
 import { MapState, MSG_TRACK_LOCKED, type LandFetchers } from '../map/state.svelte';
 import { createHistoryApi, type HistoryApi, type StoredMessage } from '../history/api';
 import { ApiError, errorMessage, MSG_UNEXPECTED } from '../http';
 import { streamChat as streamChatFromBackend, toMapEvent } from './api';
-import { toHistory } from './history';
 import type {
 	ChatEvent,
 	ChatRequest,
 	MapEvent,
-	MapOpening,
 	MessageRole,
 	MessageSource,
 	OpenKind
@@ -28,12 +26,6 @@ export interface DisplayMessage {
 	id: number;
 	role: MessageRole;
 	content: string;
-	/**
-	 * A map note opened in this page: its map events, for the context line the next question
-	 * takes along (`toHistory`). Not there for a reopened saved chat: the server builds its
-	 * history.
-	 */
-	mapEvents?: MapEvent[];
 	error?: string;
 	stopped?: boolean;
 	/** What the backend is doing while no text has arrived yet, e.g. "Otsin katastriüksust…". */
@@ -43,8 +35,8 @@ export interface DisplayMessage {
 	/** The map scope whose stands this answer listed (its `stands` map event), for stand links. */
 	standsScope?: string;
 	/**
-	 * The server has stored this turn (saved mode): a retry must delete it there first. False
-	 * when the request failed before the server stored anything (e.g. no connection).
+	 * The server has stored this turn: a retry must delete it there first. False when the
+	 * request failed before the server stored anything (e.g. no connection).
 	 */
 	stored?: boolean;
 }
@@ -61,9 +53,6 @@ export type ChatHistoryApi = Pick<
 	HistoryApi,
 	'getConversation' | 'deleteLastTurn' | 'saveMeasurements' | 'openMapInConversation'
 >;
-
-/** An opening without the model and without storing anything (anonymous chats). */
-export type FetchOpenMap = (kind: OpenKind, cadastralId: string) => Promise<MapOpening>;
 
 /** What `openOnMap` gets: a unit, or the whole property containing it (spec 15 §5.5). */
 export interface MapOpeningRequest {
@@ -82,14 +71,10 @@ export const MSG_MEASUREMENTS_NOT_SAVED = 'Mõõtmisi ja märkmeid ei õnnestunu
 
 export interface ChatStoreOptions {
 	streamChat?: StreamChat;
-	/** For opening saved conversations, the saved retry and saving the measurements. */
+	/** For opening conversations, the retry, map notes and saving the measurements. */
 	history?: ChatHistoryApi;
-	/** True while the chat should be saved (a user is logged in). */
-	saving?: () => boolean;
-	/** Called on every saved turn, when the server says which conversation it is stored in. */
+	/** Called on every turn, when the server says which conversation it is stored in. */
 	onConversation?: (update: ConversationUpdate) => void;
-	/** For `openOnMap` in an anonymous chat. */
-	fetchOpenMap?: FetchOpenMap;
 	/** The map's loaders (`MapState`'s first three arguments); tests pass fakes. */
 	mapFetchers?: { stands?: FetchStands; propertyStands?: FetchStands; land?: LandFetchers };
 }
@@ -117,17 +102,14 @@ export function formatSources(sources: MessageSource[]): string {
 }
 
 /**
- * Chat state for one conversation at a time.
- *
- * Logged out (anonymous), the history lives in memory only and is sent whole with each
- * question. Logged in (saving), the server keeps it: only the new question is sent, and
- * `conversationId` says which saved conversation this is. A chat keeps the mode it started
- * in, so an anonymous chat stays anonymous when the user logs in halfway.
+ * Chat state for one conversation at a time. Every chat is saved (the chat needs a login):
+ * the server keeps the history, only the new question is sent, and `conversationId` says
+ * which conversation this is (null for a new chat until the first `conversation` event).
  */
 export class ChatStore {
 	messages = $state<DisplayMessage[]>([]);
 	streaming = $state(false);
-	/** The saved conversation shown, or null for a new or anonymous chat. */
+	/** The conversation shown, or null for a new chat. */
 	conversationId = $state<string | null>(null);
 	/** The saved conversation's title, as the server named it. */
 	#savedTitle = $state<string | null>(null);
@@ -145,14 +127,10 @@ export class ChatStore {
 
 	readonly #streamChat: StreamChat;
 	readonly #history: ChatHistoryApi;
-	readonly #saving: () => boolean;
 	readonly #onConversation: (update: ConversationUpdate) => void;
-	readonly #fetchOpenMap: FetchOpenMap;
 
 	#controller: AbortController | null = null;
 	#nextId = 0;
-	/** Fixed by the first question (or by `open`) until `reset`; null for an empty chat. */
-	#mode: 'saved' | 'anonymous' | null = null;
 	/** Bumped by `open` and `reset`, so a slower earlier `open` can tell it is stale. */
 	#openToken = 0;
 	/** The saved retry is deleting the failed turn on the server. */
@@ -175,18 +153,14 @@ export class ChatStore {
 	constructor({
 		streamChat = streamChatFromBackend,
 		history = createHistoryApi(),
-		saving = () => false,
 		onConversation = () => {},
-		fetchOpenMap = (kind, cadastralId) => fetchOpenMapFromBackend(kind, cadastralId),
 		mapFetchers = {}
 	}: ChatStoreOptions = {}) {
 		this.map = new MapState(mapFetchers.stands, mapFetchers.propertyStands, mapFetchers.land, () =>
 			this.#saveMeasurements()
 		);
-		this.#fetchOpenMap = fetchOpenMap;
 		this.#streamChat = streamChat;
 		this.#history = history;
-		this.#saving = saving;
 		this.#onConversation = onConversation;
 	}
 
@@ -195,11 +169,7 @@ export class ChatStore {
 		if (!content || this.busy || this.locked) return;
 		this.notice = null;
 
-		this.#mode ??= this.#saving() ? 'saved' : 'anonymous';
-		const saved = this.#mode === 'saved';
-		const request: ChatRequest = saved
-			? { conversation_id: this.conversationId, message: content }
-			: { messages: toHistory(this.messages, content) };
+		const request: ChatRequest = { conversation_id: this.conversationId, message: content };
 
 		this.messages.push({ id: this.#nextId++, role: 'user', content });
 		this.messages.push({ id: this.#nextId++, role: 'assistant', content: '' });
@@ -271,33 +241,19 @@ export class ChatStore {
 
 	/**
 	 * "Ava katastriüksus" / "Ava kogu kinnistu" (spec 15 §5.5): put a unit or its property on
-	 * the map without the model. In the chat's mode, as a message: saved (logged in, the chat
-	 * saved or empty) stores it as a map note, and a new chat gets its ID as from the first
-	 * `conversation` event; anonymous keeps the note in the page only. The note joins the
-	 * messages, its events go to the map as an answer's would, and the map opens with the
+	 * the map without the model, stored as a map note: a new chat gets its ID as from the
+	 * first `conversation` event. The note joins the messages, its events go to the map as an answer's would, and the map opens with the
 	 * stands. Returns null when done, else the text to show (nothing changed).
 	 */
 	async openOnMap({ kind, cadastralId }: MapOpeningRequest): Promise<string | null> {
 		if (this.locked) return MSG_TRACK_LOCKED;
 		if (this.busy) return MSG_BUSY;
-		const mode = this.#mode ?? (this.#saving() ? 'saved' : 'anonymous');
 		const token = this.#openToken;
 		this.notice = null;
 		this.openingMap = true;
-		let opening: MapOpening;
-		let conversation: { id: string; title: string } | null = null;
+		let opening: Awaited<ReturnType<ChatHistoryApi['openMapInConversation']>>;
 		try {
-			if (mode === 'saved') {
-				const saved = await this.#history.openMapInConversation(
-					this.conversationId,
-					kind,
-					cadastralId
-				);
-				({ conversation } = saved);
-				opening = saved;
-			} else {
-				opening = await this.#fetchOpenMap(kind, cadastralId);
-			}
+			opening = await this.#history.openMapInConversation(this.conversationId, kind, cadastralId);
 		} catch (error) {
 			return errorMessage(error);
 		} finally {
@@ -307,8 +263,7 @@ export class ChatStore {
 		// its chat all the same, and shows when that chat is opened.)
 		if (token !== this.#openToken) return null;
 
-		this.#mode = mode;
-		if (conversation) this.#conversation(conversation.id, conversation.title);
+		this.#conversation(opening.conversation.id, opening.conversation.title);
 		const events = opening.events.flatMap((raw) => toMapEvent(raw) ?? []);
 		const sources = opening.citations.reduce<MessageSource[]>(
 			(all, { source, detail }) => addSource(all, source, detail),
@@ -318,7 +273,6 @@ export class ChatStore {
 			id: this.#nextId++,
 			role: 'map',
 			content: opening.title,
-			mapEvents: events,
 			sources: sources.length ? sources : undefined
 		});
 		for (const event of events) this.#applyMapEvent(event);
@@ -337,8 +291,8 @@ export class ChatStore {
 	}
 
 	/**
-	 * What to call this chat in the header: the saved title, else the first question (an
-	 * anonymous chat, or a saved one before the server has named it). Null for an empty chat.
+	 * What to call this chat in the header: the saved title, else the first question (before
+	 * the server has named it). Null for an empty chat.
 	 */
 	get title(): string | null {
 		if (this.#savedTitle !== null) return this.#savedTitle;
@@ -364,7 +318,7 @@ export class ChatStore {
 
 	/**
 	 * "Proovi uuesti": drop the failed question and answer, ask the same question again.
-	 * In a saved chat the server has stored them too: delete them there first, and if that
+	 * If the server has stored them too, delete them there first, and if that
 	 * fails, show why on the answer and send nothing.
 	 */
 	async retry(): Promise<void> {
@@ -406,7 +360,6 @@ export class ChatStore {
 		this.#clear();
 		const token = this.#openToken;
 		this.conversationId = id;
-		this.#mode = 'saved';
 		this.loading = true;
 		try {
 			const conversation = await this.#history.getConversation(id);
@@ -423,7 +376,6 @@ export class ChatStore {
 		} catch (error) {
 			if (token !== this.#openToken) return;
 			this.conversationId = null;
-			this.#mode = null;
 			throw error instanceof ApiError ? error : new ApiError(MSG_UNEXPECTED);
 		} finally {
 			if (token === this.#openToken) this.loading = false;
@@ -435,7 +387,6 @@ export class ChatStore {
 		if (this.locked) return;
 		this.#clear();
 		this.conversationId = null;
-		this.#mode = null;
 		this.loading = false;
 	}
 
@@ -451,11 +402,11 @@ export class ChatStore {
 
 	/**
 	 * The user changed the measurements, or an answer dropped them: save the map's set with
-	 * the conversation shown, if it is a saved one.
+	 * the conversation shown (a new chat has none yet).
 	 */
 	#saveMeasurements(): void {
 		const id = this.conversationId;
-		if (this.#mode !== 'saved' || id === null) return;
+		if (id === null) return;
 		const measurements = this.map.savedMeasurements();
 		this.#latestMeasurements.set(id, measurements);
 		if (measurements === null) return; // no scope: nothing was measured

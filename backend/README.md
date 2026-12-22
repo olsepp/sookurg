@@ -207,11 +207,6 @@ curl "http://localhost:8000/api/map/units-near?lon=24.494205&lat=58.209985"
 #      then those within 50 m by distance, at most 5; no geometry; [] when none
 # 422 "Asukoht ei ole Eestis." (also for a missing or non-numeric value),
 # 503 the cadastre did not respond
-curl http://localhost:8000/api/map/open/unit/21401:001:0123
-curl http://localhost:8000/api/map/open/property/21401:001:0123   # any unit of it
-# 200 {"events": [...], "title": "Kaardil: …", "citations": [{"source", "detail"}]}: the map
-#     events get_cadastral_unit / get_property would emit (scope ky:… / kinnistu:…); nothing
-#     is stored (a saved chat uses POST /api/conversations/open-map)
 # 422 invalid cadastral number, 404 no such unit or (property) a unit without a property
 # number, 503 the cadastre did not respond
 ```
@@ -250,7 +245,9 @@ or every mutating request gets this 403. curl sends no `Origin`, so the examples
 # -c saves the cookie, -b sends it
 curl -c jar -X POST http://localhost:8000/api/auth/register \
   -H "Content-Type: application/json" -d '{"email":"oliver@example.ee","password":"salasõna123"}'
-# 201 {"id", "email"}; 422 bad email or a password not 8–128 chars; 409 the email is taken
+# 201 {"id", "email"}; 422 bad email or a password not 8–128 chars; 403 the email is not in
+# ALLOWED_EMAILS; 409 the email is taken. The frontend has no register page: this is the way
+# to create an account (on Railway, against the frontend's domain).
 curl -c jar -X POST http://localhost:8000/api/auth/login \
   -H "Content-Type: application/json" -d '{"email":"oliver@example.ee","password":"salasõna123"}'
 # 200 {"id", "email"}; 401 "Vale e-post või parool." (the same for an unknown email)
@@ -292,27 +289,25 @@ curl -b jar -X POST http://localhost:8000/api/conversations/open-map \
   -H "Content-Type: application/json" \
   -d '{"conversation_id":null,"kind":"property","cadastral_id":"21401:001:0123"}'
 # 200 {"conversation": {"id", "title"}, "title", "events", "citations"}: opens the unit or its
-# property as GET /api/map/open/... does and stores it as a map note (role "map"); null starts
-# a chat named after the note. 404 another user's chat, 409 "Vestlust muudeti samal ajal.
-# Proovi uuesti.", and the open endpoints' 422 / 404 / 503 with nothing stored
+# property (the map events get_cadastral_unit / get_property would emit, scope ky:… /
+# kinnistu:…; cadastre only) and stores it as a map note (role "map"); null starts a chat
+# named after the note. 404 another user's chat, 409 "Vestlust muudeti samal ajal. Proovi
+# uuesti.", 422 a bad number, 404 an unknown unit or one without a property, 503 the cadastre
+# did not respond; nothing stored on an error
 ```
 
-### `POST /api/chat`: two shapes
+### `POST /api/chat`
 
-`ChatRequest` accepts exactly one of these (anything else is a 422). Both need a session:
-without one the answer is `401` before any model call.
+Every chat is saved. `ChatRequest` takes only the new message; the server loads and stores the
+history. Both keys are required (send `"conversation_id": null` to start a new conversation)
+and nothing else is accepted (else a 422). It needs a session: without one the answer is `401`
+before any model call.
 
 ```jsonc
-// Anonymous (still needs the session): the browser sends the whole text-only history;
-// nothing is stored.
-{ "messages": [ { "role": "user", "content": "Mis on eraldis?" } ] }
-
-// Saved (needs the session): only the new message; the server loads and stores the history.
-// Both keys are required: send "conversation_id": null to start a new conversation.
 { "conversation_id": "3f0c…" | null, "message": "Aga kvartal?" }
 ```
 
-In saved mode, 401, 404, 409 ("Selles vestluses on vastus juba pooleli.": another tab is
+401, 404, 409 ("Selles vestluses on vastus juba pooleli.": another tab is
 answering in it), 422 and 503 come back as plain responses before any streaming. The stream then
 starts with a `conversation` event, `{"id": "3f0c…", "title": "…"}`, also for an existing
 conversation, followed by the usual events.
@@ -326,8 +321,7 @@ curl -N -b jar -X POST http://localhost:8000/api/chat \
 
 1. It creates the conversation when the ID is `null`, titled from the message (at most 60
    chars, cut at a word boundary).
-2. It builds the model history from the stored rows (`history/rules.py:build_history`, the same
-   rules as the frontend's anonymous history).
+2. It builds the model history from the stored rows (`history/rules.py:build_history`).
 3. Before calling the model, it stores the user message and an assistant placeholder
    (`content=""`, `error="Vastus jäi pooleli."`).
 4. On `done`, it overwrites the placeholder with the text, sources, `stands_scope` (the scope of
@@ -427,7 +421,7 @@ one `map_stand` per request to the composition endpoint, and one `map_protection
 `map_property_protection` per request to the protection endpoints, and one `map_notifications` /
 `map_property_notifications` per request to the notification endpoints (both with
 `feature_count`). Also one
-`chat_request` per chat (`saved`, `conversation_id`, `message_count`); `auth_register`,
+`chat_request` per chat (`conversation_id`, `message_count`); `auth_register`,
 `auth_login` and `auth_logout` with `user_id` and the status (never the email or the password);
 one `db_unavailable` per request that couldn't reach Postgres; and `history_save_failed` /
 `history_save_skipped` when a saved answer couldn't be stored.

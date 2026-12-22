@@ -9,6 +9,7 @@
 	import ChatPanel from '#lib/components/ChatPanel.svelte';
 	import HistorySidebar from '#lib/components/HistorySidebar.svelte';
 	import { getAuth, getChat, getHistory } from '#lib/context.js';
+	import { MSG_UNAVAILABLE } from '#lib/auth/store.svelte.js';
 	import type { LayoutProps } from './$types';
 
 	// `/` and `/c/[id]` share this layout, so the chat (and the focus in its input) stays
@@ -18,6 +19,18 @@
 	const auth = getAuth();
 	const history = getHistory();
 	const chat = getChat();
+
+	// The chat needs a login: logged out, go to the login page. Nothing shows until we know
+	// who is logged in. With the backend down (`unavailable`) the chat shows, with a notice.
+	const allowed = $derived(auth.user !== null || auth.status === 'unavailable');
+	$effect(() => {
+		if (auth.status === 'ready' && auth.user === null) {
+			void goto(resolve('/login'), { replace: true });
+		}
+	});
+	$effect(() => {
+		if (auth.status === 'unavailable') untrack(() => (chat.notice = MSG_UNAVAILABLE));
+	});
 
 	/** Side by side from `lg` (Tailwind's 64rem); a drawer over the chat below that. */
 	const wide = new MediaQuery('min-width: 64rem');
@@ -95,7 +108,7 @@
 		await auth.logout();
 		history.reset();
 		chat.reset();
-		void goto(resolve('/(chat)'));
+		void goto(resolve('/login'));
 	}
 
 	function currentDeleted() {
@@ -130,72 +143,73 @@
 
 <svelte:window {onkeydown} />
 
-<div class="flex h-dvh min-h-0">
-	{#if sidebarShown}
-		{#if drawer}
-			<!-- Keyboard users close the drawer with Escape or its close button. -->
-			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-			<div
-				transition:backdropTransition
-				onclick={() => closeDrawer()}
-				class="fixed inset-0 z-30 bg-stone-950/40"
-			></div>
-		{/if}
-		<aside
-			id="history-sidebar"
-			{@attach focusDrawer}
-			transition:sidebarTransition
-			tabindex="-1"
-			role={drawer ? 'dialog' : undefined}
-			aria-modal={drawer ? 'true' : undefined}
-			aria-label="Vestlused"
-			class={[
-				'outline-none',
-				drawer
-					? 'fixed inset-y-0 left-0 z-40 w-[min(18rem,85vw)] shadow-2xl'
-					: 'w-72 shrink-0 overflow-hidden border-r border-stone-200'
-			]}
-		>
-			<!-- At its final width from the start, so the column's text doesn't reflow as it folds. -->
-			<div class="h-full w-[min(18rem,85vw)] lg:w-72">
-				<HistorySidebar
-					{history}
-					user={auth.user}
-					status={auth.status}
-					currentId={chat.conversationId}
-					locked={chat.locked}
-					onnewchat={newChat}
-					onselect={() => closeDrawer(false)}
-					onlogout={logout}
-					oncurrentdeleted={currentDeleted}
-					{drawer}
-					onclose={drawer ? () => closeDrawer() : toggleSidebar}
-				/>
-			</div>
-		</aside>
-	{/if}
-
-	<!-- While the drawer is open, the chat behind it can't be reached. -->
-	<div class="flex min-h-0 min-w-0 flex-1" inert={drawer && drawerOpen}>
-		<div class="h-full min-w-0 flex-1">
-			<ChatPanel>
-				{#snippet header()}
-					<ChatHeader
-						bind:toggleButton
-						{title}
-						{sidebarShown}
-						showToggle={drawer || !sidebarShown}
-						ontogglesidebar={toggleSidebar}
-						onnewchat={newChat}
+{#if allowed}
+	<div class="flex h-dvh min-h-0">
+		{#if sidebarShown}
+			{#if drawer}
+				<!-- Keyboard users close the drawer with Escape or its close button. -->
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<div
+					transition:backdropTransition
+					onclick={() => closeDrawer()}
+					class="fixed inset-0 z-30 bg-stone-950/40"
+				></div>
+			{/if}
+			<aside
+				id="history-sidebar"
+				{@attach focusDrawer}
+				transition:sidebarTransition
+				tabindex="-1"
+				role={drawer ? 'dialog' : undefined}
+				aria-modal={drawer ? 'true' : undefined}
+				aria-label="Vestlused"
+				class={[
+					'outline-none',
+					drawer
+						? 'fixed inset-y-0 left-0 z-40 w-[min(18rem,85vw)] shadow-2xl'
+						: 'w-72 shrink-0 overflow-hidden border-r border-stone-200'
+				]}
+			>
+				<!-- At its final width from the start, so the column's text doesn't reflow as it folds. -->
+				<div class="h-full w-[min(18rem,85vw)] lg:w-72">
+					<HistorySidebar
+						{history}
+						user={auth.user}
+						status={auth.status}
+						currentId={chat.conversationId}
 						locked={chat.locked}
-						canStartNew={chat.messages.length > 0 || chat.conversationId !== null}
-						showNewChat={drawer || !sidebarShown || auth.user === null}
-						showLogin={auth.status === 'ready' && auth.user === null}
+						onnewchat={newChat}
+						onselect={() => closeDrawer(false)}
+						onlogout={logout}
+						oncurrentdeleted={currentDeleted}
+						{drawer}
+						onclose={drawer ? () => closeDrawer() : toggleSidebar}
 					/>
-				{/snippet}
-			</ChatPanel>
+				</div>
+			</aside>
+		{/if}
+
+		<!-- While the drawer is open, the chat behind it can't be reached. -->
+		<div class="flex min-h-0 min-w-0 flex-1" inert={drawer && drawerOpen}>
+			<div class="h-full min-w-0 flex-1">
+				<ChatPanel>
+					{#snippet header()}
+						<ChatHeader
+							bind:toggleButton
+							{title}
+							{sidebarShown}
+							showToggle={drawer || !sidebarShown}
+							ontogglesidebar={toggleSidebar}
+							onnewchat={newChat}
+							locked={chat.locked}
+							canStartNew={chat.messages.length > 0 || chat.conversationId !== null}
+							showNewChat={drawer || !sidebarShown}
+						/>
+					{/snippet}
+				</ChatPanel>
+			</div>
 		</div>
 	</div>
-</div>
+{/if}
 
 {@render children()}

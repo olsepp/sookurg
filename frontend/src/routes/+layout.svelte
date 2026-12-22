@@ -20,7 +20,6 @@
 	const history = setHistory(new HistoryStore(undefined, { locked }));
 	const chat = setChat(
 		new ChatStore({
-			saving: () => auth.user !== null,
 			onConversation: (update) => {
 				history.upsert(update);
 				// A new chat got its ID: give it its URL without a reload. Only from `/`, so

@@ -102,8 +102,8 @@ a foreign `Origin` (403) on every mutating endpoint, including register and logi
 because the Vite proxy keeps the browser's `Host` — never add `changeOrigin` to the proxy.
 
 **Saved chats** (`app/history/`): `POST /api/chat` takes either `{messages}` (anonymous, nothing
-stored, unchanged) or `{conversation_id: uuid | null, message}` (saved; both keys required, needs a
-session). `history/turn.py` wraps `run_turn` (which stays DB-free): it stores the user message plus
+stored) or `{conversation_id: uuid | null, message}` (saved; both keys required). Both need a
+session (401 before any model call). `history/turn.py` wraps `run_turn` (which stays DB-free): it stores the user message plus
 an assistant placeholder up front, yields a `conversation` event (`{id, title}`) first, passes the
 agent events through while collecting them, and overwrites the placeholder on `done`, or with
 `stopped=true` (a shielded write) when the client aborts. `history/rules.py` has the pure

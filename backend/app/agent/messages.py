@@ -45,8 +45,9 @@ class ChatRequest(BaseModel):
     - anonymous: ``{"messages": [...]}``, the whole text-only history from the browser;
       nothing is stored;
     - saved: ``{"conversation_id": "<uuid>" | null, "message": "..."}``, only the new message;
-      the server loads the history and stores the turn (needs a session; ``null`` starts a
-      new conversation).
+      the server loads the history and stores the turn (``null`` starts a new conversation).
+
+    Both need a session (``api/chat.py``).
     """
 
     messages: list[ChatMessage] | None = None

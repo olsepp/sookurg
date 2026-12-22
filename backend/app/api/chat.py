@@ -1,7 +1,7 @@
 """POST /api/chat: validate the request, run one agent turn, stream events as SSE.
 
 Two request shapes (see ``ChatRequest``): anonymous (the browser sends the whole history,
-nothing is stored) and saved (the server loads and stores the history; needs a session).
+nothing is stored) and saved (the server loads and stores the history). Both need a session.
 Errors before the stream starts (401, 404, 409, 422, 503) are plain HTTP responses.
 """
 
@@ -54,11 +54,12 @@ async def chat(
     users: Annotated[UserRepo, Depends(get_user_repo)],
     conversations: Annotated[ConversationRepo, Depends(get_conversation_repo)],
 ) -> StreamingResponse:
+    # Every turn spends model tokens, so both shapes need a session, checked before anything
+    # else runs.
+    check_origin(request)
+    user = await get_current_user(await get_current_user_optional(request, users))
     if body.saved:
         assert body.message is not None  # checked by ChatRequest
-        check_origin(request)
-        # Looked up only here: the anonymous shape must keep working without the database.
-        user = await get_current_user(await get_current_user_optional(request, users))
         try:
             turn = await prepare_saved_turn(
                 user, body.conversation_id, body.message, conversations, settings

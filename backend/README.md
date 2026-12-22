@@ -227,9 +227,10 @@ HttpOnly cookie, `sookurg_session`, backed by the `sessions` table (only the SHA
 is stored; fixed lifetime `SESSION_TTL_DAYS`, `Secure` from `SESSION_COOKIE_SECURE`). Every error
 before streaming is JSON `{"detail": "<Estonian text>"}`. If Postgres is down, endpoints that need
 it answer `503 {"detail": "Andmebaas pole kättesaadav."}` and log one `db_unavailable` line; the
-app itself starts without the database, and the anonymous chat and the map endpoints keep working.
+app itself starts without the database, and the map endpoints keep working (the chat needs a
+session, so it answers 503 too).
 
-Mutating endpoints (the auth POSTs, conversation PATCH/DELETE, the saved chat) reject a request
+Mutating endpoints (the auth POSTs, conversation PATCH/DELETE, the chat) reject a request
 whose `Origin` header is present and differs from the request's own origin: `403 "Päring tuli
 võõralt lehelt."`. This also covers register and login (against login CSRF). The frontend's dev
 proxy keeps the browser's `Host`, which is what makes this pass, so don't add `changeOrigin`
@@ -291,10 +292,12 @@ curl -b jar -X POST http://localhost:8000/api/conversations/open-map \
 
 ### `POST /api/chat`: two shapes
 
-`ChatRequest` accepts exactly one of these (anything else is a 422):
+`ChatRequest` accepts exactly one of these (anything else is a 422). Both need a session:
+without one the answer is `401` before any model call.
 
 ```jsonc
-// Anonymous: the browser sends the whole text-only history; nothing is stored.
+// Anonymous (still needs the session): the browser sends the whole text-only history;
+// nothing is stored.
 { "messages": [ { "role": "user", "content": "Mis on eraldis?" } ] }
 
 // Saved (needs the session): only the new message; the server loads and stores the history.

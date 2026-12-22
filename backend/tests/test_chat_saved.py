@@ -70,11 +70,29 @@ def test_logged_in_user_with_the_anonymous_shape_stores_nothing(
     assert fake_db.conversations == {}
 
 
-def test_anonymous_shape_works_with_the_database_down(api: TestClient, fake_db: FakeDb) -> None:
-    log_in(api, fake_db)  # even with a session cookie, it is never looked up
+def test_anonymous_shape_with_the_database_down_is_503(api: TestClient, fake_db: FakeDb) -> None:
+    log_in(api, fake_db)  # the session must be checked, so it needs the database
     fake_db.down = True
     response = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
-    assert response.status_code == 200
+    assert response.status_code == 503
+
+
+def test_anonymous_shape_without_a_session_is_401(
+    api: TestClient, fake_db: FakeDb, fake_client: FakeClient
+) -> None:
+    response = api.post("/api/chat", json={"messages": [{"role": "user", "content": "Tere"}]})
+    assert (response.status_code, response.json()) == (401, {"detail": "Palun logi sisse."})
+    assert fake_client.messages.calls == []
+
+
+def test_anonymous_shape_from_a_foreign_origin_is_403(api: TestClient, fake_db: FakeDb) -> None:
+    log_in(api, fake_db)
+    response = api.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "Tere"}]},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
 
 
 # --- Errors before streaming ----------------------------------------------------------------

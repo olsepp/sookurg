@@ -15,9 +15,9 @@ the model.
 
 Users can create an account (email and password) and log in. A logged-in user's chats are saved
 in Postgres, turn by turn, with their sources lines and map: a sidebar lists them by date, and
-they can be reopened at `/c/<id>`, continued, renamed, searched and deleted. Without logging in
-the chat works as before, in memory only. If Postgres is down, the app still starts and the
-anonymous chat keeps working.
+they can be reopened at `/c/<id>`, continued, renamed, searched and deleted. Sending a
+message needs a login (every turn spends model tokens). If Postgres is down, the app still
+starts and the map endpoints keep working.
 
 | Folder | What |
 | --- | --- |

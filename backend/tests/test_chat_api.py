@@ -1,12 +1,19 @@
 import json
 
+import pytest
+
 from app.agent.events import MapEvent, SourceEvent
 from app.api.chat import to_sse
 from app.api.deps import get_anthropic_client, get_tool_deps
 from app.main import app
-from tests.conftest import load_fixture, text, tool_call
+from tests.conftest import load_fixture, log_in, text, tool_call
 
 ONE_MESSAGE = {"messages": [{"role": "user", "content": "Tere"}]}
+
+
+@pytest.fixture(autouse=True)
+def logged_in(api, fake_db) -> None:
+    log_in(api, fake_db)
 
 
 def test_chat_streams_sse(api) -> None:

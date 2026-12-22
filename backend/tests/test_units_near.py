@@ -14,7 +14,7 @@ from app.tools.geometry import distance_to_outline_m, point_in_outline
 from app.tools.protection import bbox_filter
 from app.tools.units import NEAR_LIMIT, units_near
 from app.tools.validation import normalize_position
-from tests.conftest import fixture_server, load_codes, load_fixture, make_wfs
+from tests.conftest import fixture_server, load_codes, load_fixture, log_in, make_wfs
 
 SAVED = load_fixture("kataster/ky_kehtiv_bbox_24.494205_58.209985.json")
 OUTLINES = {f["properties"]["tunnus"]: f["geometry"] for f in SAVED["features"]}
@@ -217,6 +217,13 @@ async def test_one_request_with_only_the_needed_fields(deps, wfs_requests) -> No
 
 
 # --- GET /api/map/units-near ----------------------------------------------------------------
+
+
+@pytest.fixture
+def api(api, fake_db):
+    """The map endpoints need a session: every test here is logged in."""
+    log_in(api, fake_db)
+    return api
 
 
 def test_units_near_endpoint(api, deps, app_logs) -> None:

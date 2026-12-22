@@ -1,4 +1,5 @@
-"""Map data the panel fetches itself, without a model call and without SSE.
+"""Map data the panel fetches itself, without a model call and without SSE. Every endpoint
+needs a session.
 
 - ``GET /api/map/stands/{cadastral_id}``: stand polygons for the "Eraldised" checkbox.
 - ``GET /api/map/property-stands/{cadastral_id}``: the same for a whole property, from any of
@@ -25,7 +26,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.agent.chat import map_event
-from app.api.deps import get_tool_deps
+from app.api.deps import get_current_user, get_tool_deps
 from app.tools import forest_stands, notifications, property_stands, protection, stand_composition
 from app.tools.base import ToolDeps, ToolOutput, utc_timestamp
 from app.tools.units import (
@@ -42,7 +43,8 @@ from app.tools.validation import normalize_id, normalize_position
 from app.wfs.client import WfsError
 
 log = logging.getLogger("app.api.map")
-router = APIRouter()
+# Every endpoint needs a session (401 "Palun logi sisse."): the app is for allowed users only.
+router = APIRouter(dependencies=[Depends(get_current_user)])
 
 MSG_INVALID_ID = "Vigane katastritunnus."
 MSG_INVALID_STAND = "Vigane eraldise nimi."

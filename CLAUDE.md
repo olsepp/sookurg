@@ -151,7 +151,8 @@ first-party, and Caddy keeps the browser's `Host` and the edge's `X-Forwarded-Pr
 `config.py` turns a host's `postgresql://` URL into `postgresql+asyncpg://`. Migrations run
 as the backend's pre-deploy command, never on start.
 
-**Map endpoints** (`api/map.py`) run the same tools directly, without a model call, sharing the WFS
+**Map endpoints** (`api/map.py`, all behind `get_current_user`) run the same tools directly,
+without a model call, sharing the WFS
 client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat. Spec 15 adds
 `GET /api/map/units-near?lon=&lat=` (the units containing the position or within 50 m, at most
 5, no geometry; one cadastre `BBOX` request, `units.py:units_near`; the position is never

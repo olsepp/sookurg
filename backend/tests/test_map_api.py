@@ -2,13 +2,48 @@ import httpx
 import pytest
 
 from app.api.deps import get_tool_deps
+from app.config import get_settings
 from app.main import app
 from app.tools import cadastral_unit, get_property
 from app.tools.base import ToolDeps
-from tests.conftest import fixture_server, is_eelis, is_teatis, load_codes, make_wfs
+from tests.conftest import fixture_server, is_eelis, is_teatis, load_codes, log_in, make_wfs
 
 STATE = "21401:001:0123"  # 255 stands
 NO_STANDS = "20301:001:0027"
+
+
+@pytest.fixture
+def api(api, fake_db):
+    """The map endpoints need a session: every test here is logged in."""
+    log_in(api, fake_db)
+    return api
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/api/map/stands/{STATE}",
+        f"/api/map/property-stands/{STATE}",
+        f"/api/map/stands/{STATE}/SJ286-14",
+        f"/api/map/protection/{STATE}",
+        f"/api/map/property-protection/{STATE}",
+        f"/api/map/notifications/{STATE}",
+        f"/api/map/property-notifications/{STATE}",
+        "/api/map/units-near?lon=24.494205&lat=58.209985",
+    ],
+)
+def test_logged_out_is_401_without_a_request(api, deps, wfs_requests, path) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    api.cookies.clear()
+    response = api.get(path)
+    assert (response.status_code, response.json()) == (401, {"detail": "Palun logi sisse."})
+    assert wfs_requests == []
+
+
+def test_a_user_no_longer_allowed_is_401(api, deps, monkeypatch) -> None:
+    app.dependency_overrides[get_tool_deps] = lambda: deps
+    monkeypatch.setattr(get_settings(), "allowed_emails", "teine@example.ee")
+    assert api.get(f"/api/map/stands/{STATE}").status_code == 401
 
 
 def stand_requests(requests: list[httpx.Request]) -> list[httpx.Request]:

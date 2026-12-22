@@ -16,10 +16,16 @@ API docs: http://localhost:8000/docs
 
 ## Try the chat endpoint
 
+The chat and the map endpoints need a session (else `401 "Palun logi sisse."`): log in once
+with an email in `ALLOWED_EMAILS` (see "Accounts and saved chats"), saving the cookie in
+`jar`, and pass `-b jar`.
+
 ```sh
-curl -N -X POST http://localhost:8000/api/chat \
+curl -c jar -X POST http://localhost:8000/api/auth/login \
+  -H "Content-Type: application/json" -d '{"email":"oliver@example.ee","password":"salasõna123"}'
+curl -N -b jar -X POST http://localhost:8000/api/chat \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"Mis on eraldis?"}]}'
+  -d '{"conversation_id":null,"message":"Mis on eraldis?"}'
 ```
 
 The response is a Server-Sent Events stream: `text` events (`{"delta": "..."}`), `status` events
@@ -28,8 +34,8 @@ tool run that found something to show (see below), a `source` event after each t
 found data (`{"source": "Keskkonnaagentuur, metsaregister", "detail": "inventeeritud 2012–2022"}`,
 for the sources line under the answer; right after that tool's `map` event), an optional `error`
 event (`{"message": "..."}`), and always a final `done` event. Try a parcel lookup with
-`"content": "Räägi katastriüksusest 21401:001:0123"`, or forest stands with
-`"content": "Millised eraldised on katastriüksusel 21401:001:0123?"`.
+`"message": "Räägi katastriüksusest 21401:001:0123"`, or forest stands with
+`"message": "Millised eraldised on katastriüksusel 21401:001:0123?"`.
 
 A `map` event carries geometry for the map panel; it goes to the browser only, never to the model:
 
@@ -61,7 +67,7 @@ can't be fetched, nothing goes on the map.
 The map's "Eraldised" checkbox gets the stand polygons without a model call:
 
 ```sh
-curl http://localhost:8000/api/map/stands/21401:001:0123
+curl -b jar http://localhost:8000/api/map/stands/21401:001:0123
 # 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if no stands>}
 # 422 invalid cadastral number, 503 the forest register did not respond
 ```
@@ -71,7 +77,7 @@ forest register is asked once whichever comes first. For a property, the checkbo
 stands of all its units, by any one unit's number (the panel uses the smallest):
 
 ```sh
-curl http://localhost:8000/api/map/property-stands/28401:001:0640
+curl -b jar http://localhost:8000/api/map/property-stands/28401:001:0640
 # 200 the same shape; each stand feature has its cadastral_id. A unit without a property
 #     gives its own stands.
 # 422 invalid cadastral number, 409 the property has more than MAX_PROPERTY_UNITS units,
@@ -81,7 +87,7 @@ curl http://localhost:8000/api/map/property-stands/28401:001:0640
 The map popup gets one stand's composition the same way, also without a model call:
 
 ```sh
-curl http://localhost:8000/api/map/stands/21401:001:0123/SJ286-14
+curl -b jar http://localhost:8000/api/map/stands/21401:001:0123/SJ286-14
 # 200 {"cadastral_id", "stand", "area_ha", "mean_age", "inventory_date", "storeys": [...]}
 # 422 invalid cadastral number or stand name, 404 no such stand, 409 several stands with
 # this name, 503 the forest register did not respond
@@ -136,8 +142,8 @@ never reports "nothing protected" because a layer was missing. See `docs/data-no
 - The map gets the layer from two endpoints, never as a `map` event:
 
 ```sh
-curl http://localhost:8000/api/map/protection/21401:001:0123
-curl http://localhost:8000/api/map/property-protection/28401:001:0640   # any unit of it
+curl -b jar http://localhost:8000/api/map/protection/21401:001:0123
+curl -b jar http://localhost:8000/api/map/property-protection/28401:001:0640   # any unit of it
 # 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if nothing within 500 m>}
 #     properties: kind, label, name, relation, distance_m, overlap_pct; code, manager, zone,
 #     protected_area, contract, habitat_type, zone_width_m, species_latin, taxon, observed,
@@ -179,8 +185,8 @@ fetched. See `docs/data-notes.md` §7.
 - The map gets the layer from two endpoints, never as a `map` event:
 
 ```sh
-curl http://localhost:8000/api/map/notifications/86301:004:0446
-curl http://localhost:8000/api/map/property-notifications/86301:004:0445   # any unit of it
+curl -b jar http://localhost:8000/api/map/notifications/86301:004:0446
+curl -b jar http://localhost:8000/api/map/property-notifications/86301:004:0445   # any unit of it
 # 200 {"cadastral_id": "...", "geojson": <FeatureCollection, empty if none>}
 #     properties: number, cadastral_id, filed_for (only when set), stand, work_type,
 #     work_code, group (clear_cut | regeneration | tending | other), area_ha, volume_m3,
@@ -201,7 +207,7 @@ unit or its property on the map without a model call. Only the cadastre is asked
 request around the point, see `docs/data-notes.md` §1.3). The position is never logged.
 
 ```sh
-curl "http://localhost:8000/api/map/units-near?lon=24.494205&lat=58.209985"
+curl -b jar "http://localhost:8000/api/map/units-near?lon=24.494205&lat=58.209985"
 # 200 {"units": [{"cadastral_id", "address", "place", "property_id", "area_ha", "inside",
 #      "distance_m"}], "fetched_at"}: the units containing the point (inside, 0 m) first,
 #      then those within 50 m by distance, at most 5; no geometry; [] when none
@@ -229,8 +235,8 @@ removing an email ends that user's sessions at once). Set it in `.env` for local
 Every error
 before streaming is JSON `{"detail": "<Estonian text>"}`. If Postgres is down, endpoints that need
 it answer `503 {"detail": "Andmebaas pole kättesaadav."}` and log one `db_unavailable` line; the
-app itself starts without the database, and the map endpoints keep working (the chat needs a
-session, so it answers 503 too).
+app itself starts without the database, but the chat and the map endpoints check the session,
+so they answer 503 too.
 
 Mutating endpoints (the auth POSTs, conversation PATCH/DELETE, the chat) reject a request
 whose `Origin` header is present and differs from the request's own origin: `403 "Päring tuli

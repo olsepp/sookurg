@@ -138,6 +138,16 @@ the last set per chat id, which `open()` restores in preference to the server's 
 set in the page wins). A live answer that switches the scope saves the empty set. A failed save
 sets `MapState.measurementsSaveError` (404 and 401 are ignored). Anonymous chats save nothing.
 
+**Production** (README "Deploy"): two services, each with its own `Dockerfile`. The frontend
+(`frontend/Dockerfile`) is built static (`adapter-static`, fallback `index.html`) and served
+by Caddy (`frontend/Caddyfile`), which also forwards `/api` to the backend over the host's
+private network (`BACKEND_URL`), so the browser sees one origin: the cookie stays
+first-party, and Caddy keeps the browser's `Host` and the edge's `X-Forwarded-Proto` for
+`check_origin` (uvicorn trusts them, `--forwarded-allow-ips '*'`). The backend
+(`backend/Dockerfile`) has no public domain and is the only service that reaches Postgres.
+`config.py` turns a host's `postgresql://` URL into `postgresql+asyncpg://`. Migrations run
+as the backend's pre-deploy command, never on start.
+
 **Map endpoints** (`api/map.py`) run the same tools directly, without a model call, sharing the WFS
 client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat. Spec 15 adds
 `GET /api/map/units-near?lon=&lat=` (the units containing the position or within 50 m, at most

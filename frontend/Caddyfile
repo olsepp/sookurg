@@ -1,0 +1,36 @@
+# The frontend service in production (see Dockerfile). The host's edge terminates TLS and
+# talks plain HTTP to Caddy on $PORT.
+{
+	admin off
+	auto_https off
+	servers {
+		# The edge is the only way in: keep the X-Forwarded-Proto (https) and -For it sends,
+		# so the backend sees the browser's scheme.
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+:{$PORT:8080} {
+	# The API, over the private network. Caddy keeps the browser's Host (check_origin compares
+	# it with Origin) and streams the SSE answers without buffering; a closed tab cancels the
+	# upstream request. Unknown /api paths get the backend's JSON 404, never the page.
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy {$BACKEND_URL}
+	}
+
+	# The app: a file if there is one, else index.html (routes such as /c/<id> are resolved in
+	# the browser).
+	handle {
+		root * /srv
+		encode zstd gzip
+		# Vite's hashed bundles never change; everything else is checked on every load, so a
+		# deploy shows at once.
+		@immutable path /_app/immutable/*
+		header @immutable Cache-Control "public, max-age=31536000, immutable"
+		@mutable not path /_app/immutable/*
+		header @mutable Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

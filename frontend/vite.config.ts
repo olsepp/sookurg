@@ -2,11 +2,12 @@ import basicSsl from '@vitejs/plugin-basic-ssl';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
-import adapter from '@sveltejs/adapter-auto';
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 
 // Where the FastAPI backend runs. The dev server forwards /api there, so the browser only
-// talks to one origin (no CORS). Docker will override this later.
+// talks to one origin (no CORS). Development only: in production Caddy does the same
+// (Caddyfile).
 const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:8000';
 
 // DEV_HTTPS=1 serves the dev server over HTTPS with a self-signed certificate on every network
@@ -46,10 +47,10 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 
-			// adapter-auto only supports some environments, see https://svelte.dev/docs/kit/adapter-auto for a list.
-			// If your environment is not supported, or you settled on a specific environment, switch out the adapter.
-			// See https://svelte.dev/docs/kit/adapters for more information about adapters.
-			adapter: adapter()
+			// A single-page app (SSR is off): `npm run build` writes static files to build/, and
+			// Caddy serves them in production (Dockerfile, Caddyfile), with index.html for every
+			// path that isn't a file. Nothing is prerendered, so index.html is free for that.
+			adapter: adapter({ fallback: 'index.html' })
 		})
 	],
 	test: {

@@ -77,6 +77,15 @@ class Settings(BaseSettings):
         # `ANTHROPIC_API_KEY=` (empty, as in .env.example) means "not configured".
         return None if isinstance(value, str) and not value.strip() else value
 
+    @field_validator("database_url")
+    @classmethod
+    def async_driver(cls, value: str) -> str:
+        # Hosts (Railway) give `postgresql://` or `postgres://`; SQLAlchemy needs the driver.
+        for scheme in ("postgresql://", "postgres://"):
+            if value.startswith(scheme):
+                return "postgresql+asyncpg://" + value.removeprefix(scheme)
+        return value
+
 
 @lru_cache
 def get_settings() -> Settings:

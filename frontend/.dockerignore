@@ -1,0 +1,7 @@
+# Never secrets or local builds in the image.
+.env
+.env.*
+node_modules
+.svelte-kit
+build
+test-results

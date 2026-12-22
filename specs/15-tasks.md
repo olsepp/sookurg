@@ -67,14 +67,12 @@
 
 ## Backend
 
-### T1: Check the cadastre's `BBOX` (§5.1) · _needs nothing_ · ✅ done
-
+### T1: Check the cadastre's `BBOX` (§5.1) · *needs nothing* · ✅ done
 > `BBOX(geom,…,'EPSG:4326')` works; the field is `geom`. A 100 m box answers in 0.1–0.4 s.
 > Touching units come whole, not clipped; feature `id`s are not stable (key by `tunnus`).
 > Fixtures: the corner of 21401:001:0123 at Võiste (7 units within 50 m) and an empty box in
 > Lake Peipus. The fake WFS answers cadastre `BBOX` from these and every other saved unit (a
 > unit saved with all its fields wins over the `BBOX` fixture's partial one).
-
 - Against the live service (by hand, `curl` or a short script; not a test): does
   `CQL_FILTER=BBOX(<field>,minLon,minLat,maxLon,maxLat,'EPSG:4326')` work on
   `kataster:ky_kehtiv`, and what is the geometry field called? Try `shape` and `geom`, and
@@ -92,8 +90,7 @@
 - **Tests:** a fake WFS test: a box around the fixture's spot gives its units, a box far away
   none.
 
-### T2: Units near a point (§5.1) · _needs T1_ · ✅ done
-
+### T2: Units near a point (§5.1) · *needs T1* · ✅ done
 > `to_local` and its constants moved from `protection.py` to `geometry.py` (shared);
 > `bbox_filter` takes the geometry field. `normalize_position` in `validation.py`; the
 > endpoint parses the raw strings itself, so a missing or non-numeric value gets the same
@@ -101,7 +98,6 @@
 > `inside` units read "0 m". **WFS down is 503 "Katastri teenus ei vastanud. Proovi hiljem
 > uuesti."**, as every other map endpoint (the spec's 502 and its text didn't match them).
 > The position is not logged. 36 new tests (backend: 954 passed, 18 Postgres skipped).
-
 - `tools/geometry.py`: `point_in_outline(point, geometry)` and
   `distance_to_outline_m(point, geometry)` (polygon and multipolygon, holes counted), in a
   local metric projection as the 5 m edge does. Reuse what is there.
@@ -119,8 +115,7 @@
   outside Estonia, `NaN`, a string, a missing parameter (422); the WFS down (502); the CQL
   string holds only numbers (inspect the fake WFS's recorded request).
 
-### T3: Opening without the model (§5.3) · _needs nothing_ · ✅ done
-
+### T3: Opening without the model (§5.3) · *needs nothing* · ✅ done
 > `units.py`: `unit_opening(feature, id)` / `property_opening(prop, boundary)` give a
 > `MapOpening` (updates, the cadastre's citation, the note's title); the tools use them, and
 > `open_unit` / `open_property` (raises `NoProperty`) serve the endpoints. `api/map.py`:
@@ -130,7 +125,6 @@
 > the cadastre's message, as in T2. A property's title: "Kaardil: kinnistu 641740 (Kõnnu · 3
 > katastriüksust)"; names joined with " / " as `mapTitle` does. 23 new tests (backend: 977
 > passed, 18 Postgres skipped); the tools' tests unchanged.
-
 - Factor the map part out of `get_cadastral_unit` and `get_property` into `units.py`, e.g.
   `unit_map_updates(cadastral_id, deps)` and `property_map_updates(cadastral_id, deps)`, each
   returning the `MapUpdate`s, citations and the map note's title text (§5.3). The tools call
@@ -144,8 +138,7 @@
   over the same fixtures); the title texts; the 404s, 422 and 502; the tools' existing tests
   still pass unchanged.
 
-### T4: Map notes in the database (§5.4) · _needs T3_ · ✅ done
-
+### T4: Map notes in the database (§5.4) · *needs T3* · ✅ done
 > Migration `c3a91f0d5e27` (up, down, up run on the dev and test databases). `append_map_note`
 > also takes `sources` (stored grouped like an answer's), so a reopened note shows its source
 > line; it returns None for another user's or a missing chat, and raises `TurnConflict` on a
@@ -157,11 +150,10 @@
 > state), not per message, so reopening never loads every note's geometry. Endpoint errors
 > pass through from T3 (422 / 404 / 503) with nothing stored. Also: a timing flake in
 > `test_tool_get_property.py` (nested `fetched_at` in two seconds) fixed.
-
 - Alembic migration: the `messages.role` check becomes `role IN ('user', 'assistant',
-'map')`; downgrade deletes `map` rows first, then restores the old check.
+  'map')`; downgrade deletes `map` rows first, then restores the old check.
 - `db/models.py`: the constraint. `db/repo.py`: `ConversationRepo.append_map_note(user_id,
-conversation_id | None, title, content, map_events) -> ConversationSummary`: creates the
+  conversation_id | None, title, content, map_events) -> ConversationSummary`: creates the
   conversation when `conversation_id` is None (title as given), else appends to the user's
   own (another user's or a missing one → not found, as the other methods), moves
   `updated_at`. In the Postgres repo and `tests/fakes.py` (`down`, the fake clock).
@@ -169,7 +161,7 @@ conversation_id | None, title, content, map_events) -> ConversationSummary`: cre
   row: search finds the note's text; `delete_last_turn` (used by retry) never deletes a map
   note.
 - `api/conversations.py`: `POST /api/conversations/open-map` (`{conversation_id, kind,
-cadastral_id}`, both of the first keys required as in `/api/chat`; session; `check_origin`)
+  cadastral_id}`, both of the first keys required as in `/api/chat`; session; `check_origin`)
   → runs T3's helpers, then `append_map_note`, → `{ conversation, events, citations }`. The
   title of a new chat is the note's text without "Kaardil: ".
 - **Tests:** repo contract (fakes and Postgres): new chat, existing chat, another user's →
@@ -178,8 +170,7 @@ cadastral_id}`, both of the first keys required as in `/api/chat`; session; `che
   passed through; `GET /api/conversations/{id}` returns the note (`role: "map"`, its text
   and events).
 
-### T5: Map notes in the history rules (§5.4, §9) · _needs T4_ · ✅ done
-
+### T5: Map notes in the history rules (§5.4, §9) · *needs T4* · ✅ done
 > `rules.py`: `_pairs` (a user row followed by its non-empty answer), `context_note` (the
 > newest note after the last pair **sent**: a note before a failed answer still counts, as
 > the model never saw it) and `map_note_context`: "(Kasutaja avas kaardil katastriüksuse
@@ -189,7 +180,6 @@ cadastral_id}`, both of the first keys required as in `/api/chat`; session; `che
 > plain. `turn.py` loads the history without map events as before, then only that one
 > note's events through a new repo method `get_message_map_events` (contract-tested).
 > `final_map_events` / `final_scope` take answers' and notes' events in row order.
-
 - `history/rules.py`:
   - `final_map_events` / `final_scope`: map rows' events count like an answer's, in row
     order;
@@ -212,37 +202,33 @@ cadastral_id}`, both of the first keys required as in `/api/chat`; session; `che
 
 ## Frontend: the pure pieces
 
-### T6: `track.ts` (§4.2, §7.2, §7.3) · _needs nothing_ · ✅ done
-
+### T6: `track.ts` (§4.2, §7.2, §7.3) · *needs nothing* · ✅ done
 > `Fix` lives here (pure), re-exported by `gps.svelte.ts`; also `UNDO_TRACK_MS` (10 s, for
 > T13). `addFix` returns the same array when a fix is too close (1 mm slack, so exactly 5 m
 > counts). `simplify` uses a stack, not recursion, and a local plane in metres on the same
 > Earth radius as `ol/sphere`. `simplifyTrack` always simplifies at 1 m first (as §7.3
 > says), and gives the ends and pinned points alone if even they exceed `maxPoints`, so T13
 > must cap pinned points with the two ends in mind. 20 tests.
-
 - `lib/map/track.ts` (new, pure): the constants of §4.2 and `BORDER_ASK_METERS = 15`;
   `usable(fix, now, maxAccuracy?)`; `TrackPoint = { point: LonLat; pinned: boolean; time:
-number }`; `addFix(track, fix, { manual })` (thinning by `TRACK_SPACING` from the last
+  number }`; `addFix(track, fix, { manual })` (thinning by `TRACK_SPACING` from the last
   point, manual always added and pinned); `trackLength(track)`; `simplify(points, toleranceM)`
   (Douglas–Peucker in metres; a local projection as `measure.ts` measures); `simplifyTrack(
-track, maxPoints)`: piece by piece between pinned points and the ends, tolerance from 1 m
+  track, maxPoints)`: piece by piece between pinned points and the ends, tolerance from 1 m
   doubling until ≤ `maxPoints`.
 - **Tests (`track.spec.ts`):** `usable` at 20 m / 20.1 m and 10 s / 10.1 s; thinning at 5 m
   and 4 m; a manual point always added and resets the spacing; `simplify` keeps the ends,
   removes a straight line's middle, keeps a corner; `simplifyTrack` of a 5000-point zigzag
   reaches ≤ 100; pinned points survive any tolerance; the length.
 
-### T7: `ScreenLock` (§4.3) · _needs nothing_ · ✅ done
-
+### T7: `ScreenLock` (§4.3) · *needs nothing* · ✅ done
 > `nosleep.js` 0.12.0: MIT, ships its own types. **Limit:** it uses `navigator.wakeLock`
 > itself whenever that exists and plays its video only when the API is missing, so the
-> fallback after a _refused_ native request asks the native API again and usually ends in
+> fallback after a *refused* native request asks the native API again and usually ends in
 > `'none'`. `createScreenLock(deps)` returns the `ScreenLock`; it has an `onchange` callback
 > (the tracker mirrors `kind` into its state). On becoming visible it asks again for a
 > dropped native lock and restarts the fallback's video. A request still in flight when
 > `release()` comes lets go of what it gets. 14 tests.
-
 - `npm install nosleep.js` (check the licence is MIT and that it has types, else a small
   `.d.ts`).
 - `lib/map/wake.ts` (new): `ScreenLock` as in §4.3: native first, `nosleep.js` (lazy import)
@@ -253,8 +239,7 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
   when `request` rejects; `none` when both fail; re-acquired after the page is hidden and
   visible again, not after `release()`; `release()` for each kind.
 
-### T8: `GpsTracker` (§4.1) · _needs T7_ · ✅ done
-
+### T8: `GpsTracker` (§4.1) · *needs T7* · ✅ done
 > The test is `gps.spec.ts`, not `gps.svelte.spec.ts`: that name runs in the browser project
 > here; node specs of `.svelte.ts` modules are `*.spec.ts` (as `state.spec.ts`). Extras:
 > `supported`, `secure`, `wants(reason)`, `active`, `stop()`, `screenLock` (the lock's kind,
@@ -264,7 +249,6 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 > (frontend: 602 passed).
 > Running vitest from Git Bash fails with `vite_ssr_environment_not_runnable` (the cwd's
 > drive letter is `c:`, Vite loads twice as `c:` and `C:`); run it from a `C:\` path.
-
 - `lib/map/gps.svelte.ts` (new): the class of §4.1 with `want(reason, on)`; watches while any
   reason wants it; the statuses; holds the `ScreenLock` while `'map'` or `'measure'` wants
   it. Geolocation, `isSecureContext`, the screen lock and the clock injectable.
@@ -277,8 +261,7 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 
 ## Frontend: opening the map
 
-### T9: The API calls and the `map` role (§5.2–§5.4) · _needs T2, T3, T5_ · ✅ done
-
+### T9: The API calls and the `map` role (§5.2–§5.4) · *needs T2, T3, T5* · ✅ done
 > **Backend addition:** `POST /api/conversations/open-map` also returns `title`, the note's
 > text (the spec's answer had only the chat's title, which the page can't show as the note),
 > so it is the `GET`'s answer plus `conversation`. `MessageRole` and `OpenKind` /
@@ -290,7 +273,6 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 > every user message of an anonymous history). `fetchUnitsNear` sends 6 decimals. A map
 > message still renders as an answer bubble until T10. 22 new frontend tests (624 passed);
 > backend 1014 passed, 25 Postgres skipped.
-
 - `lib/chat/types.ts`: `role: 'user' | 'assistant' | 'map'`; a map message has `content`
   (the note's text), its map events and citations.
 - `lib/map/api.ts`: `fetchUnitsNear(point)`, `fetchOpenMap(kind, cadastralId)`.
@@ -303,8 +285,7 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
   `detail`); `toHistory` cases matching T5's `build_history` ones; `open()` of a chat with a
   map note replays its events.
 
-### T10: `ChatStore.openOnMap` and the map note line (§5.4, §5.5) · _needs T9_ · ✅ done
-
+### T10: `ChatStore.openOnMap` and the map note line (§5.4, §5.5) · *needs T9* · ✅ done
 > `openOnMap` returns null when done, else the text to show: the `ApiError`'s detail, or
 > `MSG_BUSY` "Oota, kuni vastus on valmis." while an answer streams or a chat is being
 > opened. New `openingMap` state; `send()` and `canRetry` wait while it is set. A new chat's
@@ -319,7 +300,6 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 > `Message.svelte`: the note is a grey button line with a map icon (opens the panel) and
 > the sources line under it (a snippet shared with answers). The stands' load then zooms
 > to the stands, which lie inside the outlines. 11 new tests (frontend: 635 passed).
-
 - `ChatStore.openOnMap({ kind, cadastralId })` as in §5.5: the mode (saved: the `POST`, a new
   chat `goto`s `/c/<id>` as the first `conversation` event does; anonymous: the `GET`), the
   note added to `messages`, the events applied (`apply`), the scope switch saving the empty
@@ -332,8 +312,7 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
   empty set, an error changes nothing, refused while streaming. `Message.svelte.spec.ts`:
   the note line and its click.
 
-### T11: "Kus ma olen?" (§5.2) · _needs T8, T10_ · ✅ done
-
+### T11: "Kus ma olen?" (§5.2) · *needs T8, T10* · ✅ done
 > The lookup's logic is a runes class, `LocateLookup` in `lib/map/locate.svelte.ts`;
 > `LocateButton` renders it and passes the tracker's fixes and status on in one effect. The
 > 15 s wait is an injectable `schedule` (a prop), not fake timers: `expect.element` polls with
@@ -344,7 +323,6 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 > "Oota, kuni vastus on valmis."). Privacy line key `sookurg.locatePrivacySeen`. `ChatPanel`
 > creates the tracker and stops it on unmount; `MapPanel` gets it in T12. Not checked in a
 > real browser yet. 18 tests (frontend: 653 passed).
-
 - `ChatPanel.svelte` creates the `GpsTracker` (as it creates `MapSplit`) and passes it to
   `ChatInput`'s actions and to `MapPanel`.
 - `LocateButton.svelte` (new; props: the tracker, `ChatStore`, `fetchUnitsNear`): the button
@@ -357,8 +335,7 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 - **Tests (`LocateButton.svelte.spec.ts`):** the cases of spec §11 for it, with a fake
   tracker (fixes pushed by the test) and a fake fetcher; fake timers for the 15 s.
 
-### T12: The position on the map (§8) · _needs T8, T11_ · ✅ done
-
+### T12: The position on the map (§8) · *needs T8, T11* · ✅ done
 > `GpsTracker.mapClosed()` / `mapOpened()`: the panel calls them as it unmounts and mounts
 > (`'map'` and `'measure'` off; `'map'` back on once if it was). `MapPanel` takes `gps` as an
 > optional prop (no dot, no button without it, so older tests are unchanged). The dot shows
@@ -374,7 +351,6 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 > `false`, or handle drags break). `LocateLookup.openSelected` turns `'map'` on in the tap,
 > before the request, and off again if the opening fails. The zoom bar is now under the
 > button in one top-right column. 9 new tests (frontend: 660 passed).
-
 - `MapPanel`: the position layer (dot and accuracy circle, grey when not usable), following
   (centre on each fix until the user pans; zoom ≥ 17 on the first fix, except after an
   opening, which fits the scope), and "Minu asukoht" (`aria-pressed`, `want('map', …)`,
@@ -388,8 +364,7 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 
 ## Frontend: measuring on foot
 
-### T13: GPS and the track in `MapState` (§6.1, §7.2, §7.3) · _needs T6_ · ✅ done
-
+### T13: GPS and the track in `MapState` (§6.1, §7.2, §7.3) · *needs T6* · ✅ done
 > `startTrack(point)` and `addTrackFix(point, { manual })` take a point, not a fix: the
 > caller checks `usable`, and the times come from `MapState`'s clock (the one notes use).
 > New getters `canStartTrack`, `canPinTrackPoint`, `trackFull`. "Alusta" on a line being
@@ -402,7 +377,6 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 > fixes are ignored. Undo can empty the track; recording goes on and the next fix starts it
 > again. The track's points can't be dragged while recording. "Eemalda kõik" drops a track
 > as it drops the line being drawn. 15 tests (frontend: 675 passed).
-
 - `MapState`: `gpsMode`, `gpsTrack` (kept through `clear()` and scope switches, like
   `snapping`); `track: readonly TrackPoint[]`, `recording`, `paused`; `startTrack(fix)`,
   `addTrackFix(point, { manual })`, `pauseTrack()`, `resumeTrack()`; `undoLinePoint()` in a
@@ -416,10 +390,9 @@ track, maxPoints)`: piece by piece between pinned points and the ends, tolerance
 - **Tests (`state.spec.ts`):** the `state.spec.ts` items of spec §11 for the track (not the
   border question, not the lock).
 
-### T14: The border question (§7.6) · _needs T13_ · ✅ done
-
+### T14: The border question (§7.6) · *needs T13* · ✅ done
 > **The panel passes a finder, not the candidates:** `MapState.setBorderFinder(point =>
-candidates)` (T15 sets it on mount, null on unmount), so "Lõpeta", Enter, a click on the
+> candidates)` (T15 sets it on mount, null on unmount), so "Lõpeta", Enter, a click on the
 > last point and T16's "Lõpeta rada" need no extra argument. A GPS point is marked by the
 > caller: `addLinePoint(p, { gps: true })`, `addAreaPoint(p, [], [], { gps: true })`;
 > `startTrack` is always GPS; `addTrackFix(p, { gps })` is GPS unless a map click. `MapState`
@@ -435,7 +408,6 @@ candidates)` (T15 sets it on mount, null on unmount), so "Lõpeta", Enter, a cli
 > area's start that would make its sides cross returns `'sides'` and keeps the corner.
 > `answerBorder` returns `true | AreaRefusal`. Escape with a question open is T15's (the
 > panel's key order). 22 tests (frontend: 697 passed).
-
 - `MapState`: `borderQuestion`, `chooseBorder(key)`, `answerBorder(onBorder)`, and the hooks
   where it is asked (§7.6's table): the first point of each tool, the end of a line (on
   "Lõpeta" / Enter / a straight line's second point), an area's corner near an outline its
@@ -448,8 +420,7 @@ candidates)` (T15 sets it on mount, null on unmount), so "Lõpeta", Enter, a cli
 - Name the type `BorderCandidate` (`BorderOption` is taken).
 - **Tests (`state.spec.ts`):** the "border question" items of spec §11.
 
-### T15: `GpsControls` and the panel wiring (§6, §7.1, §7.2, §7.6) · _needs T12, T13, T14_ · ✅ done
-
+### T15: `GpsControls` and the panel wiring (§6, §7.1, §7.2, §7.6) · *needs T12, T13, T14* · ✅ done
 > `GpsControls` props: the tracker, `MapState`, `ontap(point)` (the panel's `tapAt`, the
 > click path with `gps: true` and no snapping), `onanswer(result)` (an area's refusal for
 > the box's line) and an injectable `now`. "GPS" also turns the dot on (`want('map')`, §8),
@@ -466,14 +437,13 @@ candidates)` (T15 sets it on mount, null on unmount), so "Lõpeta", Enter, a cli
 > ring (`motion-safe:animate-ping`) where "Pane piirile" would put the point, a small dot
 > at the GPS point. Escape closes an open question before dropping the line. "Alusta" is
 > not yet disabled while an answer streams (T16). 15 tests (frontend: 712 passed).
-
 - `GpsControls.svelte` (new; props: the tracker, `MapState`, callbacks for a tap point and
   the candidates): the "GPS" toggle, the status lines of §6.2 (and the screen lock's grey
   line), "Punktid" | "Rada" in the multi-point line tool, the large "Lisa punkt siia",
   "Alusta" / "Peata" / "Jätka" / "Lõpeta" in a track, and the border question (list, choice,
   "Pane piirile", "Jäta siia", "Tagasi").
 - `MapPanel`: renders it in the "Mõõtmine" box; `gps.want('measure', gpsMode && a measuring
-tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but not
+  tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but not
   silently snapped: the border question instead, T14); each usable fix while recording goes
   to `addTrackFix`; the pulsing ring on the point a question is about; the candidates found
   with the panel's outlines (`outlinesNear` in metres).
@@ -481,8 +451,7 @@ tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but 
   fake fix adds a point at the fix; near an outline it asks, and "Pane piirile" puts it on
   the outline.
 
-### T16: Locked while a track records (§7.4) · _needs T15_ · ✅ done
-
+### T16: Locked while a track records (§7.4) · *needs T15* · ✅ done
 > **The tool switch confirm lives in `MapState`**, so the end question can finish it:
 > `chooseTool(tool)` / `chooseLineTool(tool)` only set `toolSwitch` while recording (the
 > panel calls them); `finishTrackAndSwitch()` ("Lõpeta rada", disabled while the track has
@@ -503,7 +472,6 @@ tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but 
 > open "Kus ma olen?" box closes when the lock starts. The `(chat)` layout's handlers
 > check the lock too. New `ChatInput.svelte.spec.ts` and `ChatHeader.svelte.spec.ts`
 > (nothing rendered them before). 21 tests (frontend: 733 passed).
-
 - `ChatStore.locked` (reads `map.recording`).
 - Layer 1: every control of §7.4's table disabled with its title; the sidebar closes when
   the lock starts; the chat input's placeholder.
@@ -520,8 +488,7 @@ tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but 
 
 ## Finishing
 
-### T17: HTTPS for the dev server (§10) · _needs T16_ · ✅ done
-
+### T17: HTTPS for the dev server (§10) · *needs T16* · ✅ done
 > **The proxy also sends `X-Forwarded-Proto` (`xfwd: true`)**, which the spec didn't foresee:
 > `check_origin` compares `Origin` with the backend's own scheme and `Host`, and the proxy
 > talks plain HTTP to the backend, so over HTTPS every login and chat would get 403.
@@ -530,14 +497,12 @@ tool)`; "Lisa punkt siia" runs the same path as a click at the fix's point (but 
 > page loads, a login with the right origin reaches the backend (401 for a wrong password),
 > a foreign origin still gets 403. **Not checked from a real phone** (login, chat, the map):
 > that goes into the T18 checklist. The frontend README replaces the `sv` template.
-
 - `vite.config.ts`: `@vitejs/plugin-basic-ssl` and `server.host` only with `DEV_HTTPS=1`.
   Check from a phone (or a second device) that login, chat and the map work over it
   (`check_origin`). The frontend README: the command and the certificate warning.
 - **Tests:** the existing suites pass.
 
-### T18: Docs and the full check (§11) · _needs all_
-
+### T18: Docs and the full check (§11) · *needs all*
 - Docs of spec §11: `docs/data-notes.md` (done in T1, check it), CLAUDE.md ("Map endpoints",
   "Saved chats" with map notes, "Frontend state" with `GpsTracker`, GPS mode, the lock,
   `openOnMap`), the backend README's endpoint list if it has one, the frontend README,

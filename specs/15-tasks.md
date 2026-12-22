@@ -502,7 +502,56 @@
   (`check_origin`). The frontend README: the command and the certificate warning.
 - **Tests:** the existing suites pass.
 
-### T18: Docs and the full check (§11) · *needs all*
+### T18: Docs and the full check (§11) · *needs all* · ✅ done (outdoor run left for the user)
+> **Docs:** CLAUDE.md ("Map endpoints", "Map notes" under "Saved chats", a "GPS" paragraph
+> in "Frontend state" with the lock, `MAX_NOTES` and `mapNoteContext` among the cross-app
+> constants); the backend README (`units-near`, `open/…`, `open-map`, the HTTPS / proxy
+> note for `check_origin`); `future-ideas.md` idea 1 marked done (only that part committed;
+> the user's own change in idea 4 left uncommitted). Fixed on the way: CLAUDE.md and the
+> backend README still said measurements version 2 / 1; `PUT` takes version 3 (spec 14).
+> `data-notes.md` §1.3 checked, unchanged.
+> **Full check:** backend 1014 passed, 25 skipped; with `TEST_DATABASE_URL` 1039 passed;
+> ruff clean. Frontend: check and lint clean, 733 passed. `track.spec.ts`'s 5000-point
+> zigzag takes ~4 s alone and can pass the 5 s limit under load (it failed once in T17);
+> `simplifyTrack` runs only on "Lõpeta", and a real walk has a few hundred points, so it was
+> left as is.
+> **Desktop run** (Playwright Chromium with a faked location, anonymous, live cadastre):
+> "Kus ma olen?" at Võiste found 84801:005:0090 inside and four units within 30 m with
+> distances and the privacy line; "Ava kogu kinnistu" opened the property's 2 units with the
+> dot and the note "Kaardil: kinnistu 19996850 (…)" and its source line. Murdjoon → GPS →
+> Rada → Alusta: the banner, the start question at the corner, chat input and closing the
+> panel disabled, the sidebar folded; a reload gave the browser's `beforeunload` prompt
+> and, dismissed, kept recording. 70 m, pause, 35 m aside, resume, 35 m, "Lõpeta": 134 m in
+> three segments (70 + 36 + 28), no zigzag over the pause; everything enabled again. A
+> fake fix that isn't repeated turns the dot grey after 10 s (`MAX_FIX_AGE`); a phone keeps
+> sending fixes. Not run on the desktop: the logged-in path (saved note, reopening).
+>
+> **Outdoor checklist for the user** (a phone, over `DEV_HTTPS=1` or the deployed app; log
+> in for the saved-chat items):
+> 1. The page opens over HTTPS; logging in and a chat question work (no "Päring tuli
+>    võõralt lehelt."); the map loads.
+> 2. "Kus ma olen?" inside a unit: the right unit; "Ava kogu kinnistu" opens it at once with
+>    its units, stands and your dot; the chat shows the "Kaardil: …" line.
+> 3. Ask "Mis puuliigid siin kasvavad?": the answer is about that property.
+> 4. Near a boundary: both units listed, distances sensible.
+> 5. Walk a ~100 m track along a road of known length (Murdjoon → GPS → Rada → Alusta);
+>    compare the length.
+> 6. Pause, walk aside, resume: one straight segment over the paused part, no zigzag.
+> 7. While recording: the map can't be closed, the history can't be opened, the back button
+>    and a reload are stopped (the browser asks); after "Lõpeta" all work again.
+> 8. Walk an area with "Lisa punkt siia" taps and close it; walk a border area across a
+>    stand and pick a side.
+> 9. Start a track 5–10 m from a stand's edge: the question comes, "Pane piirile" moves the
+>    first point onto the edge. At the end, "Jäta siia" keeps the GPS point. Next to a unit
+>    corner, "Pane piirile" puts the point on the corner (**is 5 m the right corner
+>    radius?**).
+> 10. Add points by hand at two corners during a track: both are in the finished line.
+> 11. **The screen stays on** (Android and iPhone; does `nosleep.js` work where the Wake
+>     Lock API doesn't?). Lock it anyway for a minute, unlock: one straight segment.
+> 12. Note the accuracy shown under trees: **is the 20 m limit for points too strict**
+>     (points refused) or right? Is 50 m right for "Kus ma olen?"?
+> 13. Reload the saved chat: the map note, the lines and areas are back.
+> 14. Deny the location permission: the message shows and nothing breaks.
 - Docs of spec §11: `docs/data-notes.md` (done in T1, check it), CLAUDE.md ("Map endpoints",
   "Saved chats" with map notes, "Frontend state" with `GpsTracker`, GPS mode, the lock,
   `openOnMap`), the backend README's endpoint list if it has one, the frontend README,

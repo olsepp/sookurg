@@ -112,12 +112,22 @@ state a reopened chat replays, following the scope rule). `messages.stands_scope
 of an answer's `stands` event, so its stand names link to the map only while the map shows that
 scope. Conversations API: `api/conversations.py`.
 
+**Map notes** (spec 15): opening a unit or property on the map without the model ("Kus ma
+olen?") is kept in a saved chat as a message with role `map` ("Kaardil: …", its map events and
+source line), stored by `POST /api/conversations/open-map` (`append_map_note`; a null
+`conversation_id` starts a chat). Notes count in `final_map_events` / `final_scope` in row
+order with the answers, and `build_history` skips them, except that the newest note after the
+last pair the model saw (a user message and its non-empty answer) becomes a context line ("(Kasutaja avas kaardil …)") in front of the new
+message (`map_note_context`, mirrored by the frontend's `lib/chat/history.ts`). The model
+never sees coordinates. `delete_last_turn` never deletes a note.
+
 **Saved measurements** (spec 11): a saved chat's finished lines and areas live in
 `conversations.measurements` (JSONB, NULL for none), one versioned object tied to the map scope
-they were measured in (`lib/map/saved.ts`, validated by `history/measurements.py`). Version 2
-(spec 12) stores each line as its points; `PUT` accepts version 2 only, but chats saved before
-keep their version 1 object (lines as `from`/`to`), which `GET` returns unchanged and
-`fromSaved` still reads. Only the
+they were measured in (`lib/map/saved.ts`, validated by `history/measurements.py`). Version 3
+(spec 14) stores each line as its points and adds the map notes; `PUT` accepts version 3 only,
+but chats saved before keep their version 1 (lines as `from`/`to`) or 2 (no notes) object,
+which `GET` returns unchanged and `fromSaved` still reads. Lines finished from a GPS track are
+ordinary lines. Only the
 geometry is stored; lengths and areas are measured again on restore. `PUT
 /api/conversations/{id}/measurements` replaces them (empty → NULL) and doesn't touch `updated_at`.
 `GET /api/conversations/{id}` returns them only when their scope equals the chat's final map scope
@@ -129,7 +139,13 @@ set in the page wins). A live answer that switches the scope saves the empty set
 sets `MapState.measurementsSaveError` (404 and 401 are ignored). Anonymous chats save nothing.
 
 **Map endpoints** (`api/map.py`) run the same tools directly, without a model call, sharing the WFS
-client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat.
+client and its TTL cache (`wfs/cache.py`, keyed by full URL) with the chat. Spec 15 adds
+`GET /api/map/units-near?lon=&lat=` (the units containing the position or within 50 m, at most
+5, no geometry; one cadastre `BBOX` request, `units.py:units_near`; the position is never
+logged) and `GET /api/map/open/{unit,property}/{cadastral_id}` (the map events
+`get_cadastral_unit` / `get_property` would emit, the note's text and the citation, without
+the model; cadastre only, no EELIS or notifications; nothing stored: an anonymous chat keeps
+the note in the page).
 
 **Code lists** (`codes.py`): forest register `kl_*` lists loaded at startup; if the service is down the
 app still starts and tools retry the load lazily (raw codes shown meanwhile). Call
@@ -151,7 +167,30 @@ snaps the points, as only it has the features) that it feeds `map` events via `a
 `user`, `status` unknown/ready/unavailable) and `lib/history/store.svelte.ts` (`HistoryStore`: the
 sidebar list, search, optimistic rename/delete). `ChatPanel` owns a `lib/map/split.svelte.ts`
 (`MapSplit`: the map's width beside the chat, dragged with the panel's left-edge handle, kept
-as a share of the row in `localStorage`). The root `+layout.svelte` creates one of each and
+as a share of the row in `localStorage`).
+
+**GPS** (spec 15): `ChatPanel` owns a `lib/map/gps.svelte.ts` (`GpsTracker`: one
+`watchPosition` while any reason wants it, `'lookup'`, `'map'` or `'measure'`; the status,
+`insecure` outside a secure context; the screen kept on for `'map'` / `'measure'` through
+`lib/map/wake.ts`, the Wake Lock API with `nosleep.js` as fallback) and passes it to
+`LocateButton` ("Kus ma olen?", logic in `lib/map/locate.svelte.ts`: `LocateLookup`) and
+`MapPanel` (the position dot, "Minu asukoht", `GpsControls`). The tracker knows nothing of
+the map: the panel passes its fixes on. `ChatStore.openOnMap({ kind, cadastralId })` opens a
+unit or property without the model (a map note, see "Saved chats"). In `MapState`, GPS mode
+(`gpsMode`; `gpsTrack` for the multi-point line's "Rada") makes the measuring tools take
+points at the position as well as from clicks: a tap point, or a track recorded while walking
+(pure helpers in `lib/map/track.ts`: spacing, `simplifyTrack` down to `MAX_LINE_POINTS` on
+"Lõpeta", pinned hand-added points kept). A GPS start or end point near an outline asks
+whether to put it on the border (`borderQuestion`; the panel sets the finder). **The lock:**
+while a track records or is paused (`MapState.recording`), `ChatStore.locked` is true: the
+store methods that could switch the map or leave the chat do nothing, `HistoryStore` and
+`AuthStore` (option `{ locked }`) refuse, the controls are disabled with
+`MSG_TRACK_LOCKED`, a tool switch asks first (`toolSwitch`), and the root layout's
+`beforeNavigate` cancels (which also shows the browser's prompt for a reload or closing the
+tab). Escape never drops a recording track. The dev server serves HTTPS for a phone with
+`DEV_HTTPS=1` (frontend README).
+
+The root `+layout.svelte` creates one of each store and
 provides them via `createContext` (`lib/context.ts`: `getChat`/`getAuth`/`getHistory`), so they
 survive navigation. SSR is off (`routes/+layout.ts`). Components only render. Large GeoJSON uses
 `$state.raw`. `lib/chat/api.ts` + `sse.ts` read the SSE stream via `fetch` (not `EventSource`) and
@@ -170,8 +209,10 @@ include the group: `resolve('/(chat)')`, `resolve('/(chat)/c/[id]', { id })`. Pl
 
 **Cross-app constants** that must stay in sync: `MAX_HISTORY_MESSAGES`/`MAX_INPUT_CHARS` in
 `lib/chat/history.ts` mirror backend `CHAT_MAX_MESSAGES`/`CHAT_MAX_MESSAGE_CHARS` (`config.py`);
-`MAX_MEASUREMENTS`/`MAX_AREAS`/`MAX_LINE_POINTS` in `lib/map/measure.ts` mirror
-`MAX_LINES`/`MAX_AREAS`/`MAX_LINE_POINTS` in `history/measurements.py`.
+`MAX_MEASUREMENTS`/`MAX_AREAS`/`MAX_LINE_POINTS` in `lib/map/measure.ts` and `MAX_NOTES` in
+`lib/map/notes.ts` mirror `MAX_LINES`/`MAX_AREAS`/`MAX_LINE_POINTS`/`MAX_NOTES` in
+`history/measurements.py`; the map note's context line in `lib/chat/history.ts`
+(`mapNoteContext`) mirrors `history/rules.py:map_note_context`.
 
 ## Testing
 

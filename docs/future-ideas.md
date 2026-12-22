@@ -4,6 +4,16 @@ Ideas for later. Not specs yet: each becomes a numbered spec in `specs/` when we
 
 ## 1. Measuring on foot with GPS
 
+> **Done in [spec 15](../specs/15-gps-measuring.md):** a GPS mode for the measuring tools
+> (a point at the position on a tap, or a track recorded while walking for the multi-point
+> line, with pause and resume, thinned and simplified), the position and its accuracy on the
+> map, the screen kept on, a question whether a start or end point near a border goes onto
+> it, and "Kus ma olen?", which opens the unit or property where the phone is. While a track
+> records, the app stays on the map. Still ideas: **tracking in the background** (screen off
+> or another app in front; the track now gets a straight segment over the gap), **switching
+> the unit automatically** when walking into the next one, **notes at the position** ("Lisa
+> märge siia", idea 3) and **areas by track** (an area is walked with taps).
+
 A forest owner walks their land with a phone and the app measures from the phone's GPS
 position instead of clicks on the map.
 

@@ -194,6 +194,28 @@ curl http://localhost:8000/api/map/property-notifications/86301:004:0445   # any
 
 Setting: `MAX_NOTIFICATIONS` (30), the items listed for the model.
 
+### Where am I, and opening without the model (spec 15)
+
+"Kus ma olen?" in the frontend sends the phone's position to `units-near` and opens the chosen
+unit or its property on the map without a model call. Only the cadastre is asked (one `BBOX`
+request around the point, see `docs/data-notes.md` §1.3). The position is never logged.
+
+```sh
+curl "http://localhost:8000/api/map/units-near?lon=24.494205&lat=58.209985"
+# 200 {"units": [{"cadastral_id", "address", "place", "property_id", "area_ha", "inside",
+#      "distance_m"}], "fetched_at"}: the units containing the point (inside, 0 m) first,
+#      then those within 50 m by distance, at most 5; no geometry; [] when none
+# 422 "Asukoht ei ole Eestis." (also for a missing or non-numeric value),
+# 503 the cadastre did not respond
+curl http://localhost:8000/api/map/open/unit/21401:001:0123
+curl http://localhost:8000/api/map/open/property/21401:001:0123   # any unit of it
+# 200 {"events": [...], "title": "Kaardil: …", "citations": [{"source", "detail"}]}: the map
+#     events get_cadastral_unit / get_property would emit (scope ky:… / kinnistu:…); nothing
+#     is stored (a saved chat uses POST /api/conversations/open-map)
+# 422 invalid cadastral number, 404 no such unit or (property) a unit without a property
+# number, 503 the cadastre did not respond
+```
+
 At startup the app loads the forest register code lists (species, site types, ownership forms,
 storeys). If the service is down, it starts anyway and the forest tools retry the load (at most
 once per minute); until then they show raw codes.
@@ -211,7 +233,10 @@ Mutating endpoints (the auth POSTs, conversation PATCH/DELETE, the saved chat) r
 whose `Origin` header is present and differs from the request's own origin: `403 "Päring tuli
 võõralt lehelt."`. This also covers register and login (against login CSRF). The frontend's dev
 proxy keeps the browser's `Host`, which is what makes this pass, so don't add `changeOrigin`
-there. curl sends no `Origin`, so the examples below work as they are.
+there. Over HTTPS (`DEV_HTTPS=1`, for a phone) the proxy also sends `X-Forwarded-Proto`, which
+uvicorn trusts from 127.0.0.1, so the backend sees the browser's `https` scheme. Behind another
+proxy (a host's TLS edge), uvicorn must trust that proxy's headers too (`--forwarded-allow-ips`),
+or every mutating request gets this 403. curl sends no `Origin`, so the examples below work as they are.
 
 ```sh
 # -c saves the cookie, -b sends it
@@ -250,11 +275,18 @@ curl -b jar -X DELETE http://localhost:8000/api/conversations/<id>/last-turn
 # otherwise 409 "Viimast vastust ei saa uuesti küsida."
 curl -b jar -X PUT http://localhost:8000/api/conversations/<id>/measurements \
   -H "Content-Type: application/json" \
-  -d '{"version":1,"scope":"ky:21401:001:0123","lines":[{"from":[24.51,58.06],"to":[24.52,58.07]}],"areas":[]}'
-# 204; replaces the chat's measurements (spec 11 §4.1); lines and areas both empty store NULL.
-# Doesn't change updated_at. 422 "Mõõtmised on vigased." for any bad shape, version != 1,
-# a non-finite number, more than MAX_LINES lines or MAX_AREAS areas, the other limits of
-# history/measurements.py, or a body over MEASUREMENTS_MAX_BYTES (2 MB)
+  -d '{"version":3,"scope":"ky:21401:001:0123","lines":[{"points":[[24.51,58.06],[24.52,58.07]]}],"areas":[],"notes":[]}'
+# 204; replaces the chat's measurements (spec 11 §4.1); lines, areas and notes all empty store
+# NULL. Doesn't change updated_at. 422 "Mõõtmised on vigased." for any bad shape, version != 3,
+# a non-finite number, more than MAX_LINES lines, MAX_AREAS areas or MAX_NOTES notes, the other
+# limits of history/measurements.py, or a body over MEASUREMENTS_MAX_BYTES (2 MB)
+curl -b jar -X POST http://localhost:8000/api/conversations/open-map \
+  -H "Content-Type: application/json" \
+  -d '{"conversation_id":null,"kind":"property","cadastral_id":"21401:001:0123"}'
+# 200 {"conversation": {"id", "title"}, "title", "events", "citations"}: opens the unit or its
+# property as GET /api/map/open/... does and stores it as a map note (role "map"); null starts
+# a chat named after the note. 404 another user's chat, 409 "Vestlust muudeti samal ajal.
+# Proovi uuesti.", and the open endpoints' 422 / 404 / 503 with nothing stored
 ```
 
 ### `POST /api/chat`: two shapes

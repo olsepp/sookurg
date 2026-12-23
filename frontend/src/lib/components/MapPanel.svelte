@@ -8,6 +8,7 @@
 	import Point from 'ol/geom/Point';
 	import Polygon, { circular } from 'ol/geom/Polygon';
 	import TileLayer from 'ol/layer/Tile';
+	import { defaults as defaultInteractions } from 'ol/interaction/defaults';
 	import PointerInteraction from 'ol/interaction/Pointer';
 	import VectorLayer from 'ol/layer/Vector';
 	import OlMap from 'ol/Map';
@@ -1390,6 +1391,9 @@
 			view,
 			// The zoom buttons are drawn by this component, to match its other controls.
 			controls: defaultControls({ zoom: false }),
+			// Without this, the map's `tabindex` makes OpenLayers drag and wheel-zoom only while the
+			// map has the focus, so a tap on any button would stop the dragging.
+			interactions: defaultInteractions({ onFocusOnly: false }),
 			layers: [
 				...basemapLayers.flatMap((b) => b.layers),
 				protectionAreasLayer,

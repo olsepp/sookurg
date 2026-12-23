@@ -1927,6 +1927,115 @@ describe('MapPanel', () => {
 			await expect.poll(centreColour).toEqual([0x25, 0x63, 0xeb]);
 		});
 
+		describe('dragging needs no focus on the map (spec 16 §9)', () => {
+			const BLUE = [0x25, 0x63, 0xeb];
+			const region = () => page.getByRole('region', { name: 'Kaart' });
+			const close = () => page.getByRole('button', { name: 'Sulge kaart' });
+
+			/**
+			 * One finger from `from` to `to` (region pixels). Dispatched, so unlike a real press it
+			 * leaves the focus where it is, as a touch drag does.
+			 */
+			async function touchDrag(from: [number, number], to: [number, number]) {
+				const box = region().element().getBoundingClientRect();
+				const target = region().element().querySelector('.ol-viewport')!;
+				const send = (type: string, share: number) =>
+					target.dispatchEvent(
+						new PointerEvent(type, {
+							pointerType: 'touch',
+							pointerId: 5,
+							isPrimary: true,
+							button: type === 'pointermove' ? -1 : 0,
+							buttons: type === 'pointerup' ? 0 : 1,
+							clientX: box.left + from[0] + (to[0] - from[0]) * share,
+							clientY: box.top + from[1] + (to[1] - from[1]) * share,
+							bubbles: true,
+							cancelable: true
+						})
+					);
+				send('pointerdown', 0);
+				for (let i = 1; i <= 5; i++) {
+					send('pointermove', i / 5);
+					await new Promise(requestAnimationFrame);
+				}
+				send('pointerup', 1);
+			}
+
+			/** The panel with the position dot in the middle of the map. */
+			async function centred() {
+				const { gps, fix } = fakeGps();
+				await panel(unitMap(), () => {}, undefined, gps);
+				await myPosition().click();
+				fix([26.01, 58.01]);
+				await expect.poll(centreColour).toEqual(BLUE);
+				const { width, height } = region().element().getBoundingClientRect();
+				return { x: width / 2, y: height / 2 };
+			}
+
+			it('one finger drags the map with the focus on a button', async () => {
+				const { x, y } = await centred();
+				const closeButton = close().element() as HTMLElement;
+				closeButton.focus();
+				await touchDrag([x + 40, y + 40], [x + 120, y + 120]);
+				await expect.poll(centreColour).not.toEqual(BLUE);
+				expect(document.activeElement).toBe(closeButton);
+
+				// Back to the middle, then a tap in the box: it must not stop the dragging.
+				await myPosition().click();
+				await expect.poll(centreColour).toEqual(BLUE);
+				await page.getByText('Ortofoto').click();
+				expect(region().element().contains(document.activeElement)).toBe(false);
+				await touchDrag([x + 40, y + 40], [x + 120, y + 120]);
+				await expect.poll(centreColour).not.toEqual(BLUE);
+			});
+
+			it('the wheel zooms with the focus on a button', async () => {
+				const { x, y } = await centred();
+				(close().element() as HTMLElement).focus();
+				const box = region().element().getBoundingClientRect();
+				// Zooming around a point off the middle moves the dot out of the middle.
+				region()
+					.element()
+					.querySelector('.ol-viewport')!
+					.dispatchEvent(
+						new WheelEvent('wheel', {
+							deltaY: -300,
+							clientX: box.left + x + 150,
+							clientY: box.top + y + 100,
+							bubbles: true,
+							cancelable: true
+						})
+					);
+				await expect.poll(centreColour).not.toEqual(BLUE);
+			});
+
+			it('a drag from a line point moves the point, not the map', async () => {
+				const extent = [26, 58, 26.002, 58.002];
+				const [start, end]: LonLat[] = [
+					[26.0006, 58.0004],
+					[26.0014, 58.0004]
+				];
+				const map = unitMap();
+				await panel(map);
+				map.setTool('measure');
+				map.addLinePoint(start);
+				map.addLinePoint(end);
+				expect(map.measurements).toHaveLength(1);
+				(close().element() as HTMLElement).focus();
+
+				const [x, y] = pixelOf(end, extent);
+				// Once the point is drawn, it can be grabbed (a hover leaves the focus alone).
+				await region().hover({ position: { x, y } });
+				await expect.poll(() => region().element().style.cursor).toBe('grab');
+				await touchDrag([x, y], [x - 40, y - 60]);
+				await expect.poll(() => map.measurements[0].points[1]).not.toEqual(end);
+				// The point is under the finger, so the map stayed where it was.
+				const [toX, toY] = pixelOf(map.measurements[0].points[1], extent);
+				expect(Math.hypot(toX - (x - 40), toY - (y - 60))).toBeLessThan(2);
+				expect(map.measurements[0].points[0]).toEqual(start);
+			});
+		});
+
 		it('closing the panel lets go of the position; reopening turns the dot back on', async () => {
 			const { gps } = fakeGps();
 			const map = unitMap();

@@ -4,7 +4,7 @@ import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import type { FeatureCollection } from '#lib/chat/types.js';
 import { GpsTracker } from '#lib/map/gps.svelte.js';
-import { distanceMeters, outlinesOf, type LonLat } from '#lib/map/measure.js';
+import { distanceMeters, MAX_MEASUREMENTS, outlinesOf, type LonLat } from '#lib/map/measure.js';
 import { MapState, type MapTool } from '#lib/map/state.svelte.js';
 import { borderCandidates } from '#lib/map/track.js';
 import type { ScreenLock, ScreenLockKind } from '#lib/map/wake.js';
@@ -82,6 +82,7 @@ interface Setup {
 	lock?: ScreenLockKind;
 	/** GPS mode on, as if the toggle had been pressed. */
 	on?: boolean;
+	busy?: boolean;
 }
 
 function setup(options: Setup = {}) {
@@ -108,7 +109,11 @@ function setup(options: Setup = {}) {
 	}
 	const ontap = vi.fn((point: LonLat) => map.addLinePoint(point, { gps: true }));
 	const onanswer = vi.fn();
-	const screen = render(GpsControls, { props: { gps, map, ontap, onanswer, now: () => time } });
+	const onstart = vi.fn();
+	const { busy } = options;
+	const screen = render(GpsControls, {
+		props: { gps, map, ontap, onanswer, onstart, busy, now: () => time }
+	});
 	return {
 		screen,
 		gps,
@@ -116,18 +121,19 @@ function setup(options: Setup = {}) {
 		geo,
 		ontap,
 		onanswer,
+		onstart,
 		advance: (ms: number) => (time += ms)
 	};
 }
 
 const gpsButton = () => page.getByRole('button', { name: 'GPS' });
-const tapButton = () => page.getByRole('button', { name: 'Lisa punkt siia' });
+const tapButton = () => page.getByRole('button', { name: 'Lisa punkt' });
 
 describe('GpsControls', () => {
 	it('"GPS" turns GPS mode and the position on', async () => {
 		const { gps, map, geo } = setup();
 		await expect.element(gpsButton()).toHaveAttribute('aria-pressed', 'false');
-		await expect.element(gpsButton()).toHaveAttribute('title', 'Võta punktid telefoni asukohast');
+		await expect.element(gpsButton()).toHaveAttribute('title', 'Punktid asukohast');
 		await gpsButton().click();
 		expect(map.gpsMode).toBe(true);
 		expect(gps.wants('measure')).toBe(true);
@@ -191,14 +197,12 @@ describe('GpsControls', () => {
 		await expect.element(page.getByText('Hoia ekraan sees, muidu GPS peatub.')).toBeInTheDocument();
 	});
 
-	it('"Lisa punkt siia" adds a point at a good fix, and is disabled for a poor one', async () => {
+	it('"Lisa punkt" adds a point at a good fix, and is disabled for a poor one', async () => {
 		const { geo, ontap, map } = setup({ on: true });
 		await expect.element(tapButton()).not.toBeInTheDocument(); // no fix yet
 		geo.fix(30, at(50, 50));
 		await expect.element(tapButton()).toBeDisabled();
-		await expect
-			.element(tapButton())
-			.toHaveAttribute('title', 'Oota, kuni asukoht on piisavalt täpne.');
+		await expect.element(tapButton()).toHaveAttribute('title', 'Ootan täpset asukohta.');
 
 		geo.fix(8, at(60, 60));
 		await expect.element(tapButton()).toBeEnabled();
@@ -223,8 +227,8 @@ describe('GpsControls', () => {
 		await expect.element(page.getByRole('button', { name: 'Rada' })).not.toBeInTheDocument();
 	});
 
-	it('records a track: "Alusta" → "Peata" → "Jätka", "Lisa punkt siia" throughout', async () => {
-		const { geo, map } = setup({ on: true });
+	it('records a track: "Alusta" → "Peata" → "Jätka", "Lisa punkt" once it records', async () => {
+		const { geo, map, onstart } = setup({ on: true });
 		await page.getByRole('button', { name: 'Rada' }).click();
 		expect(map.gpsTrack).toBe(true);
 		const alusta = page.getByRole('button', { name: 'Alusta' });
@@ -232,9 +236,13 @@ describe('GpsControls', () => {
 
 		geo.fix(6, at(100, 100));
 		await expect.element(alusta).toBeEnabled();
-		await expect.element(tapButton()).toBeInTheDocument();
+		await expect.element(tapButton()).not.toBeInTheDocument(); // one main button
+		expect(alusta.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(48);
+		expect(onstart).not.toHaveBeenCalled();
 		await alusta.click();
 		expect(map.recording).toBe(true);
+		expect(onstart).toHaveBeenCalledOnce();
+		await expect.element(alusta).not.toBeInTheDocument();
 		expect(map.linePoints).toEqual([at(100, 100)]);
 		// Not switched to taps while recording.
 		await expect.element(page.getByRole('button', { name: 'Rada' })).not.toBeInTheDocument();
@@ -250,6 +258,45 @@ describe('GpsControls', () => {
 		await page.getByRole('button', { name: 'Jätka' }).click();
 		expect(map.paused).toBe(false);
 		await expect.element(peata).toBeInTheDocument();
+	});
+
+	it('"Alusta" says why it waits, under it and as its title', async () => {
+		const { geo, map } = setup({ on: true });
+		map.gpsTrack = true;
+		const alusta = page.getByRole('button', { name: 'Alusta' });
+		async function waits(reason: string) {
+			await expect.element(alusta).toBeDisabled();
+			await expect.element(alusta).toHaveAttribute('title', reason);
+			await expect.element(page.getByText(reason, { exact: true })).toBeVisible();
+		}
+		await waits('Ootan täpset asukohta.'); // no fix yet
+		geo.fix(35);
+		await waits('Ootan täpset asukohta.');
+		geo.error(2); // POSITION_UNAVAILABLE
+		await waits('Asukohta ei leia.');
+
+		geo.fix(6);
+		await expect.element(alusta).toBeEnabled();
+		await expect.element(alusta).toHaveAttribute('title', 'Alusta rada sinu asukohast');
+		await expect.element(page.getByText('Ootan täpset asukohta.')).not.toBeInTheDocument();
+
+		for (let i = 0; i < MAX_MEASUREMENTS; i++) {
+			map.addLinePoint(at(100, 100));
+			map.addLinePoint(at(100, 110 + i));
+			map.finishLine();
+		}
+		await waits('Rohkem mõõtmisi ei mahu.');
+
+		geo.error(1); // PERMISSION_DENIED
+		await waits('Asukoha luba puudub.');
+	});
+
+	it('"Alusta" waits for an answer that streams', async () => {
+		const { geo, map } = setup({ on: true, busy: true });
+		map.gpsTrack = true;
+		geo.fix(6);
+		await expect.element(page.getByText('Ootan vastust.')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Alusta' })).toBeDisabled();
 	});
 
 	it('asks the border question: the list, the choice and the buttons', async () => {
@@ -304,7 +351,7 @@ describe('GpsControls', () => {
 		expect(distanceMeters(map.linePoints[0], at(0, 98))).toBeLessThan(0.01);
 	});
 
-	it('blocks "Lisa punkt siia" while an end question is open', async () => {
+	it('blocks "Lisa punkt" while an end question is open', async () => {
 		const { geo, map } = setup({ on: true, tool: 'measure' });
 		geo.fix(6, at(100, 100));
 		await tapButton().click();

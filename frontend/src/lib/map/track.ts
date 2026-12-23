@@ -64,7 +64,7 @@ export function usable(fix: Fix, now: number, maxAccuracy = MAX_ACCURACY): boole
 /** One point of a track being recorded. */
 export interface TrackPoint {
 	point: LonLat;
-	/** Added by hand ("Lisa punkt siia" or a click): never simplified away. */
+	/** Added by hand ("Lisa punkt" or a click): never simplified away. */
 	pinned: boolean;
 	/** When it was taken (ms), for "Võta tagasi". */
 	time: number;

@@ -76,16 +76,18 @@
 - Tell the user it can be tried on the phone already (`DEV_HTTPS=1`), before the rest.
 - **Done 2026-12-23.** Checked in the running app at 390 × 844 with real touch input (DevTools
   protocol): every drag moves the map, whatever has the focus, also after a tap on "Ortofoto".
-  The drag and wheel tests fail without the fix. Not yet tried on a real phone; pinch is T10.
+  The drag and wheel tests fail without the fix. The user confirmed on 2026-12-23 that dragging
+  works on their phone. Pinch is T10.
 
-### T2: Short labels (§5.8) · *needs nothing*
+### T2: Short labels (§5.8) · *needs nothing* · ✅ done
 - Rename on every screen size: "Lisa punkt siia" → "Lisa punkt", "Jätka joonistamist" →
   "Jätka", "Oota, kuni asukoht on piisavalt täpne." → "Ootan täpset asukohta.", "Oota,
   kuni vastus on valmis." → "Ootan vastust.". Titles that repeat the old words too.
 - The track's "Alusta" becomes "● Alusta" in T3, not here.
 - **Tests:** update the tests that look for the old labels; nothing else changes.
+- **Done 2026-12-23**, together with T3.
 
-### T3: "GPS-rada" and the start button (§5.7) · *needs T2*
+### T3: "GPS-rada" and the start button (§5.7) · *needs T2* · ✅ done
 - `MapState.startTrackMode()`: `setTool('path')`, `gpsMode = true`, `gpsTrack = true`, and
   `lineTool` becomes `'path'`. Does nothing while `recording` (the track is already in track
   mode; it mustn't be dropped, spec 15 §7.4). `chooseLineTool('path')` ("Murdjoon") sets
@@ -112,6 +114,11 @@
   state.
   `GpsControls.svelte.spec.ts`: the start button and its reason line in each case, "Lisa
   punkt" back while recording.
+- **Done 2026-12-23.** The distance button shows the route icon in track mode, as in screen 2.
+  "● Alusta" also waits while an end question is open or a drawn line is full. `followPosition()`
+  in `MapPanel` is shared by "Minu asukoht", the row and "● Alusta" (`GpsControls`' `onstart`).
+  Found on the way and fixed: turning the dot on while GPS measuring already had a fix could
+  stop following at the next fix. Tested with a faked GPS only, not on a phone.
 
 ### T4: Recording is clear and locked (§5.9) · *needs T3*
 - The parts on every screen size, in today's box; T7 and T8 give the bar and pill their looks.

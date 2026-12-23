@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
 	 * The GPS part of the "Mõõtmine" box (spec 15 §6, §7): the "GPS" toggle, the position's
-	 * status, "Punktid" / "Rada" in the multi-point line tool, "Lisa punkt siia", the track's
-	 * buttons, and the border question. The map panel runs a tap through its click path
+	 * status, "Punktid" / "Rada" in the multi-point line tool, "Lisa punkt" (in track mode
+	 * "● Alusta" instead, spec 16 §5.7), the track's buttons, and the border question. The map panel runs a tap through its click path
 	 * (`ontap`) and passes the track's fixes on itself. "Lõpeta", "Võta tagasi" and
 	 * "Katkesta" are the panel's, as for any line being drawn (a track is one).
 	 */
@@ -16,7 +16,7 @@
 	interface Props {
 		gps: GpsTracker;
 		map: MapState;
-		/** "Lisa punkt siia": what a click at `point` would do, not snapped (spec 15 §7.1). */
+		/** "Lisa punkt": what a click at `point` would do, not snapped (spec 15 §7.1). */
 		ontap: (point: LonLat) => void;
 		/** The border question was answered: the area's refusal, if any, for the box's line. */
 		onanswer?: (result: true | AreaRefusal) => void;
@@ -27,9 +27,19 @@
 		 * while a track records (spec 15 §7.4).
 		 */
 		busy?: boolean;
+		/** "Alusta" started a track: the panel brings the map to the position and follows it. */
+		onstart?: () => void;
 	}
 
-	let { gps, map, ontap, onanswer = () => {}, now = Date.now, busy = false }: Props = $props();
+	let {
+		gps,
+		map,
+		ontap,
+		onanswer = () => {},
+		now = Date.now,
+		busy = false,
+		onstart = () => {}
+	}: Props = $props();
 
 	/**
 	 * Re-checked every second while GPS mode is on (nothing else here reads it), so a fix
@@ -47,7 +57,7 @@
 	const good = $derived(fix !== null && usable(fix, clock));
 	const tooOld = $derived(fix !== null && clock - fix.time > MAX_FIX_AGE);
 
-	const MSG_WAIT_FIX = 'Oota, kuni asukoht on piisavalt täpne.';
+	const MSG_WAIT_FIX = 'Ootan täpset asukohta.';
 
 	/** "GPS": on from the tap, so the screen lock may start; the dot comes on with it. */
 	function toggleGps() {
@@ -60,7 +70,7 @@
 	const trackMode = $derived(map.tool === 'path' && map.gpsTrack);
 	const endQuestion = $derived(map.borderQuestion?.at === 'end');
 
-	/** Why "Lisa punkt siia" can't add a point now; null when it can. */
+	/** Why "Lisa punkt" can't add a point now; null when it can. */
 	const tapBlocked = $derived.by((): string | null => {
 		if (!good) return MSG_WAIT_FIX;
 		if (endQuestion) return 'Vasta enne piiri küsimusele.';
@@ -82,11 +92,21 @@
 		if (fix && tapBlocked === null) ontap(fix.point);
 	}
 
-	/** Why "Alusta" can't start a track now; null when it can (or `canStartTrack` says no). */
-	const startBlocked = $derived(busy ? 'Oota, kuni vastus on valmis.' : good ? null : MSG_WAIT_FIX);
+	/** Why "Alusta" can't start a track now (also shown under it); null when it can. */
+	const startBlocked = $derived.by((): string | null => {
+		if (gps.status === 'denied') return 'Asukoha luba puudub.';
+		if (gps.status === 'unavailable') return 'Asukohta ei leia.';
+		if (!good) return MSG_WAIT_FIX;
+		if (busy) return 'Ootan vastust.';
+		if (endQuestion) return 'Vasta enne piiri küsimusele.';
+		if (map.canStartTrack) return null;
+		return map.linePoints.length > 0
+			? `Kõige rohkem ${MAX_LINE_POINTS} punkti. Lõpeta joon.`
+			: 'Rohkem mõõtmisi ei mahu.';
+	});
 
 	function start() {
-		if (fix && startBlocked === null) map.startTrack(fix.point);
+		if (fix && startBlocked === null && map.startTrack(fix.point)) onstart();
 	}
 
 	function answer(onBorder: boolean) {
@@ -101,6 +121,9 @@
 
 	const BUTTON_CLASS =
 		'rounded-md bg-white px-2 py-1 font-medium text-stone-700 shadow-xs ring-1 ring-stone-300 transition-colors ring-inset hover:bg-stone-50 hover:text-stone-900 disabled:text-stone-400 disabled:hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700';
+	/** The one big button; its colours are the button's own. */
+	const MAIN_BUTTON_CLASS =
+		'min-h-12 w-full rounded-lg px-3 text-sm font-semibold text-white shadow-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 disabled:bg-stone-200 disabled:text-stone-500';
 </script>
 
 <div class="flex flex-col gap-1.5">
@@ -110,7 +133,7 @@
 			onclick={toggleGps}
 			disabled={!gps.secure}
 			aria-pressed={map.gpsMode}
-			title={gps.secure ? 'Võta punktid telefoni asukohast' : MSG_INSECURE}
+			title={gps.secure ? 'Punktid asukohast' : MSG_INSECURE}
 			class={[
 				'flex items-center gap-1.5 self-start rounded-md px-2 py-0.5 font-medium shadow-xs ring-1 transition-colors ring-inset focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700 disabled:text-stone-400',
 				map.gpsMode
@@ -217,47 +240,55 @@
 			/>
 		{/if}
 
-		{#if gps.status === 'on'}
-			<button
-				type="button"
-				onclick={tap}
-				disabled={tapBlocked !== null}
-				title={tapBlocked ?? 'Lisa punkt sinu asukohta'}
-				class="min-h-12 w-full rounded-lg bg-blue-600 px-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 disabled:bg-stone-200 disabled:text-stone-500"
-			>
-				Lisa punkt siia
-			</button>
-		{/if}
-
 		{#if trackMode}
 			{#if map.recording && map.trackFull}
 				<p class="max-w-52 text-amber-700" aria-live="polite">Rada on liiga pikk. Lõpeta joon.</p>
 			{:else if map.paused}
 				<p class="max-w-52 text-stone-600" aria-live="polite">Peatatud. Uusi punkte ei lisata.</p>
 			{/if}
-			<div class="flex flex-wrap gap-1.5">
-				{#if !map.recording}
-					<button
-						type="button"
-						onclick={start}
-						disabled={startBlocked !== null || !map.canStartTrack}
-						title={startBlocked ?? 'Alusta rada sinu asukohast'}
-						class={BUTTON_CLASS}
-					>
-						Alusta
-					</button>
-				{:else}
-					{#if map.paused}
-						<button type="button" onclick={() => map.resumeTrack()} class={BUTTON_CLASS}>
-							Jätka
-						</button>
-					{:else}
-						<button type="button" onclick={() => map.pauseTrack()} class={BUTTON_CLASS}>
-							Peata
-						</button>
-					{/if}
+			{#if !map.recording}
+				<button
+					type="button"
+					onclick={start}
+					disabled={startBlocked !== null}
+					title={startBlocked ?? 'Alusta rada sinu asukohast'}
+					class={[
+						MAIN_BUTTON_CLASS,
+						'flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 focus-visible:outline-red-700'
+					]}
+				>
+					<span class="size-2.5 rounded-full bg-current" aria-hidden="true"></span>
+					Alusta
+				</button>
+				{#if startBlocked}
+					<p class="max-w-52 text-stone-600">{startBlocked}</p>
 				{/if}
-			</div>
+			{:else if map.paused}
+				<button
+					type="button"
+					onclick={() => map.resumeTrack()}
+					class={[BUTTON_CLASS, 'self-start']}
+				>
+					Jätka
+				</button>
+			{:else}
+				<button type="button" onclick={() => map.pauseTrack()} class={[BUTTON_CLASS, 'self-start']}>
+					Peata
+				</button>
+			{/if}
+		{/if}
+
+		<!-- Before a track starts, "Alusta" is the one main button. -->
+		{#if gps.status === 'on' && (!trackMode || map.recording)}
+			<button
+				type="button"
+				onclick={tap}
+				disabled={tapBlocked !== null}
+				title={tapBlocked ?? 'Lisa punkt sinu asukohta'}
+				class={[MAIN_BUTTON_CLASS, 'bg-blue-600 hover:bg-blue-700 focus-visible:outline-blue-700']}
+			>
+				Lisa punkt
+			</button>
 		{/if}
 	{/if}
 </div>

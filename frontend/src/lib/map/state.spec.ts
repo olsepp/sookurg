@@ -1056,6 +1056,42 @@ describe('MapState multi-point line tool (spec 12)', () => {
 		expect(map.lineTool).toBe('path');
 	});
 
+	it('"GPS-rada" sets the tool, GPS and track mode, keeping the line being drawn', () => {
+		const { map } = drawing(P1, P2);
+		expect(map.startTrackMode()).toBe(true);
+		expect([map.tool, map.lineTool]).toEqual(['path', 'path']);
+		expect([map.gpsMode, map.gpsTrack]).toEqual([true, true]);
+		expect(map.recording).toBe(false);
+		expect(map.linePoints).toEqual([P1, P2]);
+
+		// "Murdjoon" goes back to points; GPS stays, and so does the line.
+		map.chooseLineTool('path');
+		expect([map.gpsMode, map.gpsTrack]).toEqual([true, false]);
+		expect(map.linePoints).toEqual([P1, P2]);
+
+		const other = withParcel().map;
+		other.setTool('area');
+		other.startTrackMode();
+		expect([other.tool, other.lineTool]).toEqual(['path', 'path']);
+	});
+
+	it('"GPS-rada" and "Murdjoon" change nothing while a track records or is paused', () => {
+		const { map } = drawing();
+		map.startTrackMode();
+		map.startTrack(P1);
+		map.addTrackFix(P2);
+		for (const paused of [false, true]) {
+			if (paused) map.pauseTrack();
+			expect(map.startTrackMode()).toBe(false);
+			map.chooseLineTool('path');
+			expect(map.gpsTrack).toBe(true);
+			expect(map.recording).toBe(true);
+			expect(map.paused).toBe(paused);
+			expect(map.track).toHaveLength(2);
+			expect(map.toolSwitch).toBeNull();
+		}
+	});
+
 	it('the straight line tool finishes on its second point, as before', () => {
 		const { map } = withParcel();
 		map.chooseLineTool('measure');

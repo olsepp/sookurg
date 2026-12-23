@@ -200,23 +200,30 @@
 		});
 	});
 
-	/** Set once the map exists: "Lisa punkt siia", a click at the fix's point, not snapped. */
+	/** Set once the map exists: "Lisa punkt", a click at the fix's point, not snapped. */
 	let tapAt: ((point: LonLat) => void) | null = null;
+
+	/** The dot on, the map centred on it and following. Call it from a tap: the screen lock may start. */
+	function followPosition() {
+		if (!gps) return;
+		following = true;
+		if (positionOn && gps.fix) {
+			centreOnFix?.(false);
+		} else {
+			// The position effect centres on the fix there is (GPS measuring) or the next one.
+			firstFix = 'zoom';
+			// Not "turned on elsewhere": with a fix already there, the map's effect meets it before
+			// the position effect runs, which would then hold the next fix to `'ifVisible'`.
+			positionWasOn = true;
+			gps.want('map', true);
+		}
+	}
 
 	/** "Minu asukoht": on (centre and follow); on but not following: back to the dot; else off. */
 	function toggleMyPosition() {
 		if (!gps) return;
-		if (!positionOn) {
-			// The position effect centres on the fix there is (GPS measuring) or the next one.
-			firstFix = 'zoom';
-			following = true;
-			gps.want('map', true); // from the tap: the screen lock may start
-		} else if (!following && gps.fix) {
-			following = true;
-			centreOnFix?.(false);
-		} else {
-			gps.want('map', false);
-		}
+		if (!positionOn || (!following && gps.fix)) followPosition();
+		else gps.want('map', false);
 	}
 
 	const myPositionTitle = $derived.by(() => {
@@ -299,7 +306,7 @@
 
 	/**
 	 * The tool bar's buttons (not `MapTool`s): `line` is the distance button, which opens the
-	 * menu of the two line tools (spec 12 §5).
+	 * menu of the two line tools and "GPS-rada" (spec 12 §5, spec 16 §5.7).
 	 */
 	type ToolButton = 'select' | 'line' | 'area' | 'note';
 
@@ -316,11 +323,30 @@
 		{ id: 'note', label: 'Lisa märge', title: 'Lisa märge: klõpsa kaardil kohta' }
 	];
 
-	/** The distance button's menu rows (spec 12 §5.2). */
-	const LINE_TOOLS: { id: LineTool; name: string; hint: string }[] = [
-		{ id: 'measure', name: 'Sirgjoon', hint: 'Kahe punkti vahel' },
-		{ id: 'path', name: 'Murdjoon', hint: 'Mitme punkti kaudu' }
-	];
+	/** A row of the distance button's menu: a line tool, or "GPS-rada" (spec 16 §5.7). */
+	type LineRow = LineTool | 'track';
+
+	/** The distance button's menu rows (spec 12 §5.2); "GPS-rada" only with geolocation. */
+	const lineRows = $derived.by(() => {
+		const rows: { id: LineRow; name: string; hint: string; disabled?: boolean }[] = [
+			{ id: 'measure', name: 'Sirgjoon', hint: 'Kahe punkti vahel' },
+			{ id: 'path', name: 'Murdjoon', hint: 'Mitme punkti kaudu' }
+		];
+		if (gps?.supported) {
+			rows.push({
+				id: 'track',
+				name: 'GPS-rada',
+				hint: gps.secure ? 'Kõnni joon läbi' : MSG_INSECURE,
+				disabled: !gps.secure
+			});
+		}
+		return rows;
+	});
+
+	/** The multi-point line tool records the walked track, or is about to ("Rada"). */
+	const trackMode = $derived(map.tool === 'path' && map.gpsMode && map.gpsTrack);
+	/** The checked row, whose icon the distance button shows. */
+	const lineRow = $derived<LineRow>(trackMode ? 'track' : map.lineTool);
 
 	/** The distance button's menu is open. */
 	let lineMenuOpen = $state(false);
@@ -358,11 +384,24 @@
 	}
 
 	/** A row of the menu: that line tool, remembered; the focus back on the distance button. */
-	function chooseLineTool(tool: LineTool) {
+	function chooseLineRow(row: LineRow) {
 		closePopup();
 		refusal = null;
-		map.chooseLineTool(tool);
+		if (row === 'track') chooseTrack();
+		else map.chooseLineTool(row);
 		closeLineMenu(true);
+	}
+
+	/**
+	 * "GPS-rada" (spec 16 §5.7): track mode, the position on from this tap (for the screen
+	 * lock), and the map to the dot. After a refusal the browser is asked again. Nothing
+	 * while a track records.
+	 */
+	function chooseTrack() {
+		if (!gps || !map.startTrackMode()) return;
+		if (gps.status === 'denied') gps.want('measure', false);
+		gps.want('measure', true);
+		followPosition();
 	}
 
 	function closeLineMenu(refocus: boolean) {
@@ -389,7 +428,9 @@
 		}
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		event.preventDefault();
-		const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+		const rows = [
+			...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]:enabled')
+		];
 		const at = rows.indexOf(document.activeElement as HTMLElement);
 		const step = event.key === 'ArrowDown' ? 1 : -1;
 		rows[(at + step + rows.length) % rows.length]?.focus();
@@ -1359,7 +1400,7 @@
 		/**
 		 * A click in the area tool (spec 10 §6.2): while choosing, pick the side clicked inside;
 		 * else close the area, end the line on an outline, or add the next point, snapped
-		 * (§6.1). `alt`: Alt was held, no snapping. `gps`: "Lisa punkt siia" at the fix: not
+		 * (§6.1). `alt`: Alt was held, no snapping. `gps`: "Lisa punkt" at the fix: not
 		 * snapped, asked about instead (spec 15 §7.6); no side is picked by it.
 		 */
 		function clickArea(coordinate: number[], alt: boolean, gps = false) {
@@ -1976,7 +2017,7 @@
 				new Feature({ geometry: new Point(fromLonLat(fix.point)), part: 'dot', grey })
 			]);
 		});
-		// "Lisa punkt siia" (spec 15 §7.1): what a click at the fix would do, never snapped.
+		// "Lisa punkt" (spec 15 §7.1): what a click at the fix would do, never snapped.
 		tapAt = (point) => {
 			const coordinate = fromLonLat(point);
 			if (map.tool === 'area') {
@@ -2079,7 +2120,7 @@
 		map.cancelArea();
 	}
 
-	/** "Jätka joonistamist": back to drawing from choosing a side. */
+	/** "Jätka": back to drawing from choosing a side. */
 	function continueDrawing() {
 		refusal = null;
 		map.continueDrawing();
@@ -2166,11 +2207,15 @@
 
 <svelte:window {onkeydown} {onpointerdowncapture} />
 
-<!-- The two line tools' icons: a ruler (straight line), a zigzag through dots (multi-point). -->
-{#snippet lineIcon(tool: LineTool)}
-	{#if tool === 'measure'}
+<!-- The distance menu's icons: a ruler (straight line), a zigzag through dots (multi-point),
+     a dashed walk to a location arrow ("GPS-rada"). -->
+{#snippet lineIcon(row: LineRow)}
+	{#if row === 'measure'}
 		<path d="M3 16.5 16.5 3 21 7.5 7.5 21 3 16.5Z" />
 		<path d="m7.5 12 2 2M10.5 9l2 2M13.5 6l2 2" />
+	{:else if row === 'track'}
+		<path d="M4 20c2-5 6-2 8-6s3-6 6-7" stroke-dasharray="2.5 2.5" />
+		<path d="M15 3l6 2.5-2.5 6-1-3.5-2.5-5Z" fill="currentColor" />
 	{:else}
 		<path d="M3.5 18 9 8l6 8 5.5-10" />
 		<circle cx="3.5" cy="18" r="1.6" fill="currentColor" />
@@ -2487,6 +2532,8 @@
 							<p class="max-w-52 text-stone-600" aria-live="polite">
 								{#if count >= MAX_LINE_POINTS}
 									Kõige rohkem {MAX_LINE_POINTS} punkti. Lõpeta joon.
+								{:else if trackMode && !map.recording && (count > 0 || map.canStartMeasurement)}
+									Rada pole alustatud. Vajuta „Alusta“ ja kõnni.
 								{:else if count >= 2}
 									Klõpsa järgmist punkti. Lõpeta viimasel punktil või Enteriga.
 								{:else if count === 1}
@@ -2568,7 +2615,7 @@
 									title="Joonista edasi, viimane punkt jääb"
 									class={BOX_BUTTON_CLASS}
 								>
-									Jätka joonistamist
+									Jätka
 								</button>
 								<button
 									type="button"
@@ -2686,6 +2733,7 @@
 								{map}
 								{busy}
 								ontap={(point) => tapAt?.(point)}
+								onstart={followPosition}
 								onanswer={(result) => {
 									refusal = result === 'sides' || result === 'border' ? result : null;
 								}}
@@ -3014,15 +3062,17 @@
 						transition:pop
 						class="absolute bottom-full left-0 mb-2 flex w-56 flex-col gap-0.5 rounded-xl bg-white/95 p-1 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
 					>
-						{#each LINE_TOOLS as row (row.id)}
-							{@const checked = map.lineTool === row.id}
+						{#each lineRows as row (row.id)}
+							{@const checked = lineRow === row.id}
 							<button
 								type="button"
 								role="menuitemradio"
 								aria-checked={checked}
 								tabindex={checked ? 0 : -1}
-								onclick={() => chooseLineTool(row.id)}
-								class={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-stone-100 ${FOCUS_CLASS}`}
+								onclick={() => chooseLineRow(row.id)}
+								disabled={row.disabled}
+								title={row.disabled ? row.hint : undefined}
+								class={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors enabled:hover:bg-stone-100 disabled:opacity-60 ${FOCUS_CLASS}`}
 							>
 								<svg
 									viewBox="0 0 24 24"
@@ -3082,7 +3132,7 @@
 							{#if id === 'select'}
 								<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
 							{:else if id === 'line'}
-								{@render lineIcon(map.lineTool)}
+								{@render lineIcon(lineRow)}
 							{:else if id === 'area'}
 								<path d="M5 8.5 12 4l7 5.5-2.5 9.5h-9L5 8.5Z" />
 								<circle cx="5" cy="8.5" r="1.6" fill="currentColor" />

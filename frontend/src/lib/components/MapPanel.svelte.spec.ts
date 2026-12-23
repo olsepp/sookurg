@@ -70,8 +70,8 @@ async function panel(
 
 const noStands = async () => collection();
 
-/** Opens the distance button's menu and picks `name` ("Sirgjoon" or "Murdjoon"). */
-async function pickLineTool(name: 'Sirgjoon' | 'Murdjoon') {
+/** Opens the distance button's menu and picks the row `name`. */
+async function pickLineTool(name: 'Sirgjoon' | 'Murdjoon' | 'GPS-rada') {
 	await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
 	await page.getByRole('menuitemradio', { name }).click();
 }
@@ -792,7 +792,7 @@ describe('MapPanel', () => {
 		expect(outline.elements()).toHaveLength(0);
 
 		// Back to drawing with the end as a corner, and back again without it.
-		await page.getByRole('button', { name: 'Jätka joonistamist' }).click();
+		await page.getByRole('button', { name: 'Jätka' }).click();
 		expect(map.areaPoints).toEqual([S, N]);
 		await expect.element(first).not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Võta tagasi' }).click();
@@ -2058,7 +2058,7 @@ describe('MapPanel', () => {
 			/** About 6 m from the west edge. */
 			const NEAR_EDGE: LonLat = [26.0001, 58.001];
 
-			const tapButton = () => page.getByRole('button', { name: 'Lisa punkt siia' });
+			const tapButton = () => page.getByRole('button', { name: 'Lisa punkt' });
 
 			/** The panel with the unit, the multi-point line tool and GPS mode on. */
 			async function measuring(onclose: () => void = () => {}, busy = false) {
@@ -2135,6 +2135,102 @@ describe('MapPanel', () => {
 				expect(map.measurements[0].points).toEqual([INSIDE, [26.001, 58.0011]]);
 			});
 
+			describe('"GPS-rada" in the distance menu (spec 16 §5.7)', () => {
+				const BLUE = [0x25, 0x63, 0xeb];
+				const row = (name: string) => page.getByRole('menuitemradio', { name });
+				const openMenu = () => page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+
+				it('is hidden without geolocation, disabled with the reason when insecure', async () => {
+					const none = fakeGps({ supported: false });
+					const screen = await panel(unitMap(), () => {}, undefined, none.gps);
+					await openMenu();
+					await expect.element(row('Murdjoon')).toBeVisible();
+					await expect.element(row('GPS-rada')).not.toBeInTheDocument();
+					screen.unmount();
+
+					const insecure = fakeGps({ secure: false });
+					await panel(unitMap(), () => {}, undefined, insecure.gps);
+					await openMenu();
+					const reason = 'Asukoht vajab turvalist (HTTPS) ühendust.';
+					await expect.element(row('GPS-rada')).toBeDisabled();
+					await expect.element(row('GPS-rada')).toHaveAttribute('title', reason);
+					await expect.element(row('GPS-rada')).toHaveTextContent(reason);
+					// The arrow keys skip it.
+					await expect.element(row('Sirgjoon')).toHaveFocus();
+					await userEvent.keyboard('{ArrowUp}');
+					await expect.element(row('Murdjoon')).toHaveFocus();
+				});
+
+				it('one pick: track mode, the position on, the map to the dot; the check follows', async () => {
+					const { gps, fix } = fakeGps();
+					const map = unitMap();
+					await panel(map, () => {}, undefined, gps);
+					await openMenu();
+					await expect.element(row('GPS-rada')).toHaveTextContent('Kõnni joon läbi');
+					await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+					await expect.element(row('GPS-rada')).toHaveFocus();
+					await userEvent.keyboard('{Enter}');
+					expect([map.tool, map.gpsMode, map.gpsTrack]).toEqual(['path', true, true]);
+					expect(gps.wants('measure')).toBe(true);
+					expect(gps.wants('map')).toBe(true);
+					expect(map.recording).toBe(false);
+					await expect
+						.element(page.getByText('Rada pole alustatud. Vajuta „Alusta“ ja kõnni.'))
+						.toBeVisible();
+					fix([26.01, 58.01]);
+					await expect.poll(centreColour).toEqual(BLUE);
+
+					await openMenu();
+					await expect.element(row('GPS-rada')).toHaveAttribute('aria-checked', 'true');
+					await expect.element(row('GPS-rada')).toHaveFocus();
+					await expect.element(row('Murdjoon')).toHaveAttribute('aria-checked', 'false');
+					await row('Murdjoon').click();
+					expect([map.tool, map.gpsMode, map.gpsTrack]).toEqual(['path', true, false]);
+					await openMenu();
+					await expect.element(row('Murdjoon')).toHaveAttribute('aria-checked', 'true');
+					await expect.element(row('GPS-rada')).toHaveAttribute('aria-checked', 'false');
+				});
+
+				it('"Alusta" brings the map back to the dot, turned on if it was off', async () => {
+					const { gps, fix } = fakeGps();
+					const map = unitMap();
+					await panel(map, () => {}, undefined, gps);
+					await pickLineTool('GPS-rada');
+					fix([26.01, 58.01]);
+					await expect.poll(centreColour).toEqual(BLUE);
+					await myPosition().click(); // the dot no longer followed
+					expect(gps.wants('map')).toBe(false);
+					fix([26.02, 58.02]);
+					await expect.poll(centreColour).not.toEqual(BLUE);
+					await page.getByRole('button', { name: 'Alusta' }).click();
+					expect(map.recording).toBe(true);
+					expect(gps.wants('map')).toBe(true);
+					await expect.element(myPosition()).toHaveAttribute('title', 'Peida minu asukoht');
+					// And follows it from there, also out of the view.
+					await expect.poll(centreColour).toEqual(BLUE);
+					fix([26.03, 58.03]);
+					await expect.poll(centreColour).toEqual(BLUE);
+				});
+
+				it('asks for the permission again after a refusal', async () => {
+					const { gps, geolocation } = fakeGps();
+					await panel(unitMap(), () => {}, undefined, gps);
+					await pickLineTool('GPS-rada');
+					const refuse = geolocation.watchPosition.mock.calls[0] as unknown as [
+						PositionCallback,
+						PositionErrorCallback
+					];
+					refuse[1]({ code: 1 } as GeolocationPositionError);
+					expect(gps.status).toBe('denied');
+					await expect
+						.element(page.getByText('Asukoha luba puudub.', { exact: true }))
+						.toBeVisible();
+					await pickLineTool('GPS-rada');
+					expect(geolocation.watchPosition).toHaveBeenCalledTimes(2);
+					expect(gps.status).toBe('starting');
+				});
+			});
+
 			describe('locked while a track records (spec 15 §7.4)', () => {
 				const LOCKED = 'Rada salvestub. Lõpeta rada enne.';
 				const closeButton = () => page.getByRole('button', { name: 'Sulge kaart' });
@@ -2205,7 +2301,7 @@ describe('MapPanel', () => {
 					expect(map.tool).toBe('area');
 					await expect.element(question()).not.toBeInTheDocument();
 
-					await pickLineTool('Murdjoon');
+					await pickLineTool('GPS-rada');
 					await page.getByRole('button', { name: 'Alusta' }).click();
 					await areaTool().click();
 					await page.getByRole('button', { name: 'Katkesta rada' }).click();
@@ -2229,7 +2325,7 @@ describe('MapPanel', () => {
 					fix(INSIDE);
 					const start = page.getByRole('button', { name: 'Alusta' });
 					await expect.element(start).toBeDisabled();
-					await expect.element(start).toHaveAttribute('title', 'Oota, kuni vastus on valmis.');
+					await expect.element(start).toHaveAttribute('title', 'Ootan vastust.');
 					// `rerender` replaces every prop, so the panel lets go of the position and asks
 					// again (in the app only `busy` changes): a new fix.
 					await screen.rerender({ busy: false });

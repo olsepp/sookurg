@@ -329,7 +329,7 @@ export class MapState {
 	 */
 	areaChoice = $state.raw<AreaChoice | null>(null);
 	/**
-	 * "Jätka joonistamist" was clicked when the area being drawn had this many corners: from
+	 * "Jätka" was clicked when the area being drawn had this many corners: from
 	 * then on the line is drawn freely and doesn't end along an outline (a click on one is a
 	 * corner), until it is undone below that. Null otherwise.
 	 */
@@ -602,9 +602,27 @@ export class MapState {
 		return true;
 	}
 
-	/** A row of the distance button's menu: remember the line tool and turn it on (as `chooseTool`). */
+	/**
+	 * A row of the distance button's menu: remember the line tool and turn it on (as
+	 * `chooseTool`). "Murdjoon" goes back from "GPS-rada" to points (both are the `path` tool),
+	 * unless a track records.
+	 */
 	chooseLineTool(tool: LineTool): boolean {
+		if (tool === 'path' && !this.#recording) this.gpsTrack = false;
 		return this.chooseTool(tool);
+	}
+
+	/**
+	 * "GPS-rada" in the distance button's menu (spec 16 §5.7): the multi-point line, GPS mode
+	 * and track mode at once. A line being drawn with that tool is kept. Nothing while a track
+	 * records. Returns whether it was set.
+	 */
+	startTrackMode(): boolean {
+		if (this.#recording) return false;
+		this.#switchTool('path');
+		this.gpsMode = true;
+		this.gpsTrack = true;
+		return true;
 	}
 
 	/**
@@ -652,9 +670,9 @@ export class MapState {
 	 * of the line being drawn. Multi-point line (`path`): the start, or the next point;
 	 * nothing once the line has `MAX_LINE_POINTS`. A start is ignored while
 	 * `MAX_MEASUREMENTS` lines are finished. While a track records, a pinned track point
-	 * (as "Lisa punkt siia"). Nothing while an end question is open.
+	 * (as "Lisa punkt"). Nothing while an end question is open.
 	 *
-	 * `gps`: the point is the phone's position ("Lisa punkt siia"), not a click. Near an
+	 * `gps`: the point is the phone's position ("Lisa punkt"), not a click. Near an
 	 * outline, a start asks the start question and a straight line's end the end question,
 	 * which the line then waits for (spec 15 §7.6).
 	 */
@@ -800,7 +818,7 @@ export class MapState {
 
 	/**
 	 * A fix while a track records (spec 15 §7.2): added once it is `TRACK_SPACING` from the
-	 * last point, not while paused or `trackFull`. `manual` ("Lisa punkt siia", a map click):
+	 * last point, not while paused or `trackFull`. `manual` ("Lisa punkt", a map click):
 	 * always added, pinned, also while paused, unless `canPinTrackPoint` is false. `gps`:
 	 * the point is the phone's position (true but for a map click). Nothing while an end
 	 * question is open: the user stands at the end. Returns whether it was added. The caller
@@ -967,7 +985,7 @@ export class MapState {
 
 	/**
 	 * The area being drawn can end along an outline (spec 10 §6.2): its first corner lies on
-	 * one, and the user hasn't chosen to draw on freely ("Jätka joonistamist").
+	 * one, and the user hasn't chosen to draw on freely ("Jätka").
 	 */
 	get canEndAlongOutline(): boolean {
 		const points = this.areaPoints.length;
@@ -979,7 +997,7 @@ export class MapState {
 	 * A click in the area tool, in the order of spec 10 §6.2: on the first corner, the area
 	 * closes as with `closeArea()`; on an outline the first corner also lies on, the line ends
 	 * there and a side is to be chosen (`areaChoice`), unless it is drawn freely after
-	 * "Jätka joonistamist"; else the next corner. `on`: the
+	 * "Jätka"; else the next corner. `on`: the
 	 * outlines the point snapped onto (spec 10 §5.1), kept for the first corner. `outlines`:
 	 * their rings (only the panel has the features), copied when the line ends.
 	 *
@@ -1081,7 +1099,7 @@ export class MapState {
 	}
 
 	/**
-	 * "Jätka joonistamist" while choosing: back to drawing, the line's end its last corner.
+	 * "Jätka" while choosing: back to drawing, the line's end its last corner.
 	 * The line is drawn freely from here: a click on the outline is a corner, and the area
 	 * closes on its first corner, until the end is undone.
 	 */

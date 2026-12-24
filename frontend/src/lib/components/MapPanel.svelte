@@ -28,6 +28,7 @@
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { fly, slide, type TransitionConfig } from 'svelte/transition';
 	import { on } from 'svelte/events';
+	import { MediaQuery } from 'svelte/reactivity';
 	import type { MapLayer, StandProperties } from '#lib/chat/types.js';
 	import { fetchComposition, StandRequestError, type StandComposition } from '#lib/map/api.js';
 	import {
@@ -128,6 +129,9 @@
 	}
 
 	let { map, split, onclose, gps, busy = false }: Props = $props();
+
+	/** Beside the chat (`lg`); else the panel fills the screen: the phone layout (spec 16). */
+	const wide = new MediaQuery('min-width: 64rem');
 
 	// The position (spec 15 §8). The map centres on each new fix until the user pans it.
 	let following = $state(false);
@@ -358,7 +362,26 @@
 	/** The tool bar, for finding the distance button to give it the focus back. */
 	let toolBar: HTMLElement | null = null;
 
+	/** "Kihid" (phone layout, spec 16 §6): the basemap and the layers, closed by default. */
+	let layersOpen = $state(false);
+	const layersShown = $derived(layersOpen && !wide.current);
+	/** The "Kihid" button and its popover, for a press outside them. */
+	let layersArea: HTMLElement | null = null;
+	let layersButton = $state<HTMLElement | null>(null);
+
+	/** Finished lines and areas together, for "Eemalda kõik". */
+	const totalMeasured = $derived(map.measurements.length + map.areas.length);
+	/** "Mõõtmine" shows: a tool other than "Vali", something measured, or only a save error. */
+	const measureShown = $derived(
+		map.tool !== 'select' || totalMeasured > 0 || map.measurementsSaveError !== null
+	);
+
+	/** Heights (px) of the map and of what is at its bottom: the popover and the menu end above. */
+	let mapHeight = $state(0);
+	let bottomHeight = $state(0);
+
 	function chooseTool(tool: MapTool) {
+		layersOpen = false;
 		// Clicks now place points: a stand popup would only be in the way.
 		if (tool !== 'select') closePopup();
 		refusal = null;
@@ -383,6 +406,7 @@
 	/** A row of the menu: that line tool, remembered; the focus back on the distance button. */
 	function chooseLineRow(row: LineRow) {
 		closePopup();
+		layersOpen = false;
 		refusal = null;
 		if (row === 'track') chooseTrack();
 		else map.chooseLineTool(row);
@@ -436,12 +460,13 @@
 	/**
 	 * A press outside the tool bar (its buttons and the menu) closes the menu. A press on
 	 * another tool button is left to its click, which closes the menu and switches the tool
-	 * at once: closing on the press would move the green block back first.
+	 * at once: closing on the press would move the green block back first. A press outside
+	 * "Kihid" closes that.
 	 */
 	function onpointerdowncapture(event: PointerEvent) {
-		if (!lineMenuOpen || !(event.target instanceof Node)) return;
-		if (toolBar?.contains(event.target)) return;
-		lineMenuOpen = false;
+		if (!(event.target instanceof Node)) return;
+		if (lineMenuOpen && !toolBar?.contains(event.target)) lineMenuOpen = false;
+		if (layersOpen && !layersArea?.contains(event.target)) layersOpen = false;
 	}
 
 	/**
@@ -450,8 +475,6 @@
 	 * crosses (`border`, spec 10 §6.2).
 	 */
 	let refusal = $state<'sides' | 'border' | null>(null);
-	/** Finished lines and areas together, for "Eemalda kõik". */
-	const totalMeasured = $derived(map.measurements.length + map.areas.length);
 
 	/** Set once the map exists: zoom to a search match (its row or marker was clicked). */
 	let zoomToMatch: ((marker: MatchMarker) => void) | null = null;
@@ -2221,7 +2244,8 @@
 		}
 		if (event.key !== 'Escape') return;
 		// (After the note box, above.) An open tool menu first, then a dragged point (back where it was), then the
-		// border question, then a line or area being drawn, then the popup, the panel on the next Escape.
+		// border question, then "Kihid", then a line or area being drawn, then the popup, the
+		// panel on the next Escape.
 		if (lineMenuOpen) closeLineMenu(true);
 		else if (map.drag) map.cancelDrag();
 		// The tool switch question, or "Loobu rajast?": as "Tagasi".
@@ -2229,6 +2253,10 @@
 		else if (discardAsked) void keepRecording();
 		// The border question: as "Tagasi" (a start one as "Jäta siia").
 		else if (map.borderQuestion) map.closeBorderQuestion();
+		else if (layersShown && !map.areaChoice) {
+			layersOpen = false;
+			layersButton?.focus();
+		}
 		// A recording track is dropped only with "Katkesta": a stray key mustn't lose a walk.
 		else if (drawingLine && !map.recording) map.cancelLine();
 		else if (drawingArea) cancelArea();
@@ -2268,6 +2296,258 @@
 		<circle cx="9" cy="8" r="1.6" fill="currentColor" />
 		<circle cx="15" cy="16" r="1.6" fill="currentColor" />
 		<circle cx="20.5" cy="6" r="1.6" fill="currentColor" />
+	{/if}
+{/snippet}
+
+<!-- The body of "Mõõtmine", in the box or at the bottom of a phone's map. -->
+{#snippet measureBody()}
+	<MeasureBox
+		bind:this={measureBox}
+		{map}
+		{gps}
+		{busy}
+		bind:refusal
+		{discardAsked}
+		{savedTrack}
+		ontap={(point) => tapAt?.(point)}
+		onstart={followPosition}
+		{continueDrawing}
+		{undoAreaPoint}
+		{cancelArea}
+		{cancelLine}
+		{keepRecording}
+	/>
+{/snippet}
+
+<!-- The layer checkboxes (or the search matches), the legends of the layers that are on and
+     the highlight's row: in the box, or for a thumb (`touch`) in "Kihid". -->
+{#snippet layerControls(touch: boolean)}
+	{#if map.kind === 'search'}
+		<!-- The matches are the whole map: a list instead of layer checkboxes. A row
+		     zooms to its match; choosing one happens in the chat. -->
+		<ol class={['flex flex-col', !touch && 'max-h-64 overflow-y-auto']} aria-label="Otsingu vasted">
+			{#each markers as marker (marker.n)}
+				<li>
+					<button
+						type="button"
+						onclick={() => zoomToMatch?.(marker)}
+						title="Näita kaardil"
+						class={[
+							'flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-stone-100',
+							touch && 'min-h-10',
+							FOCUS_CLASS
+						]}
+					>
+						<span
+							class="grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold text-white"
+							style:background-color={MATCH_COLOR}
+							aria-hidden="true">{marker.n}</span
+						>
+						<span class="truncate">
+							<span class="sr-only">{marker.n}.</span>
+							{marker.label}
+						</span>
+					</button>
+				</li>
+			{/each}
+		</ol>
+	{:else}
+		{@const ofProperty = map.kind === 'property'}
+		{@const row = [LAYER_ROW_CLASS, touch && 'min-h-10 py-0!']}
+		{@const label = [LAYER_LABEL_CLASS, touch && 'min-h-10']}
+		{@const checkbox = [CHECKBOX_CLASS, touch && 'size-4.5!']}
+		<div class="-mx-0.5 flex flex-col">
+			{#if !touch}
+				<p
+					class="px-1.5 pb-0.5 text-[0.6875rem] font-semibold tracking-wide text-stone-500 uppercase"
+				>
+					Kihid
+				</p>
+			{/if}
+			{#if ofProperty}
+				<div class={row}>
+					<label class={label}>
+						<input
+							type="checkbox"
+							bind:checked={map.propertyVisible}
+							disabled={!map.property}
+							class={checkbox}
+						/>
+						Kinnistu
+					</label>
+				</div>
+			{/if}
+			{#if map.kind !== null}
+				<div class={row}>
+					<label class={label}>
+						<input
+							type="checkbox"
+							bind:checked={map.unitsVisible}
+							disabled={!map.parcel}
+							class={checkbox}
+						/>
+						{ofProperty ? 'Katastriüksused' : 'Katastriüksus'}
+					</label>
+				</div>
+			{/if}
+			<div class={row}>
+				<label class={label}>
+					<input
+						type="checkbox"
+						checked={map.standsVisible}
+						disabled={!map.canLoadStands || map.standsStatus === 'empty'}
+						onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
+						class={checkbox}
+					/>
+					Eraldised
+				</label>
+				<span class="text-xs" aria-live="polite">
+					{#if map.standsStatus === 'loading'}
+						<span in:smoothFade class="flex"><Spinner label="Laen eraldisi…" /></span>
+					{:else if map.standsStatus === 'empty'}
+						<span in:smoothFade class="text-stone-500">Eraldisi pole</span>
+					{:else if map.standsStatus === 'error'}
+						<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
+					{/if}
+				</span>
+			</div>
+			{#if map.kind === 'unit' || map.kind === 'property'}
+				<div class={row}>
+					<label class={label}>
+						<input
+							type="checkbox"
+							checked={map.notificationsVisible}
+							disabled={landLayerDisabled(map.notificationsStatus, map.notifications)}
+							onchange={(event) => map.setNotificationsVisible(event.currentTarget.checked)}
+							class={checkbox}
+						/>
+						Metsateatised
+					</label>
+					<span class="text-xs" aria-live="polite">
+						{#if map.notificationsStatus === 'loading'}
+							<span in:smoothFade class="flex"><Spinner label="Laen metsateatisi…" /></span>
+						{:else if map.notificationsStatus === 'empty'}
+							<span in:smoothFade class="text-stone-500">Kehtivaid pole</span>
+						{:else if map.notificationsStatus === 'error'}
+							<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
+						{/if}
+					</span>
+				</div>
+				<div class={row}>
+					<label class={label}>
+						<input
+							type="checkbox"
+							checked={map.protectionVisible}
+							disabled={landLayerDisabled(map.protectionStatus, map.protection)}
+							onchange={(event) => map.setProtectionVisible(event.currentTarget.checked)}
+							class={checkbox}
+						/>
+						Looduskaitse
+					</label>
+					<span class="text-xs" aria-live="polite">
+						{#if map.protectionStatus === 'loading'}
+							<span in:smoothFade class="flex"><Spinner label="Laen looduskaitset…" /></span>
+						{:else if map.protectionStatus === 'empty'}
+							<span in:smoothFade class="text-stone-500">Lähedal pole</span>
+						{:else if map.protectionStatus === 'error'}
+							<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
+						{/if}
+					</span>
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if map.standsVisible && legend.length > 0}
+		<ul
+			transition:smoothSlide
+			class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
+			aria-label="Peapuuliigid"
+		>
+			{#each legend as row (row.group.id)}
+				<li class="flex items-center gap-2">
+					<span
+						class="size-3 shrink-0 rounded-sm border"
+						style:background-color={withAlpha(row.group.color, 0.7)}
+						style:border-color={darken(row.group.color, 0.6)}
+					></span>
+					<span class="flex-1">{row.group.label}</span>
+					<span class="text-stone-500 tabular-nums">{row.area}</span>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if map.notificationsVisible && notificationLegendRows.length > 0}
+		<ul
+			transition:smoothSlide
+			class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
+			aria-label="Metsateatised"
+		>
+			{#each notificationLegendRows as row (row.group)}
+				<li class="flex items-center gap-2">
+					<span
+						class="size-4 shrink-0 rounded-sm border-2 bg-white"
+						style:border-color={row.style.color}
+						style:border-style={legendBorder(row.style)}
+						style:background-image={hatchBackground(row.style)}
+						aria-hidden="true"
+					></span>
+					<span class="flex-1">{row.label}</span>
+					<span class="text-stone-500 tabular-nums">{row.count} · {row.area}</span>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if map.protectionVisible && protectionLegendRows.length > 0}
+		<ul
+			transition:smoothSlide
+			class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
+			aria-label="Looduskaitse"
+		>
+			{#each protectionLegendRows as row (row.kind)}
+				{@const style = row.style}
+				<li class="flex items-center gap-2">
+					{#if style.marker === 'square'}
+						<span class="grid size-3 shrink-0 place-items-center" aria-hidden="true">
+							<span class="size-2" style:background-color={style.color}></span>
+						</span>
+					{:else}
+						<span
+							class="size-3 shrink-0 rounded-sm border-2"
+							style:border-color={style.color}
+							style:border-style={legendBorder(style)}
+							style:background-color={withAlpha(style.color, style.fill)}
+							aria-hidden="true"
+						></span>
+					{/if}
+					<span>{row.label}</span>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if map.highlight}
+		<div
+			transition:smoothSlide
+			class="flex items-center gap-2 border-t border-stone-200 px-1 pt-2 text-xs"
+		>
+			<span class="size-3 shrink-0 rounded-sm border-2 border-red-600 bg-white" aria-hidden="true"
+			></span>
+			<span class="flex-1">
+				Esile tõstetud: <span class="font-medium">{map.highlight.name}</span>
+			</span>
+			<button
+				type="button"
+				onclick={() => map.clearHighlight()}
+				aria-label="Eemalda esiletõstmine"
+				title="Eemalda esiletõstmine"
+				class={[REMOVE_CLASS, 'hover:bg-stone-100', touch && 'size-10 shrink-0']}
+			>
+				✕
+			</button>
+		</div>
 	{/if}
 {/snippet}
 
@@ -2330,7 +2610,7 @@
 	>
 		<!-- Like the chat header next to it: same surface, 60px with its hairline. -->
 		<header
-			class="flex h-15 shrink-0 items-center justify-between gap-4 border-b border-stone-200 bg-stone-50 pr-3 pl-4"
+			class="flex h-15 shrink-0 items-center justify-between gap-4 border-b border-stone-200 bg-stone-50 pr-3 pl-4 max-lg:pr-2"
 		>
 			<h2 id="map-panel-title" class="truncate text-base font-semibold text-stone-800">
 				Kaart
@@ -2345,7 +2625,7 @@
 				disabled={map.recording}
 				aria-label="Sulge kaart"
 				title={map.recording ? MSG_TRACK_LOCKED : 'Sulge kaart'}
-				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:text-stone-300 disabled:hover:bg-transparent"
+				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:text-stone-300 disabled:hover:bg-transparent max-lg:size-11"
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -2394,7 +2674,7 @@
 			</p>
 		{/if}
 
-		<div class="relative min-h-0 flex-1">
+		<div class="relative min-h-0 flex-1" bind:clientHeight={mapHeight}>
 			<!-- `tabindex="-1"`: it gets the focus back when the note box closes (and then takes
 			     OpenLayers' arrow keys); it isn't a Tab stop. -->
 			<div
@@ -2405,266 +2685,102 @@
 				tabindex="-1"
 			></div>
 
-			<!-- A fixed width, so the box doesn't jump as its content changes. -->
-			<div
-				class="absolute top-2 left-2 flex w-60 max-w-[calc(100%-4.5rem)] flex-col gap-2.5 rounded-xl bg-white/90 p-2 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
-			>
-				<SegmentedControl
-					label="Aluskaart"
-					options={BASEMAPS}
-					value={basemap}
-					onselect={(id) => (basemap = id)}
-				/>
+			<!-- Side by side: one box with everything. A fixed width, so it doesn't jump as its
+			     content changes. -->
+			{#if wide.current}
+				<div
+					class="absolute top-2 left-2 flex w-60 max-w-[calc(100%-4.5rem)] flex-col gap-2.5 rounded-xl bg-white/90 p-2 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
+				>
+					<SegmentedControl
+						label="Aluskaart"
+						options={BASEMAPS}
+						value={basemap}
+						onselect={(id) => (basemap = id)}
+					/>
 
-				<!-- Also with only the save error: it can follow "Eemalda kõik" in the select tool. -->
-				{#if map.tool !== 'select' || totalMeasured > 0 || map.measurementsSaveError}
-					<div
-						transition:smoothSlide
-						class="rounded-lg bg-fuchsia-50/70 p-2 ring-1 ring-fuchsia-200/80 ring-inset"
-					>
-						<MeasureBox
-							bind:this={measureBox}
-							{map}
-							{gps}
-							{busy}
-							bind:refusal
-							{discardAsked}
-							{savedTrack}
-							ontap={(point) => tapAt?.(point)}
-							onstart={followPosition}
-							{continueDrawing}
-							{undoAreaPoint}
-							{cancelArea}
-							{cancelLine}
-							{keepRecording}
-						/>
-					</div>
-				{/if}
-
-				{#if map.kind === 'search'}
-					<!-- The matches are the whole map: a list instead of layer checkboxes. A row
-					     zooms to its match; choosing one happens in the chat. -->
-					<ol class="flex max-h-64 flex-col overflow-y-auto" aria-label="Otsingu vasted">
-						{#each markers as marker (marker.n)}
-							<li>
-								<button
-									type="button"
-									onclick={() => zoomToMatch?.(marker)}
-									title="Näita kaardil"
-									class={`flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-stone-100 ${FOCUS_CLASS}`}
-								>
-									<span
-										class="grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold text-white"
-										style:background-color={MATCH_COLOR}
-										aria-hidden="true">{marker.n}</span
-									>
-									<span class="truncate">
-										<span class="sr-only">{marker.n}.</span>
-										{marker.label}
-									</span>
-								</button>
-							</li>
-						{/each}
-					</ol>
-				{:else}
-					{@const ofProperty = map.kind === 'property'}
-					<div class="-mx-0.5 flex flex-col">
-						<p
-							class="px-1.5 pb-0.5 text-[0.6875rem] font-semibold tracking-wide text-stone-500 uppercase"
+					<!-- Also with only the save error: it can follow "Eemalda kõik" in the select tool. -->
+					{#if measureShown}
+						<div
+							transition:smoothSlide
+							class="rounded-lg bg-fuchsia-50/70 p-2 ring-1 ring-fuchsia-200/80 ring-inset"
 						>
-							Kihid
-						</p>
-						{#if ofProperty}
-							<div class={LAYER_ROW_CLASS}>
-								<label class={LAYER_LABEL_CLASS}>
-									<input
-										type="checkbox"
-										bind:checked={map.propertyVisible}
-										disabled={!map.property}
-										class={CHECKBOX_CLASS}
-									/>
-									Kinnistu
-								</label>
-							</div>
-						{/if}
-						{#if map.kind !== null}
-							<div class={LAYER_ROW_CLASS}>
-								<label class={LAYER_LABEL_CLASS}>
-									<input
-										type="checkbox"
-										bind:checked={map.unitsVisible}
-										disabled={!map.parcel}
-										class={CHECKBOX_CLASS}
-									/>
-									{ofProperty ? 'Katastriüksused' : 'Katastriüksus'}
-								</label>
-							</div>
-						{/if}
-						<div class={LAYER_ROW_CLASS}>
-							<label class={LAYER_LABEL_CLASS}>
-								<input
-									type="checkbox"
-									checked={map.standsVisible}
-									disabled={!map.canLoadStands || map.standsStatus === 'empty'}
-									onchange={(event) => map.setStandsVisible(event.currentTarget.checked)}
-									class={CHECKBOX_CLASS}
-								/>
-								Eraldised
-							</label>
-							<span class="text-xs" aria-live="polite">
-								{#if map.standsStatus === 'loading'}
-									<span in:smoothFade class="flex"><Spinner label="Laen eraldisi…" /></span>
-								{:else if map.standsStatus === 'empty'}
-									<span in:smoothFade class="text-stone-500">Eraldisi pole</span>
-								{:else if map.standsStatus === 'error'}
-									<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
-								{/if}
-							</span>
+							{@render measureBody()}
 						</div>
-						{#if map.kind === 'unit' || map.kind === 'property'}
-							<div class={LAYER_ROW_CLASS}>
-								<label class={LAYER_LABEL_CLASS}>
-									<input
-										type="checkbox"
-										checked={map.notificationsVisible}
-										disabled={landLayerDisabled(map.notificationsStatus, map.notifications)}
-										onchange={(event) => map.setNotificationsVisible(event.currentTarget.checked)}
-										class={CHECKBOX_CLASS}
-									/>
-									Metsateatised
-								</label>
-								<span class="text-xs" aria-live="polite">
-									{#if map.notificationsStatus === 'loading'}
-										<span in:smoothFade class="flex"><Spinner label="Laen metsateatisi…" /></span>
-									{:else if map.notificationsStatus === 'empty'}
-										<span in:smoothFade class="text-stone-500">Kehtivaid pole</span>
-									{:else if map.notificationsStatus === 'error'}
-										<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
-									{/if}
-								</span>
-							</div>
-							<div class={LAYER_ROW_CLASS}>
-								<label class={LAYER_LABEL_CLASS}>
-									<input
-										type="checkbox"
-										checked={map.protectionVisible}
-										disabled={landLayerDisabled(map.protectionStatus, map.protection)}
-										onchange={(event) => map.setProtectionVisible(event.currentTarget.checked)}
-										class={CHECKBOX_CLASS}
-									/>
-									Looduskaitse
-								</label>
-								<span class="text-xs" aria-live="polite">
-									{#if map.protectionStatus === 'loading'}
-										<span in:smoothFade class="flex"><Spinner label="Laen looduskaitset…" /></span>
-									{:else if map.protectionStatus === 'empty'}
-										<span in:smoothFade class="text-stone-500">Lähedal pole</span>
-									{:else if map.protectionStatus === 'error'}
-										<span in:smoothFade class="text-red-700">Laadimine ebaõnnestus</span>
-									{/if}
-								</span>
-							</div>
-						{/if}
-					</div>
-				{/if}
+					{/if}
 
-				{#if map.standsVisible && legend.length > 0}
-					<ul
-						transition:smoothSlide
-						class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
-						aria-label="Peapuuliigid"
-					>
-						{#each legend as row (row.group.id)}
-							<li class="flex items-center gap-2">
-								<span
-									class="size-3 shrink-0 rounded-sm border"
-									style:background-color={withAlpha(row.group.color, 0.7)}
-									style:border-color={darken(row.group.color, 0.6)}
-								></span>
-								<span class="flex-1">{row.group.label}</span>
-								<span class="text-stone-500 tabular-nums">{row.area}</span>
-							</li>
-						{/each}
-					</ul>
-				{/if}
+					{@render layerControls(false)}
+				</div>
+			{/if}
 
-				{#if map.notificationsVisible && notificationLegendRows.length > 0}
-					<ul
-						transition:smoothSlide
-						class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
-						aria-label="Metsateatised"
-					>
-						{#each notificationLegendRows as row (row.group)}
-							<li class="flex items-center gap-2">
-								<span
-									class="size-4 shrink-0 rounded-sm border-2 bg-white"
-									style:border-color={row.style.color}
-									style:border-style={legendBorder(row.style)}
-									style:background-image={hatchBackground(row.style)}
-									aria-hidden="true"
-								></span>
-								<span class="flex-1">{row.label}</span>
-								<span class="text-stone-500 tabular-nums">{row.count} · {row.area}</span>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-
-				{#if map.protectionVisible && protectionLegendRows.length > 0}
-					<ul
-						transition:smoothSlide
-						class="flex flex-col gap-1 border-t border-stone-200 px-1 pt-2 text-xs"
-						aria-label="Looduskaitse"
-					>
-						{#each protectionLegendRows as row (row.kind)}
-							{@const style = row.style}
-							<li class="flex items-center gap-2">
-								{#if style.marker === 'square'}
-									<span class="grid size-3 shrink-0 place-items-center" aria-hidden="true">
-										<span class="size-2" style:background-color={style.color}></span>
-									</span>
-								{:else}
-									<span
-										class="size-3 shrink-0 rounded-sm border-2"
-										style:border-color={style.color}
-										style:border-style={legendBorder(style)}
-										style:background-color={withAlpha(style.color, style.fill)}
-										aria-hidden="true"
-									></span>
-								{/if}
-								<span>{row.label}</span>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-
-				{#if map.highlight}
+			<!-- "Minu asukoht", then zooming: floating like the tools, in the top-right corner. On a
+			     phone "Kihid" comes first, and pinching zooms (spec 16 §7). -->
+			<div
+				class={[
+					'absolute flex flex-col items-end gap-2',
+					wide.current ? 'top-2 right-2' : 'top-3 right-3'
+				]}
+			>
+				{#if !wide.current}
 					<div
-						transition:smoothSlide
-						class="flex items-center gap-2 border-t border-stone-200 px-1 pt-2 text-xs"
+						{@attach (node) => {
+							layersArea = node;
+							return () => (layersArea = null);
+						}}
 					>
-						<span
-							class="size-3 shrink-0 rounded-sm border-2 border-red-600 bg-white"
-							aria-hidden="true"
-						></span>
-						<span class="flex-1">
-							Esile tõstetud: <span class="font-medium">{map.highlight.name}</span>
-						</span>
 						<button
 							type="button"
-							onclick={() => map.clearHighlight()}
-							aria-label="Eemalda esiletõstmine"
-							title="Eemalda esiletõstmine"
-							class={`${REMOVE_CLASS} hover:bg-stone-100`}
+							bind:this={layersButton}
+							onclick={() => (layersOpen = !layersOpen)}
+							aria-label="Kihid"
+							aria-expanded={layersShown}
+							aria-controls={layersShown ? 'map-layers' : undefined}
+							title="Aluskaart ja kihid"
+							class={[
+								'grid size-11 place-items-center rounded-full shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm transition-colors',
+								layersShown
+									? 'bg-emerald-800 text-white'
+									: 'bg-white/90 text-stone-600 hover:bg-white hover:text-stone-900',
+								FOCUS_CLASS
+							]}
 						>
-							✕
+							<svg
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="size-5"
+								aria-hidden="true"
+							>
+								<path d="M12 3 3 8l9 5 9-5-9-5Z" />
+								<path d="M3 12.5l9 5 9-5" />
+								<path d="M3 17l9 5 9-5" />
+							</svg>
 						</button>
+						{#if layersShown}
+							<!-- To the button's left, ending 12 px above the tool bar. -->
+							<div
+								id="map-layers"
+								role="dialog"
+								aria-label="Kihid"
+								tabindex="-1"
+								transition:smoothFade
+								class="absolute top-0 right-full mr-2 flex w-57 flex-col gap-2 overflow-y-auto overscroll-contain rounded-xl bg-white p-2.5 text-sm text-stone-800 shadow-xl ring-1 shadow-stone-900/15 ring-stone-900/10"
+								style:max-height="{mapHeight - bottomHeight - 24}px"
+							>
+								<SegmentedControl
+									label="Aluskaart"
+									size="touch"
+									options={BASEMAPS}
+									value={basemap}
+									onselect={(id) => (basemap = id)}
+								/>
+								{@render layerControls(true)}
+							</div>
+						{/if}
 					</div>
 				{/if}
-			</div>
-
-			<!-- "Minu asukoht", then zooming: floating like the tools, in the top-right corner. -->
-			<div class="absolute top-2 right-2 flex flex-col items-end gap-2">
 				{#if gps?.supported}
 					<button
 						type="button"
@@ -2701,142 +2817,175 @@
 						</svg>
 					</button>
 				{/if}
-				<div
-					class="flex flex-col gap-0.5 rounded-xl bg-white/90 p-1 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
-					role="group"
-					aria-label="Suumimine"
-				>
-					{#each zoomButtons as { delta, label, enabled } (delta)}
-						<button
-							type="button"
-							onclick={() => zoomBy?.(delta)}
-							disabled={!enabled}
-							aria-label={label}
-							title={label}
-							class={`grid size-9 place-items-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900 disabled:text-stone-300 disabled:hover:bg-transparent ${FOCUS_CLASS}`}
-						>
-							<svg
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="2"
-								stroke-linecap="round"
-								class="size-5"
-								aria-hidden="true"
-							>
-								<path d={delta > 0 ? 'M12 5v14M5 12h14' : 'M5 12h14'} />
-							</svg>
-						</button>
-					{/each}
-				</div>
-			</div>
-
-			<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->
-			<div
-				class="absolute bottom-2 left-2"
-				{@attach (node) => {
-					toolBar = node;
-					return () => (toolBar = null);
-				}}
-			>
-				{#if lineMenuOpen}
-					<!-- Above the distance button: the tool bar is in the map's bottom-left corner. -->
+				{#if wide.current}
 					<div
-						role="menu"
-						tabindex="-1"
-						aria-label="Kauguse mõõtmine"
-						onkeydown={lineMenuKey}
-						transition:pop
-						class="absolute bottom-full left-0 mb-2 flex w-56 flex-col gap-0.5 rounded-xl bg-white/95 p-1 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
+						class="flex flex-col gap-0.5 rounded-xl bg-white/90 p-1 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm"
+						role="group"
+						aria-label="Suumimine"
 					>
-						{#each lineRows as row (row.id)}
-							{@const checked = lineRow === row.id}
+						{#each zoomButtons as { delta, label, enabled } (delta)}
 							<button
 								type="button"
-								role="menuitemradio"
-								aria-checked={checked}
-								tabindex={checked ? 0 : -1}
-								onclick={() => chooseLineRow(row.id)}
-								disabled={row.disabled}
-								title={row.disabled ? row.hint : undefined}
-								class={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors enabled:hover:bg-stone-100 disabled:opacity-60 ${FOCUS_CLASS}`}
+								onclick={() => zoomBy?.(delta)}
+								disabled={!enabled}
+								aria-label={label}
+								title={label}
+								class={`grid size-9 place-items-center rounded-lg text-stone-600 transition-colors hover:bg-stone-900/5 hover:text-stone-900 disabled:text-stone-300 disabled:hover:bg-transparent ${FOCUS_CLASS}`}
 							>
 								<svg
 									viewBox="0 0 24 24"
 									fill="none"
 									stroke="currentColor"
-									stroke-width="1.8"
+									stroke-width="2"
 									stroke-linecap="round"
-									stroke-linejoin="round"
-									class={['size-5 shrink-0', checked ? 'text-emerald-800' : 'text-stone-500']}
+									class="size-5"
 									aria-hidden="true"
 								>
-									{@render lineIcon(row.id)}
+									<path d={delta > 0 ? 'M12 5v14M5 12h14' : 'M5 12h14'} />
 								</svg>
-								<span class="flex flex-1 flex-col">
-									<span class={['font-medium', checked ? 'text-emerald-800' : 'text-stone-800']}>
-										{row.name}
-									</span>
-									<span class="text-xs text-stone-500">{row.hint}</span>
-								</span>
-								{#if checked}
-									<svg
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="2.2"
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										class="size-4 shrink-0 text-emerald-800"
-										aria-hidden="true"
-									>
-										<path d="M5 12.5 9.5 17 19 7" />
-									</svg>
-								{/if}
 							</button>
 						{/each}
 					</div>
 				{/if}
-				<SegmentedControl
-					label="Tööriist"
-					size="icon"
-					options={TOOLS}
-					value={toolButton}
-					expanded={lineMenuOpen ? 'line' : null}
-					onselect={selectToolButton}
+			</div>
+
+			<!-- The bottom-left corner: the tools. On a phone "Mõõtmine" is under them, over the
+			     map's whole width; the empty part beside the tools lets touches through. -->
+			<div
+				bind:offsetHeight={bottomHeight}
+				class={[
+					'absolute',
+					wide.current
+						? 'bottom-2 left-2'
+						: 'pointer-events-none inset-x-0 bottom-0 flex flex-col items-start'
+				]}
+			>
+				<!-- The tools: icon buttons in the bottom-left corner, named by their label. -->
+				<div
+					class={[
+						'pointer-events-auto relative',
+						!wide.current && ['ml-3', measureShown ? 'mb-3' : 'mb-7']
+					]}
+					{@attach (node) => {
+						toolBar = node;
+						return () => (toolBar = null);
+					}}
 				>
-					{#snippet icon(id)}
-						<svg
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							stroke-width="1.8"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							class="size-5"
-							aria-hidden="true"
+					{#if lineMenuOpen}
+						<!-- Above the distance button: the tool bar is in the map's bottom-left corner. -->
+						<div
+							role="menu"
+							tabindex="-1"
+							aria-label="Kauguse mõõtmine"
+							onkeydown={lineMenuKey}
+							transition:pop
+							style:max-height={wide.current ? undefined : `${mapHeight - bottomHeight - 16}px`}
+							class="absolute bottom-full left-0 mb-2 flex w-56 flex-col gap-0.5 rounded-xl bg-white/95 p-1 text-sm text-stone-700 shadow-lg ring-1 shadow-stone-900/10 ring-stone-900/10 backdrop-blur-sm max-lg:w-63 max-lg:overflow-y-auto max-lg:overscroll-contain"
 						>
-							{#if id === 'select'}
-								<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
-							{:else if id === 'line'}
-								{@render lineIcon(lineRow)}
-							{:else if id === 'area'}
-								<path d="M5 8.5 12 4l7 5.5-2.5 9.5h-9L5 8.5Z" />
-								<circle cx="5" cy="8.5" r="1.6" fill="currentColor" />
-								<circle cx="12" cy="4" r="1.6" fill="currentColor" />
-								<circle cx="19" cy="9.5" r="1.6" fill="currentColor" />
-								<circle cx="16.5" cy="19" r="1.6" fill="currentColor" />
-								<circle cx="7.5" cy="19" r="1.6" fill="currentColor" />
-							{:else}
-								<!-- A map pin. -->
-								<path
-									d="M12 21.5s-6.75-6.4-6.75-11.75a6.75 6.75 0 0 1 13.5 0C18.75 15.1 12 21.5 12 21.5Z"
-								/>
-								<circle cx="12" cy="9.75" r="2.4" />
-							{/if}
-						</svg>
-					{/snippet}
-				</SegmentedControl>
+							{#each lineRows as row (row.id)}
+								{@const checked = lineRow === row.id}
+								<button
+									type="button"
+									role="menuitemradio"
+									aria-checked={checked}
+									tabindex={checked ? 0 : -1}
+									onclick={() => chooseLineRow(row.id)}
+									disabled={row.disabled}
+									title={row.disabled ? row.hint : undefined}
+									class={[
+										'flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors enabled:hover:bg-stone-100 disabled:opacity-60 max-lg:min-h-13 max-lg:shrink-0 max-lg:px-2.5',
+										checked && 'max-lg:bg-emerald-50',
+										FOCUS_CLASS
+									]}
+								>
+									<svg
+										viewBox="0 0 24 24"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="1.8"
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										class={['size-5 shrink-0', checked ? 'text-emerald-800' : 'text-stone-500']}
+										aria-hidden="true"
+									>
+										{@render lineIcon(row.id)}
+									</svg>
+									<span class="flex flex-1 flex-col">
+										<span class={['font-medium', checked ? 'text-emerald-800' : 'text-stone-800']}>
+											{row.name}
+										</span>
+										<span class="text-xs text-stone-500">{row.hint}</span>
+									</span>
+									{#if checked}
+										<svg
+											viewBox="0 0 24 24"
+											fill="none"
+											stroke="currentColor"
+											stroke-width="2.2"
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											class="size-4 shrink-0 text-emerald-800"
+											aria-hidden="true"
+										>
+											<path d="M5 12.5 9.5 17 19 7" />
+										</svg>
+									{/if}
+								</button>
+							{/each}
+						</div>
+					{/if}
+					<SegmentedControl
+						label="Tööriist"
+						size={wide.current ? 'icon' : 'touch-icon'}
+						options={TOOLS}
+						value={toolButton}
+						expanded={lineMenuOpen ? 'line' : null}
+						onselect={selectToolButton}
+					>
+						{#snippet icon(id)}
+							<svg
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.8"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="size-5"
+								aria-hidden="true"
+							>
+								{#if id === 'select'}
+									<path d="M5 3l5.5 16 2.4-6.6L19.5 10 5 3Z" />
+								{:else if id === 'line'}
+									{@render lineIcon(lineRow)}
+								{:else if id === 'area'}
+									<path d="M5 8.5 12 4l7 5.5-2.5 9.5h-9L5 8.5Z" />
+									<circle cx="5" cy="8.5" r="1.6" fill="currentColor" />
+									<circle cx="12" cy="4" r="1.6" fill="currentColor" />
+									<circle cx="19" cy="9.5" r="1.6" fill="currentColor" />
+									<circle cx="16.5" cy="19" r="1.6" fill="currentColor" />
+									<circle cx="7.5" cy="19" r="1.6" fill="currentColor" />
+								{:else}
+									<!-- A map pin. -->
+									<path
+										d="M12 21.5s-6.75-6.4-6.75-11.75a6.75 6.75 0 0 1 13.5 0C18.75 15.1 12 21.5 12 21.5Z"
+									/>
+									<circle cx="12" cy="9.75" r="2.4" />
+								{/if}
+							</svg>
+						{/snippet}
+					</SegmentedControl>
+				</div>
+				{#if !wide.current && measureShown}
+					<!-- Until the bar of spec 16 §5.2: the box as it is, at most half the map high. -->
+					<section
+						transition:smoothSlide
+						aria-label="Mõõtmine"
+						style:max-height="{mapHeight / 2}px"
+						class="pointer-events-auto w-full shrink-0 overflow-y-auto overscroll-contain rounded-t-2xl bg-white px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] text-stone-700 shadow-[0_-4px_18px_rgba(28,25,23,0.14)]"
+					>
+						{@render measureBody()}
+					</section>
+				{/if}
 			</div>
 
 			<!-- The border question (spec 15 §7.6): a pulsing ring where "Pane piirile" would put
@@ -3090,3 +3239,28 @@
 		</div>
 	</div>
 </aside>
+
+<style>
+	/* The phone layout (narrower than `lg`): the bottom belongs to the measuring controls, so
+	   the data's attribution is at the top left, clear of the round buttons (spec 16 §7). */
+	@media not all and (min-width: 64rem) {
+		.map :global(.ol-attribution) {
+			inset: 0 auto auto 0;
+			max-width: calc(100% - 4.5rem);
+			border-radius: 0 0 4px;
+			text-align: left;
+		}
+
+		.map :global(.ol-attribution ul) {
+			padding: 1px 6px;
+			font-size: 10px;
+			line-height: 1.3;
+		}
+
+		/* The north button, shown while the map is rotated: under "Kihid" and "Minu asukoht". */
+		.map :global(.ol-rotate) {
+			top: 7.5rem;
+			right: 1.25rem;
+		}
+	}
+</style>

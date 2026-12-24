@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { fromLonLat } from 'ol/proj';
@@ -61,7 +61,10 @@ async function panel(
 	gps?: GpsTracker,
 	busy = false
 ) {
-	const result = render(MapPanel, { props: { map, onclose, split, gps, busy } });
+	// As the chat's row: side by side, the panel has its height from it.
+	const target = document.body.appendChild(document.createElement('div'));
+	target.className = '@container flex h-dvh justify-end';
+	const result = render(MapPanel, { target, props: { map, onclose, split, gps, busy } });
 	const aside = document.querySelector('aside')!;
 	await new Promise(requestAnimationFrame); // the intro has started by now
 	await expect.poll(() => aside.getAnimations().length).toBe(0);
@@ -110,35 +113,67 @@ function pending() {
 const UNIT = 'ky:21401:001:0123';
 const protectionBox = () => page.getByRole('checkbox', { name: /^Looduskaitse/ });
 
+function fakeGps(options: { secure?: boolean; supported?: boolean } = {}) {
+	let success: PositionCallback | null = null;
+	const geolocation = {
+		watchPosition: vi.fn((ok: PositionCallback) => {
+			success = ok;
+			return 1;
+		}),
+		clearWatch: vi.fn(() => {
+			success = null;
+		})
+	};
+	const gps = new GpsTracker({
+		geolocation: options.supported === false ? null : geolocation,
+		secure: options.secure ?? true,
+		screenLock: { kind: 'none', onchange: null, acquire: async () => false, release() {} }
+	});
+	const fix = (point: LonLat, accuracy = 6) =>
+		success?.({
+			coords: { longitude: point[0], latitude: point[1], accuracy }
+		} as GeolocationPosition);
+	return { gps, geolocation, fix };
+}
+
+function unitMap() {
+	const map = new MapState(noStands, noStands, nothingNear);
+	map.apply(event('parcel', 'ky:A', collection(square(26, 58, {}))));
+	return map;
+}
+
+const myPosition = () => page.getByRole('button', { name: 'Minu asukoht' });
+
+/** The map beside the chat (`lg`); the phone layout has its own tests, at the end. */
+const WIDE = [1200, 800] as const;
+const PHONE = [390, 844] as const;
+
 describe('MapPanel', () => {
+	beforeEach(() => page.viewport(...WIDE));
+
 	it('has a width handle beside the chat: arrow keys resize, a double click resets', async () => {
-		await page.viewport(1200, 800); // side by side (`lg`)
-		try {
-			const saved: (string | null)[] = [];
-			const split = new MapSplit({ read: () => null, write: (value) => saved.push(value) });
-			split.rowWidth = 1000;
-			const map = new MapState(noStands, noStands, nothingNear);
-			map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
-			await panel(map, () => {}, split);
+		const saved: (string | null)[] = [];
+		const split = new MapSplit({ read: () => null, write: (value) => saved.push(value) });
+		split.rowWidth = 1000;
+		const map = new MapState(noStands, noStands, nothingNear);
+		map.apply(event('parcel', UNIT, collection(square(26, 58, {}))));
+		await panel(map, () => {}, split);
 
-			const aside = document.querySelector('aside')!;
-			const handle = page.getByRole('separator', { name: 'Kaardi laius' });
-			await expect.element(handle).toHaveAttribute('aria-valuenow', '55');
-			expect(aside.getBoundingClientRect().width).toBeCloseTo(550, 0);
+		const aside = document.querySelector('aside')!;
+		const handle = page.getByRole('separator', { name: 'Kaardi laius' });
+		await expect.element(handle).toHaveAttribute('aria-valuenow', '55');
+		expect(aside.getBoundingClientRect().width).toBeCloseTo(550, 0);
 
-			handle.element().focus();
-			await userEvent.keyboard('{ArrowLeft}');
-			expect(split.width).toBe(582);
-			expect(saved).toEqual(['0.582']);
-			await expect.poll(() => aside.getBoundingClientRect().width).toBeCloseTo(582, 0);
+		handle.element().focus();
+		await userEvent.keyboard('{ArrowLeft}');
+		expect(split.width).toBe(582);
+		expect(saved).toEqual(['0.582']);
+		await expect.poll(() => aside.getBoundingClientRect().width).toBeCloseTo(582, 0);
 
-			// Sent directly: the handle is a few pixels wide.
-			handle.element().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-			expect(split.share).toBeNull();
-			await expect.element(handle).toHaveAttribute('aria-valuenow', '55');
-		} finally {
-			await page.viewport(414, 896);
-		}
+		// Sent directly: the handle is a few pixels wide.
+		handle.element().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		expect(split.share).toBeNull();
+		await expect.element(handle).toHaveAttribute('aria-valuenow', '55');
 	});
 
 	it('hides each line on the map with its own eye, or all at once', async () => {
@@ -1821,37 +1856,6 @@ describe('MapPanel', () => {
 
 	describe('the position (spec 15 §8)', () => {
 		/** A geolocation whose fixes the test pushes. */
-		function fakeGps(options: { secure?: boolean; supported?: boolean } = {}) {
-			let success: PositionCallback | null = null;
-			const geolocation = {
-				watchPosition: vi.fn((ok: PositionCallback) => {
-					success = ok;
-					return 1;
-				}),
-				clearWatch: vi.fn(() => {
-					success = null;
-				})
-			};
-			const gps = new GpsTracker({
-				geolocation: options.supported === false ? null : geolocation,
-				secure: options.secure ?? true,
-				screenLock: { kind: 'none', onchange: null, acquire: async () => false, release() {} }
-			});
-			const fix = (point: LonLat, accuracy = 6) =>
-				success?.({
-					coords: { longitude: point[0], latitude: point[1], accuracy }
-				} as GeolocationPosition);
-			return { gps, geolocation, fix };
-		}
-
-		function unitMap() {
-			const map = new MapState(noStands, noStands, nothingNear);
-			map.apply(event('parcel', 'ky:A', collection(square(26, 58, {}))));
-			return map;
-		}
-
-		const myPosition = () => page.getByRole('button', { name: 'Minu asukoht' });
-
 		/** The position layer's colour at the map's centre, as [r, g, b]; null if nothing. */
 		function centreColour(): number[] | null {
 			const region = page.getByRole('region', { name: 'Kaart' }).element();
@@ -2449,6 +2453,215 @@ describe('MapPanel', () => {
 					await expect.element(start).toHaveAttribute('title', 'Alusta rada sinu asukohast');
 				});
 			});
+		});
+	});
+
+	describe('on a phone (spec 16 §5.1, §6, §7)', () => {
+		beforeEach(() => page.viewport(...PHONE));
+
+		const region = () => page.getByRole('region', { name: 'Kaart' });
+		const layers = () => page.getByRole('button', { name: 'Kihid' });
+		const popover = () => page.getByRole('dialog', { name: 'Kihid' });
+		const measuringPart = () => page.getByRole('region', { name: 'Mõõtmine' });
+		const tools = () => page.getByRole('group', { name: 'Tööriist' });
+		const box = (locator: { element(): Element }) => locator.element().getBoundingClientRect();
+
+		it('has no box over the map, no zoom buttons and 44 px map buttons', async () => {
+			const { gps } = fakeGps();
+			await panel(unitMap(), () => {}, undefined, gps);
+			expect(page.getByRole('group', { name: 'Aluskaart' }).elements()).toHaveLength(0);
+			expect(page.getByRole('checkbox').elements()).toHaveLength(0);
+			expect(page.getByRole('group', { name: 'Suumimine' }).elements()).toHaveLength(0);
+			expect(measuringPart().elements()).toHaveLength(0);
+
+			const buttons = [layers(), myPosition(), ...tools().getByRole('button').all()];
+			expect(buttons).toHaveLength(6);
+			for (const button of buttons) {
+				expect(box(button).width).toBeGreaterThanOrEqual(44);
+				expect(box(button).height).toBeGreaterThanOrEqual(44);
+			}
+			expect(box(myPosition()).top).toBeGreaterThan(box(layers()).bottom);
+		});
+
+		it('"Kihid" switches the basemap and the layers', async () => {
+			const map = unitMap();
+			await panel(map);
+			await expect.element(layers()).toHaveAttribute('aria-expanded', 'false');
+			await layers().click();
+			await expect.element(layers()).toHaveAttribute('aria-expanded', 'true');
+			expect(box(popover()).right).toBeLessThan(box(layers()).left);
+
+			const photo = popover().getByRole('button', { name: 'Ortofoto' });
+			await photo.click();
+			await expect.element(photo).toHaveAttribute('aria-pressed', 'true');
+			const units = popover().getByRole('checkbox', { name: 'Katastriüksus' });
+			expect(box({ element: () => units.element().closest('label')! }).height).toBe(40);
+			await units.click();
+			expect(map.unitsVisible).toBe(false);
+			await expect.element(popover()).toBeInTheDocument(); // still open
+
+			await layers().click();
+			await expect.element(popover()).not.toBeInTheDocument();
+		});
+
+		it('"Kihid" closes on a tap outside, on Escape and when a tool is picked', async () => {
+			const onclose = vi.fn();
+			const map = unitMap();
+			await panel(map, onclose);
+			await layers().click();
+			await region().click({ position: { x: 60, y: 400 } });
+			await expect.element(popover()).not.toBeInTheDocument();
+
+			await layers().click();
+			await popover().getByRole('button', { name: 'Ortofoto' }).click();
+			await userEvent.keyboard('{Escape}');
+			await expect.element(popover()).not.toBeInTheDocument();
+			expect(document.activeElement).toBe(layers().element());
+			expect(onclose).not.toHaveBeenCalled();
+
+			await layers().click();
+			// From the keyboard: no press outside, only the pick.
+			(tools().getByRole('button', { name: 'Mõõda pindala' }).element() as HTMLElement).focus();
+			await userEvent.keyboard('{Enter}');
+			expect(map.tool).toBe('area');
+			await expect.element(popover()).not.toBeInTheDocument();
+		});
+
+		it('Escape closes "Kihid" before it drops the line being drawn', async () => {
+			const map = unitMap();
+			await panel(map);
+			await pickLineTool('Murdjoon');
+			map.addLinePoint([26.0005, 58.0005]);
+			await layers().click();
+			await userEvent.keyboard('{Escape}');
+			await expect.element(popover()).not.toBeInTheDocument();
+			expect(map.linePoints).toHaveLength(1);
+			await userEvent.keyboard('{Escape}');
+			expect(map.linePoints).toHaveLength(0);
+		});
+
+		it('"Kihid" has the legends and the highlight, whose ✕ removes it', async () => {
+			const map = unitMap();
+			const stand = square(26, 58, {
+				stand: '7',
+				cadastral_id: 'A',
+				main_species_code: 'MA',
+				main_species: 'mänd',
+				area_ha: 1.5
+			});
+			map.apply(event('stands', 'ky:A', collection(stand)));
+			map.highlightStand('7', 'A');
+			await panel(map);
+			expect(popover().elements()).toHaveLength(0); // a highlight doesn't open it
+			await layers().click();
+			await expect
+				.element(popover().getByRole('list', { name: 'Peapuuliigid' }))
+				.toHaveTextContent('1,50 ha');
+			await expect.element(popover().getByText('Esile tõstetud:')).toBeVisible();
+			await popover().getByRole('button', { name: 'Eemalda esiletõstmine' }).click();
+			expect(map.highlight).toBeNull();
+		});
+
+		it('"Kihid" lists the search matches', async () => {
+			const map = new MapState(noStands, noStands, nothingNear);
+			const match = square(24, 57.9, { n: 1, name: 'Kõnnu', municipality: 'Tõrva vald' });
+			map.apply(event('matches', 'otsing:Kõnnu|', collection(match)));
+			await panel(map);
+			await layers().click();
+			const row = popover().getByRole('button', { name: /Kõnnu, Tõrva vald/ });
+			expect(box(row).height).toBeGreaterThanOrEqual(40);
+		});
+
+		it('"Kihid" scrolls and ends above the tools on a low screen', async () => {
+			await page.viewport(844, 390);
+			await panel(unitMap());
+			await layers().click();
+			const list = popover().element();
+			await expect
+				.poll(() => box(tools()).top - list.getBoundingClientRect().bottom)
+				.toBeCloseTo(12, 0);
+			expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+		});
+
+		it('"Mõõtmine" is at the bottom, with the tools 12 px above it', async () => {
+			const { gps, fix } = fakeGps();
+			const map = unitMap();
+			await panel(map, () => {}, undefined, gps);
+			const mapBox = box(region());
+			await pickLineTool('Murdjoon');
+			await expect.element(measuringPart()).toBeVisible();
+			await expect.poll(() => box(measuringPart()).top - box(tools()).bottom).toBeCloseTo(12, 0);
+			expect(box(measuringPart()).bottom).toBeCloseTo(mapBox.bottom, 0);
+
+			// Nothing is lost: GPS and its buttons are in it, at most half the map high.
+			await measuringPart().getByRole('button', { name: 'GPS' }).click();
+			fix([26.001, 58.001]);
+			await measuringPart().getByRole('button', { name: 'Lisa punkt' }).click();
+			expect(map.linePoints).toEqual([[26.001, 58.001]]);
+			expect(box(measuringPart()).height).toBeLessThanOrEqual(mapBox.height / 2 + 1);
+		});
+
+		it('a tap beside the tools reaches the map', async () => {
+			const map = unitMap();
+			await panel(map);
+			await pickLineTool('Sirgjoon');
+			await expect.element(measuringPart()).toBeVisible();
+			await expect.poll(() => box(measuringPart()).top - box(tools()).bottom).toBeCloseTo(12, 0);
+			const y = box(tools()).top + 20 - box(region()).top;
+			await region().click({ position: { x: 320, y } });
+			await expect.poll(() => map.linePoints.length).toBe(1);
+		});
+
+		it('the distance menu has thumb-sized rows and stays on a low map', async () => {
+			const { gps } = fakeGps();
+			await panel(unitMap(), () => {}, undefined, gps);
+			await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+			const menu = page.getByRole('menu', { name: 'Kauguse mõõtmine' });
+			await expect.poll(() => menu.element().getAnimations().length).toBe(0);
+			for (const row of menu.getByRole('menuitemradio').all()) {
+				expect(box(row).height).toBeGreaterThanOrEqual(44);
+			}
+			await page.viewport(844, 390);
+			await expect.poll(() => box(menu).top).toBeGreaterThanOrEqual(box(region()).top);
+			await menu.getByRole('menuitemradio', { name: 'GPS-rada' }).click();
+			await expect.element(measuringPart()).toBeVisible();
+			await page.getByRole('button', { name: 'Mõõda kaugust' }).click();
+			await expect.poll(() => box(menu).top).toBeGreaterThanOrEqual(box(region()).top);
+		});
+
+		it('the attribution is at the top left, not under anything', async () => {
+			const { gps } = fakeGps();
+			await panel(unitMap(), () => {}, undefined, gps);
+			await pickLineTool('Sirgjoon');
+			const find = () => region().element().querySelector('.ol-attribution ul');
+			await expect.poll(() => find()?.textContent).toContain('Maa- ja Ruumiamet');
+			const list = find()!;
+			const { left, right, top, bottom } = list.getBoundingClientRect();
+			const mapBox = box(region());
+			expect(left - mapBox.left).toBeLessThan(2);
+			expect(top - mapBox.top).toBeLessThan(2);
+			expect(right).toBeLessThan(box(layers()).left);
+			for (const [x, y] of [
+				[left + 8, top + 4],
+				[right - 8, top + 4],
+				[left + 8, bottom - 4]
+			]) {
+				expect(list.contains(document.elementFromPoint(x, y))).toBe(true);
+			}
+		});
+
+		it('keeps an open line and the map when the window becomes wide', async () => {
+			const map = unitMap();
+			await panel(map);
+			await pickLineTool('Murdjoon');
+			map.addLinePoint([26.0005, 58.0005]);
+			await layers().click();
+			await page.viewport(...WIDE);
+			await expect.element(page.getByRole('group', { name: 'Suumimine' })).toBeVisible();
+			await expect.element(popover()).not.toBeInTheDocument();
+			await expect.element(measuringPart()).not.toBeInTheDocument();
+			await expect.element(page.getByText('Mõõtmine', { exact: true })).toBeVisible();
+			expect(map.linePoints).toHaveLength(1);
 		});
 	});
 });

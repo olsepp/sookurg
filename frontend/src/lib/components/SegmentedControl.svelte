@@ -17,8 +17,8 @@
 		onselect: (id: T) => void;
 		/** The group's name, e.g. "Aluskaart". */
 		label: string;
-		/** `sm`/`md`: text segments; `touch`: `sm` for a thumb (40 px high); `icon`: square icon buttons on a floating bar. */
-		size?: 'sm' | 'md' | 'touch' | 'icon';
+		/** `sm`/`md`: text segments; `touch`: `sm` for a thumb (40 px high); `icon`: square icon buttons on a floating bar; `touch-icon`: those for a thumb (44 px). */
+		size?: 'sm' | 'md' | 'touch' | 'icon' | 'touch-icon';
 		/** Draws an option's button instead of its label. */
 		icon?: Snippet<[T]>;
 		/** The `popup` option whose menu is open (its `aria-expanded`); none by default. */
@@ -55,6 +55,13 @@
 				'rounded-xl bg-white/90 shadow-lg shadow-stone-900/10 ring-1 ring-stone-900/10 backdrop-blur-sm',
 			indicator: 'rounded-lg',
 			button: 'grid size-9 place-items-center rounded-lg'
+		},
+		'touch-icon': {
+			pad: '4px',
+			group:
+				'rounded-xl bg-white/90 shadow-lg shadow-stone-900/10 ring-1 ring-stone-900/10 backdrop-blur-sm',
+			indicator: 'rounded-lg',
+			button: 'grid size-11 place-items-center rounded-lg'
 		}
 	} as const;
 

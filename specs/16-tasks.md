@@ -167,7 +167,7 @@
   The `MapPanel` and `GpsControls` tests pass unchanged; the box looks the same before and
   after in 43 test states.
 
-### T6: The phone layout's frame: "Kihid" and the map buttons (§5.1, §6, §7) · *needs T5*
+### T6: The phone layout's frame: "Kihid" and the map buttons (§5.1, §6, §7) · *needs T5* · ✅ done
 - `MapPanel.svelte`: `const wide = new MediaQuery('min-width: 64rem')`. Not wide: no
   top-left box at all (the measuring part moves to the bar in T7; until then render
   `MeasureBox` in a plain bottom panel so nothing is lost between commits).
@@ -184,6 +184,16 @@
   tap, Escape, a tool pick); the basemap switch and a layer checkbox work from it; a legend
   and the highlight's ✕ are in it; the attribution is visible and not under anything; no zoom
   buttons. Wide viewport: unchanged.
+- **Done 2026-12-24.** "Mõõtmine" is `MeasureBox` without `touch` in a white panel at the bottom,
+  at most half the map high; the tool bar sits 12 px above it. T7 replaces that `<section>` in
+  `MapPanel`; the separate recording banner stays until then too. The panel measures `mapHeight`
+  and `bottomHeight` (tool bar and panel) to end "Kihid" and the distance menu above them. The
+  map's ✕ is 44 px, as in the draft. While "Kihid" is open it covers part of the attribution. On a
+  low screen with "Mõõtmine" open, little of "Kihid" is left (it scrolls). The north button has
+  its place, but the view has `enableRotation: false`, so it never shows. `MapPanel` tests now run
+  at 1200 × 800 in a row like the chat's; the phone's are in "on a phone". The wide layout's
+  elements have the same places and styles as before in 7 states. Not tested with real touch
+  input or on a phone.
 
 ### T7: The bar (§5.2, §5.6) · *needs T6*
 - `lib/map/bar.ts`: §5.2's table, the short hints and the warnings as one pure function.

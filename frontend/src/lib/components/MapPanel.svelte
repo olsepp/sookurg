@@ -37,16 +37,13 @@
 		DEFAULT_BASEMAP,
 		type BasemapId
 	} from '#lib/map/basemaps.js';
+	import { BOX_BUTTON_CLASS, CHECKBOX_CLASS, FOCUS_CLASS, REMOVE_CLASS } from '#lib/map/classes.js';
 	import {
 		crossesOutline,
 		distanceMeters,
 		formatArea,
 		formatDistance,
 		makeLine,
-		MAX_AREAS,
-		MAX_LINE_POINTS,
-		MAX_MEASUREMENTS,
-		MEASURE_UNITS,
 		ON_OUTLINE,
 		outlinesOf,
 		snap,
@@ -69,7 +66,7 @@
 		type NotificationProperties,
 		type NotificationStyle
 	} from '#lib/map/notifications.js';
-	import { MAX_NOTES, noteDate, noteText, type MapNote } from '#lib/map/notes.js';
+	import { noteDate, noteText, type MapNote } from '#lib/map/notes.js';
 	import { mapTitle, matchMarkers, type Extent, type MatchMarker } from '#lib/map/panel.js';
 	import {
 		compositionFooter,
@@ -114,7 +111,7 @@
 		type MapTool
 	} from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
-	import GpsControls from './GpsControls.svelte';
+	import MeasureBox from './MeasureBox.svelte';
 	import NoteDialog from './NoteDialog.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Spinner from './Spinner.svelte';
@@ -709,19 +706,11 @@
 	 * corner or edge to snap onto it (spec 10 §5.1).
 	 */
 	const SNAP_PIXELS = 10;
-	const CHECKBOX_CLASS =
-		'size-4 cursor-pointer rounded border-stone-400 text-emerald-700 transition-colors focus:ring-emerald-700 disabled:cursor-default disabled:border-stone-300';
-	/** The m / ha / km switch's segments. */
-	const UNIT_OPTIONS = MEASURE_UNITS.map((unit) => ({ id: unit, label: unit }));
-	const FOCUS_CLASS =
-		'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700';
 	/** A layer row: the checkbox's label, then its status (spinner, "Eraldisi pole"). */
 	const LAYER_ROW_CLASS =
 		'flex items-center gap-2 rounded-md px-1.5 py-1 transition-colors has-enabled:hover:bg-stone-100';
 	const LAYER_LABEL_CLASS =
 		'flex flex-1 cursor-pointer items-center gap-2 has-disabled:cursor-default has-disabled:text-stone-400';
-	/** The ✕ of a list row or chip. */
-	const REMOVE_CLASS = `rounded px-1.5 text-stone-400 transition-colors hover:bg-white hover:text-stone-800 ${FOCUS_CLASS}`;
 
 	/** An EPSG:4326 extent in the view's projection. */
 	function toView(extent: Extent): number[] {
@@ -2128,7 +2117,7 @@
 
 	/** "Katkesta" of a recording track asks "Loobu rajast?" in its place (spec 16 §5.9). */
 	let discardAsked = $state(false);
-	let cancelButton = $state<HTMLElement | null>(null);
+	let measureBox = $state<MeasureBox>();
 
 	/** "Katkesta" of a line: a tapped line is dropped at once, a track only once confirmed. */
 	function cancelLine() {
@@ -2146,7 +2135,7 @@
 	async function keepRecording() {
 		discardAsked = false;
 		await tick();
-		cancelButton?.focus();
+		measureBox?.focusCancel();
 	}
 
 	// "Loobu rajast?" closes by itself when the track ends, or when another question opens.
@@ -2183,8 +2172,6 @@
 		const timer = setTimeout(() => (savedTrackId = null), SAVED_MS);
 		return () => clearTimeout(timer);
 	});
-
-	const BOX_BUTTON_CLASS = `rounded-md bg-white px-2 py-0.5 font-medium text-stone-700 shadow-xs ring-1 ring-stone-300 transition-colors ring-inset hover:bg-stone-50 hover:text-stone-900 ${FOCUS_CLASS}`;
 
 	/** The key goes to a text field (e.g. the chat input next to the map), not to the map. */
 	function typing(event: KeyboardEvent): boolean {
@@ -2282,47 +2269,6 @@
 		<circle cx="15" cy="16" r="1.6" fill="currentColor" />
 		<circle cx="20.5" cy="6" r="1.6" fill="currentColor" />
 	{/if}
-{/snippet}
-
-<!-- A finished track, for a few seconds (spec 16 §5.9). -->
-{#snippet savedText(meters: number)}
-	<span class="font-semibold text-emerald-800">
-		Salvestatud: <span class="tabular-nums">{formatDistance(meters, map.measureUnit)}</span>
-	</span>
-{/snippet}
-
-{#snippet savedLine(meters: number)}
-	<p aria-live="polite">{@render savedText(meters)}</p>
-{/snippet}
-
-<!-- An eye that hides measurements on the map: pressed (crossed out) while they are hidden.
-     `label` names it for screen readers, the same either way; `title` says what a click does. -->
-{#snippet eyeButton(hidden: boolean, label: string, title: string, onclick: () => void)}
-	<button
-		type="button"
-		{onclick}
-		aria-pressed={hidden}
-		aria-label={label}
-		{title}
-		class={`grid size-6 shrink-0 place-items-center rounded-md text-stone-400 transition-colors hover:bg-white hover:text-stone-800 aria-pressed:text-fuchsia-700 ${FOCUS_CLASS}`}
-	>
-		<svg
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.8"
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			class="size-4"
-			aria-hidden="true"
-		>
-			<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
-			<circle cx="12" cy="12" r="2.75" />
-			{#if hidden}
-				<path d="M4 4l16 16" />
-			{/if}
-		</svg>
-	</button>
 {/snippet}
 
 <!-- The width handle, side by side only: drag it, or ← / → when focused; a double click goes
@@ -2474,403 +2420,24 @@
 				{#if map.tool !== 'select' || totalMeasured > 0 || map.measurementsSaveError}
 					<div
 						transition:smoothSlide
-						class="flex flex-col gap-1.5 rounded-lg bg-fuchsia-50/70 p-2 text-xs ring-1 ring-fuchsia-200/80 ring-inset"
+						class="rounded-lg bg-fuchsia-50/70 p-2 ring-1 ring-fuchsia-200/80 ring-inset"
 					>
-						<div class="flex items-center gap-1.5">
-							<span class="font-semibold text-stone-800">Mõõtmine</span>
-							<!-- All at once, like "Eemalda kõik": only with several. -->
-							{#if totalMeasured > 1}
-								{@const all = map.allHidden}
-								{@render eyeButton(
-									all,
-									'Peida kõik mõõtmised kaardil',
-									all ? 'Näita kõiki mõõtmisi kaardil' : 'Peida kõik mõõtmised kaardil',
-									() => map.setAllHidden(!all)
-								)}
-							{/if}
-							<span class="flex-1"></span>
-							<SegmentedControl
-								label="Mõõtühik"
-								size="sm"
-								options={UNIT_OPTIONS}
-								value={map.measureUnit}
-								onselect={(unit) => (map.measureUnit = unit)}
-							/>
-						</div>
-						{#if map.sketch.measurements.length > 0}
-							{@const several = map.sketch.measurements.length > 1}
-							<ol class="flex flex-col" aria-label="Mõõtmised">
-								{#each map.sketch.measurements as line, index (line.id)}
-									{@const hidden = map.hidden.has(line.id)}
-									{@const name = several ? `mõõtmine ${index + 1}` : 'mõõtmine'}
-									<li
-										transition:smoothSlide
-										class="flex items-center gap-1"
-										title={line.points.length > 2
-											? `Murdjoon, ${line.segments.length} lõiku`
-											: undefined}
-									>
-										<span
-											class={[
-												'flex flex-1 items-center gap-2 transition-opacity',
-												hidden && 'opacity-50'
-											]}
-										>
-											{#if several}
-												<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
-											{/if}
-											<span class="font-semibold text-stone-900 tabular-nums">
-												{formatDistance(line.meters, map.measureUnit)}
-											</span>
-										</span>
-										{@render eyeButton(
-											hidden,
-											`Peida ${name} kaardil`,
-											hidden ? 'Näita kaardil' : 'Peida kaardil',
-											() => map.toggleHidden(line.id)
-										)}
-										<button
-											type="button"
-											onclick={() => map.removeMeasurement(line.id)}
-											aria-label={several ? `Eemalda mõõtmine ${index + 1}` : 'Eemalda mõõtmine'}
-											title="Eemalda mõõtmine"
-											class={REMOVE_CLASS}
-										>
-											✕
-										</button>
-									</li>
-								{/each}
-							</ol>
-						{/if}
-						{#if map.sketch.areas.length > 0}
-							{@const several = map.sketch.areas.length > 1}
-							<ol class="flex flex-col" aria-label="Pindalad">
-								{#each map.sketch.areas as area, index (area.id)}
-									{@const hidden = map.hidden.has(area.id)}
-									{@const name = several ? `pindala ${index + 1}` : 'pindala'}
-									<li
-										transition:smoothSlide
-										class="flex items-center gap-1"
-										title={area.border ? `Suletud piiri mööda: ${area.border.name}` : undefined}
-									>
-										<span
-											class={[
-												'flex flex-1 items-center gap-2 transition-opacity',
-												hidden && 'opacity-50'
-											]}
-										>
-											<span
-												class="size-3 shrink-0 rounded-sm border-2 border-fuchsia-600 bg-fuchsia-200"
-												aria-hidden="true"
-											></span>
-											{#if several}
-												<span class="w-3 text-stone-500 tabular-nums">{index + 1}</span>
-											{/if}
-											<span class="font-semibold text-stone-900 tabular-nums">
-												{formatArea(area.squareMeters, map.measureUnit)}
-											</span>
-										</span>
-										{@render eyeButton(
-											hidden,
-											`Peida ${name} kaardil`,
-											hidden ? 'Näita kaardil' : 'Peida kaardil',
-											() => map.toggleHidden(area.id)
-										)}
-										<button
-											type="button"
-											onclick={() => map.removeArea(area.id)}
-											aria-label={several ? `Eemalda pindala ${index + 1}` : 'Eemalda pindala'}
-											title="Eemalda pindala"
-											class={REMOVE_CLASS}
-										>
-											✕
-										</button>
-									</li>
-								{/each}
-							</ol>
-						{/if}
-						{#if map.dragBlocked}
-							<p class="max-w-52 text-red-700" aria-live="polite">
-								Ala küljed ei tohi ristuda. Siin lahti lastes läheb punkt tagasi.
-							</p>
-						{/if}
-						{#if savedTrack && map.tool !== 'path'}
-							<!-- "Lõpeta rada" switched the tool, which has its own hint. -->
-							{@render savedLine(savedTrack.meters)}
-						{/if}
-						{#if map.tool === 'measure'}
-							<p class="text-stone-600" aria-live="polite">
-								{#if map.linePoints.length > 0}
-									Klõpsa lõpp-punkti.
-								{:else if map.canStartMeasurement}
-									Klõpsa kaardil alguspunkti.
-								{:else}
-									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
-								{/if}
-							</p>
-						{:else if map.tool === 'path'}
-							{@const count = map.linePoints.length}
-							<p class="max-w-52 text-stone-600" aria-live="polite">
-								{#if savedTrack && !drawingLine}
-									{@render savedText(savedTrack.meters)}
-								{:else if !map.recording && count >= MAX_LINE_POINTS}
-									Kõige rohkem {MAX_LINE_POINTS} punkti. Lõpeta joon.
-								{:else if trackMode && !map.recording && (count > 0 || map.canStartMeasurement)}
-									Rada pole alustatud. Vajuta „Alusta“ ja kõnni.
-								{:else if count >= 2}
-									Klõpsa järgmist punkti. Lõpeta viimasel punktil või Enteriga.
-								{:else if count === 1}
-									Klõpsa järgmist punkti.
-								{:else if map.canStartMeasurement}
-									Klõpsa kaardil joone esimest punkti.
-								{:else}
-									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
-								{/if}
-							</p>
-							<!-- A track whose points were all taken back still has its ways out. -->
-							{#if drawingLine || map.recording}
-								<p class="text-stone-600">
-									Kokku:
-									<span class="font-semibold text-stone-900 tabular-nums">
-										{formatDistance(drawnLength, map.measureUnit)}
-									</span>
-								</p>
-								{#if discardAsked && map.recording}
-									<div
-										class="flex flex-col gap-1 rounded-md bg-white p-1.5 ring-1 ring-red-200 ring-inset"
-										role="group"
-										aria-labelledby="discard-question"
-									>
-										<p id="discard-question" class="font-semibold text-stone-900">
-											Loobu rajast?
-											<span class="tabular-nums"
-												>{formatDistance(drawnLength, map.measureUnit)}</span
-											>
-											läheb kaotsi.
-										</p>
-										<div class="flex flex-wrap gap-1.5">
-											<button
-												type="button"
-												onclick={() => map.cancelLine()}
-												class={[BOX_BUTTON_CLASS, 'text-red-700!']}
-											>
-												Loobu
-											</button>
-											<!-- The safe answer has the focus. -->
-											<button
-												type="button"
-												{@attach (button) => button.focus()}
-												onclick={keepRecording}
-												title="Jätka rada (Esc)"
-												class={BOX_BUTTON_CLASS}
-											>
-												Tagasi
-											</button>
-										</div>
-									</div>
-								{:else}
-									<div class="flex flex-wrap gap-1.5">
-										<button
-											type="button"
-											onclick={() => map.finishLine()}
-											disabled={!map.canFinishLine}
-											title="Lõpeta joon (Enter)"
-											class={[BOX_BUTTON_CLASS, 'disabled:text-stone-400 disabled:hover:bg-white']}
-										>
-											Lõpeta
-										</button>
-										<button
-											type="button"
-											onclick={() => map.undoLinePoint()}
-											title="Eemalda viimane punkt (Backspace)"
-											class={BOX_BUTTON_CLASS}
-										>
-											Võta tagasi
-										</button>
-										<button
-											type="button"
-											bind:this={cancelButton}
-											onclick={cancelLine}
-											title={map.recording ? 'Loobu rajast' : 'Loobu joonest (Esc)'}
-											class={BOX_BUTTON_CLASS}
-										>
-											Katkesta
-										</button>
-									</div>
-								{/if}
-							{/if}
-						{:else if map.tool === 'area' && map.areaChoice}
-							{@const choice = map.areaChoice}
-							<p class="max-w-52 text-stone-600" aria-live="polite">Vali, kumb pool jääb alaks.</p>
-							{#if choice.options.length > 1}
-								<label class="flex items-center gap-2">
-									Piir:
-									<select
-										value={choice.chosen.key}
-										onchange={(event) => map.setChoiceOutline(event.currentTarget.value)}
-										class="min-w-0 flex-1 rounded-md border-stone-300 py-0 pr-7 pl-1.5 text-xs focus:border-emerald-700 focus:ring-emerald-700"
-									>
-										{#each choice.options as option (option.key)}
-											<option value={option.key}>{option.name}</option>
-										{/each}
-									</select>
-								</label>
-							{/if}
-							<div class="flex flex-wrap gap-1.5">
-								{#each choice.chosen.sides as side, i (i)}
-									<button
-										type="button"
-										onclick={() => map.chooseSide(i)}
-										disabled={!side.valid}
-										class={[BOX_BUTTON_CLASS, 'tabular-nums disabled:text-stone-400']}
-									>
-										Pool {i + 1} · {formatArea(side.squareMeters, map.measureUnit)}
-									</button>
-								{/each}
-							</div>
-							<div class="flex flex-wrap gap-1.5">
-								<button
-									type="button"
-									onclick={continueDrawing}
-									title="Joonista edasi, viimane punkt jääb"
-									class={BOX_BUTTON_CLASS}
-								>
-									Jätka
-								</button>
-								<button
-									type="button"
-									onclick={undoAreaPoint}
-									title="Eemalda viimane punkt (Backspace)"
-									class={BOX_BUTTON_CLASS}
-								>
-									Võta tagasi
-								</button>
-								<button
-									type="button"
-									onclick={cancelArea}
-									title="Loobu alast (Esc)"
-									class={BOX_BUTTON_CLASS}
-								>
-									Katkesta
-								</button>
-							</div>
-						{:else if map.tool === 'note'}
-							<p class="max-w-52 text-stone-600" aria-live="polite">
-								{#if map.canAddNote}
-									Klõpsa kaardil kohta, kuhu märge lisada.
-								{:else}
-									Kõige rohkem {MAX_NOTES} märget. Uue jaoks kustuta mõni.
-								{/if}
-							</p>
-						{:else if map.tool === 'area'}
-							<p
-								class={['max-w-52', refusal ? 'text-red-700' : 'text-stone-600']}
-								aria-live="polite"
-							>
-								{#if refusal === 'sides'}
-									Ala küljed ei tohi ristuda.
-								{:else if refusal === 'border'}
-									Joon ei tohi piiri ületada.
-								{:else if map.canEndAlongOutline}
-									Klõpsa järgmist punkti. Lõpeta samal piiril, et sulgeda ala piiri mööda.
-								{:else if map.canCloseArea}
-									Klõpsa järgmist punkti või lõpeta ala esimesel punktil.
-								{:else if map.areaPoints.length > 0}
-									Klõpsa järgmist punkti.
-								{:else if map.canStartArea}
-									Klõpsa kaardil ala esimest punkti.
-								{:else}
-									Kõige rohkem {MAX_AREAS} pindala. Uue jaoks eemalda mõni.
-								{/if}
-							</p>
-							{#if drawingArea}
-								<div class="flex gap-1.5">
-									<button
-										type="button"
-										onclick={undoAreaPoint}
-										title="Eemalda viimane punkt (Backspace)"
-										class={BOX_BUTTON_CLASS}
-									>
-										Võta tagasi
-									</button>
-									<button
-										type="button"
-										onclick={cancelArea}
-										title="Loobu alast (Esc)"
-										class={BOX_BUTTON_CLASS}
-									>
-										Katkesta
-									</button>
-								</div>
-							{/if}
-						{/if}
-						<!-- A note isn't tied to an outline (spec 14 §2). -->
-						{#if map.tool !== 'select' && map.tool !== 'note'}
-							<label class="flex items-center gap-2" title="Alt-klahvi all hoides punkt ei haaku.">
-								<input type="checkbox" bind:checked={map.snapping} class={CHECKBOX_CLASS} />
-								Haaku piiridele
-							</label>
-						{/if}
-						{#if map.toolSwitch && map.recording}
-							<div
-								class="flex flex-col gap-1 rounded-md bg-white p-1.5 ring-1 ring-red-200 ring-inset"
-								role="group"
-								aria-labelledby="tool-switch-question"
-							>
-								<p
-									id="tool-switch-question"
-									class="font-semibold text-stone-900"
-									aria-live="polite"
-								>
-									Rada on pooleli. Lõpeta see enne?
-								</p>
-								<div class="flex flex-wrap gap-1.5">
-									<button
-										type="button"
-										onclick={() => map.finishTrackAndSwitch()}
-										disabled={!map.canFinishLine}
-										title={map.canFinishLine ? undefined : 'Rajal on alles üks punkt.'}
-										class={[BOX_BUTTON_CLASS, 'disabled:text-stone-400 disabled:hover:bg-white']}
-									>
-										Lõpeta rada
-									</button>
-									<button
-										type="button"
-										onclick={() => map.cancelTrackAndSwitch()}
-										class={BOX_BUTTON_CLASS}
-									>
-										Katkesta rada
-									</button>
-									<button type="button" onclick={() => map.keepTrack()} class={BOX_BUTTON_CLASS}>
-										Tagasi
-									</button>
-								</div>
-							</div>
-						{/if}
-						{#if gps && measuring}
-							<GpsControls
-								{gps}
-								{map}
-								{busy}
-								ontap={(point) => tapAt?.(point)}
-								onstart={followPosition}
-								onanswer={(result) => {
-									refusal = result === 'sides' || result === 'border' ? result : null;
-								}}
-							/>
-						{/if}
-						{#if totalMeasured > 1}
-							<button
-								type="button"
-								onclick={() => map.clearMeasurements()}
-								class={`self-start rounded px-1 text-stone-600 underline transition-colors hover:bg-white hover:text-stone-900 ${FOCUS_CLASS}`}
-							>
-								Eemalda kõik
-							</button>
-						{/if}
-						{#if map.measurementsSaveError}
-							<p class="max-w-52 text-red-700" aria-live="polite">{map.measurementsSaveError}</p>
-						{/if}
+						<MeasureBox
+							bind:this={measureBox}
+							{map}
+							{gps}
+							{busy}
+							bind:refusal
+							{discardAsked}
+							{savedTrack}
+							ontap={(point) => tapAt?.(point)}
+							onstart={followPosition}
+							{continueDrawing}
+							{undoAreaPoint}
+							{cancelArea}
+							{cancelLine}
+							{keepRecording}
+						/>
 					</div>
 				{/if}
 

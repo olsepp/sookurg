@@ -142,7 +142,7 @@
   full while it still recorded, and a track whose points were all taken back lost its "Lõpeta"
   and "Katkesta". Tested with a faked GPS only, not on a phone.
 
-### T5: `MeasureBox` out of `MapPanel` (§10) · *needs T4*
+### T5: `MeasureBox` out of `MapPanel` (§10) · *needs T4* · ✅ done
 - A pure refactor, nothing visible changes on the desktop. Move the body of the "Mõõtmine" part (the
   header row with the unit switch and the eye button, the line and area lists, the hints,
   the drawing buttons, the side choice, "Haaku piiridele", the tool-switch question,
@@ -158,6 +158,14 @@
 - **Tests:** today's `MapPanel` and `GpsControls` tests pass unchanged. A unit test for the
   helper. `MeasureBox` gets direct tests for `touch`: the hint text, the button heights, what
   is left out.
+- **Done 2026-12-24.** The panel keeps the coloured frame around the box and the state behind
+  "Loobu rajast?" and "Salvestatud", and passes `discardAsked`, `savedTrack`, `cancelLine` and
+  `keepRecording` too. `GpsControls` has `touch` as well. `SegmentedControl` got a `touch` size
+  (40 px); the shared classes are in `lib/map/classes.ts`. Nothing uses `touch` yet. Left for
+  later: with `touch`, "GPS" is on its own row, while screen 4 has it beside "Võta tagasi" and
+  "Katkesta" (T8); the locked "GPS" is `disabled`, so a tap on it says nothing yet (T7).
+  The `MapPanel` and `GpsControls` tests pass unchanged; the box looks the same before and
+  after in 43 test states.
 
 ### T6: The phone layout's frame: "Kihid" and the map buttons (§5.1, §6, §7) · *needs T5*
 - `MapPanel.svelte`: `const wide = new MediaQuery('min-width: 64rem')`. Not wide: no

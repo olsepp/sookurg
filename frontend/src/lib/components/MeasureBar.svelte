@@ -37,7 +37,7 @@
 		locked?: boolean;
 		/** The length of the track just finished, while "Salvestatud" shows. */
 		saved?: number | null;
-		/** The sheet's largest height (px). */
+		/** The sheet's largest height (px); 0 while the map isn't measured yet: no limit. */
 		maxHeight: number;
 		/** The sheet's content: `MeasureBox` with `touch`. */
 		children: Snippet;
@@ -46,6 +46,11 @@
 		/** "Alusta" started a track. */
 		onstart: () => void;
 		undoAreaPoint: () => void;
+		/**
+		 * How much of the map's bottom (px) the bar or the open sheet covers, on every change: each
+		 * frame while it slides, 0 once it is gone. The pill covers none: it floats over the map.
+		 */
+		onheight: (height: number) => void;
 	}
 
 	let {
@@ -62,7 +67,8 @@
 		children,
 		ontap,
 		onstart,
-		undoAreaPoint
+		undoAreaPoint,
+		onheight
 	}: Props = $props();
 
 	const question = $derived(openQuestion(map));
@@ -133,6 +139,43 @@
 			body.scrollTop += asked.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
 		});
 	});
+
+	/** The bar with the open sheet; null while the pill shows. */
+	let section: HTMLElement | null = null;
+
+	function report() {
+		if (section) onheight(section.getBoundingClientRect().height);
+	}
+
+	/** Attachment: reports the section's height until it is gone (also as it slides shut). */
+	function reportHeight(node: HTMLElement) {
+		section = node;
+		report();
+		const observer = new ResizeObserver(report);
+		observer.observe(node, { box: 'border-box' });
+		return () => {
+			observer.disconnect();
+			section = null;
+			onheight(0);
+		};
+	}
+
+	/** Resolves once the bar and the sheet have stopped sliding and their height is reported. */
+	export async function settled(): Promise<void> {
+		await tick();
+		await new Promise(requestAnimationFrame); // a transition that this started has begun
+		for (;;) {
+			// Not the subtree: the recording dot's pulse never ends.
+			const sliding = [section, scroller]
+				.flatMap((node) => node?.getAnimations() ?? [])
+				.filter((animation) => animation.playState === 'running');
+			if (sliding.length === 0) break;
+			// Cancelled when it turns back midway.
+			await Promise.allSettled(sliding.map((animation) => animation.finished));
+			await new Promise(requestAnimationFrame); // a transition starts its next step by then
+		}
+		report();
+	}
 
 	let toggleButton = $state<HTMLElement | null>(null);
 
@@ -312,9 +355,11 @@
 	</button>
 {:else}
 	<section
+		{@attach reportHeight}
+		data-measure-bar
 		transition:smoothSlide
 		aria-label="Mõõtmine"
-		style:max-height="{maxHeight}px"
+		style:max-height={maxHeight > 0 ? `${maxHeight}px` : undefined}
 		class={[
 			'pointer-events-auto flex w-full shrink-0 flex-col rounded-t-[1.125rem] border-t-2 text-stone-700 shadow-[0_-4px_18px_rgba(28,25,23,0.14)] transition-colors',
 			BAR_COLORS[view.tone]

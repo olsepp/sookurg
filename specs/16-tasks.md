@@ -261,7 +261,7 @@
   same places and styles as before in 16 states. Not tested on a phone. Until T9 the open sheet
   can cover the dot.
 
-### T9: The visible map (§8) · *needs T8*
+### T9: The visible map (§8) · *needs T8* · ✅ done
 - The bar, sheet or pill reports its height (a `ResizeObserver` in `MeasureBar`, passed up
   by a callback); `MapPanel` sets the view's `padding` to `[0, 0, height, 0]` when not wide
   (`[0, 0, 0, 0]` when wide).
@@ -276,6 +276,25 @@
 - **Tests:** the padding follows the height through bar, sheet and pill; following centres
   the fix in the visible part (the fix's pixel is in the middle of the area above the bar);
   the "ifVisible" check uses the visible part; a popup opened near the bar ends up above it.
+- **Done 2026-12-24.** `MeasureBar` reports its height (`onheight`) and says when it has stopped
+  sliding (`settled()`); `coverBottom` in `createMap` sets the padding. Details the spec left
+  open:
+  - The pill covers nothing: with it the padding is 0, as with no bar.
+  - Setting the padding stops an OpenLayers animation, so `coverBottom` starts it again for the
+    time it had left; otherwise the sheet opening would cut short the zoom to the dot.
+  - Popups also stay clear of the tool bar, not only of the bar. They are panned to once the sheet
+    has closed (`keepPopupVisible`). A tap on a note while a question must be answered opens no
+    popup.
+  - The side choice fits the *smaller* side (the drawn line is part of it; the other side can be
+    most of a property), with the dot too while following. The map then holds still until a side
+    is chosen, and follows again after it.
+  - While following, the next fix centres the map again, so a popup opened far from the dot can
+    leave the view, as on the wide layout.
+  Checked in the running app at 390 × 844 with real touch input and a faked location: the dot is in
+  the middle of the visible part (within 1 px) with the bar, the sheet, the pill and no bar, also
+  while walking; a dragged map stays put when the sheet opens; a stand's popup closes the sheet.
+  The wide layout has the same places, styles, map centre and zoom as before in 11 states. Not
+  tested on a phone.
 
 ### T10: Docs and the full check (§11) · *needs all*
 - CLAUDE.md: the phone layout in "Frontend state" (`MeasureBox`, `MeasureBar` and its

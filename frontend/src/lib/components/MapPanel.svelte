@@ -1,6 +1,7 @@
 <script lang="ts">
 	import 'ol/ol.css';
-	import { containsCoordinate, isEmpty } from 'ol/extent';
+	import { equals } from 'ol/coordinate';
+	import { boundingExtent, containsCoordinate, isEmpty } from 'ol/extent';
 	import Feature, { type FeatureLike } from 'ol/Feature';
 	import GeoJSON from 'ol/format/GeoJSON';
 	import LineString from 'ol/geom/LineString';
@@ -422,6 +423,27 @@
 		if (!measureShown) sheetState = 'bar';
 	});
 
+	/** Set once the map exists: the bar or the sheet covers this much (px) of its bottom (§8). */
+	let coverBottom: ((height: number) => void) | null = null;
+	/** Set once the map exists: the area whose side is being chosen, into the visible part. */
+	let showChoice: (() => void) | null = null;
+	/**
+	 * A side is being chosen on a phone: the map holds still with the area in view, instead of
+	 * following the position.
+	 */
+	const choosingSide = $derived(map.areaChoice !== null && !wide.current);
+
+	// Fitted once the sheet has opened, as only then it is known what is left of the map.
+	$effect(() => {
+		if (!choosingSide) return;
+		const choice = untrack(() => map.areaChoice);
+		void tick()
+			.then(() => measureBar?.settled())
+			.then(() => {
+				if (choosingSide && map.areaChoice === choice) showChoice?.();
+			});
+	});
+
 	/** Picking a tool brings the bar back from the pill, so the tool's hint shows. */
 	function leavePill() {
 		if (sheetState === 'pill') sheetState = 'bar';
@@ -592,6 +614,28 @@
 	let olMap = $state.raw<OlMap | null>(null);
 	let popupOverlay: Overlay | null = null;
 	let popupRequest: AbortController | null = null;
+	/** Set once the map exists: pan so that the open popup is clear of the phone's controls. */
+	let panToPopup: (() => void) | null = null;
+
+	/** The popup's place. On a phone the sheet closes to the bar for it (spec 16 §8). */
+	function placePopup(coordinate: number[]) {
+		popupOverlay?.setPosition(coordinate);
+		if (sheetShown) setSheet('bar');
+		void keepPopupVisible();
+	}
+
+	/**
+	 * On a phone: the popup into the visible part of the map, once its content is there and the
+	 * sheet has closed. Side by side its overlay does it (`autoPan`).
+	 */
+	async function keepPopupVisible() {
+		if (wide.current) return;
+		const at = popupOverlay?.getPosition();
+		await tick();
+		await measureBar?.settled();
+		const now = popupOverlay?.getPosition();
+		if (at && now && equals(at, now)) panToPopup?.();
+	}
 
 	/**
 	 * Open the popup for a stand at `coordinate` and load its composition; `lines` are the
@@ -609,7 +653,7 @@
 		const controller = new AbortController();
 		popupRequest = controller;
 		popup = { props, status: 'loading', composition: null, error: null, ...lines };
-		popupOverlay?.setPosition(coordinate);
+		placePopup(coordinate);
 
 		fetchComposition(cadastralId, props.stand, controller.signal).then(
 			async (composition) => {
@@ -617,7 +661,9 @@
 				popup = { ...popup, status: 'ready', composition };
 				// The popup grew: keep it inside the map.
 				await tick();
-				popupOverlay?.panIntoView({ animation: { duration: 200 }, margin: 16 });
+				if (wide.current) {
+					popupOverlay?.panIntoView({ animation: { duration: 200 }, margin: POPUP_MARGIN });
+				} else void keepPopupVisible();
 			},
 			(error: unknown) => {
 				if (popupRequest !== controller || !popup) return;
@@ -632,7 +678,7 @@
 	function openProtectionPopup(rows: ProtectionRow[], coordinate: number[]) {
 		closePopup();
 		protectionPopup = rows;
-		popupOverlay?.setPosition(coordinate);
+		placePopup(coordinate);
 	}
 
 	/** Open the notification popup at `coordinate`. */
@@ -643,7 +689,7 @@
 	) {
 		closePopup();
 		notificationPopup = { blocks, protection };
-		popupOverlay?.setPosition(coordinate);
+		placePopup(coordinate);
 	}
 
 	/** Open the popup of the note `id`, at its marker. */
@@ -653,7 +699,7 @@
 		if (!note) return;
 		notePopup = id;
 		popupOverlay?.setOffset(NOTE_POPUP_OFFSET);
-		popupOverlay?.setPosition(fromLonLat(note.point));
+		placePopup(fromLonLat(note.point));
 	}
 
 	/** "Kustuta" in the note popup: the note goes at once, no confirmation (spec 14 §6.4). */
@@ -742,6 +788,15 @@
 	/** The popups' tip, above the clicked point; a note's above its pin (spec 14 §6.2). */
 	const POPUP_OFFSET = [0, -12];
 	const NOTE_POPUP_OFFSET = [0, -54];
+	/** The space (px) kept around a popup that the map was panned for. */
+	const POPUP_MARGIN = 16;
+
+	/** The popup's overlay. OpenLayers' own panning knows only the whole map: not on a phone. */
+	class PopupOverlay extends Overlay {
+		override performAutoPan() {
+			if (untrack(() => wide.current)) super.performAutoPan();
+		}
+	}
 
 	/**
 	 * Attachment: the element becomes an OpenLayers overlay centred on `point` once the map
@@ -768,11 +823,11 @@
 	function attachPopup(element: HTMLElement) {
 		const target = olMap;
 		if (!target) return;
-		const overlay = new Overlay({
+		const overlay = new PopupOverlay({
 			element,
 			positioning: 'bottom-center',
 			offset: POPUP_OFFSET,
-			autoPan: { animation: { duration: 200 }, margin: 16 }
+			autoPan: { animation: { duration: 200 }, margin: POPUP_MARGIN }
 		});
 		target.addOverlay(overlay);
 		popupOverlay = overlay;
@@ -1747,10 +1802,13 @@
 		created.on('singleclick', (event) => {
 			// A note's marker is on top, in any tool: its popup (spec 14 §6.6).
 			const note = noteAt(event.pixel);
-			if (note !== null) {
+			// On a phone no popup while a question must be answered: it would close the sheet.
+			const blocked = !wide.current && question !== null && question !== 'start';
+			if (note !== null && !blocked) {
 				openNotePopup(note);
 				return;
 			}
+			if (note !== null && question !== 'side') return;
 			if (map.tool === 'note') {
 				// Not on a measuring point: it is there to be grabbed. Not snapped.
 				if (handleAt(event.pixel)) return;
@@ -1845,6 +1903,7 @@
 
 		function fitExtent(extent: number[] | null, duration: number) {
 			if (!extent || isEmpty(extent)) return; // nothing there
+			animationEnd = Date.now() + duration;
 			view.fit(extent, { padding: [40, 40, 40, 40], maxZoom: 17, duration });
 		}
 
@@ -2069,6 +2128,77 @@
 			untrack(closePopup);
 		});
 
+		// The parts of the map that the phone's controls cover (spec 16 §8): OpenLayers then
+		// centres and fits in what is left. Changing it alone leaves the map where it is.
+		let covered = 0;
+		/** When the last animation that the panel started ends (ms). */
+		let animationEnd = 0;
+		coverBottom = (height) => {
+			if (height === covered) return;
+			covered = height;
+			// Setting it stops an animation under way (a fit, centring on the dot): it goes on to
+			// where it was going, in the time it had left.
+			const target = view.getAnimating() ? view.getState() : null;
+			view.padding = [0, 0, height, 0];
+			if (target?.nextCenter || target?.nextResolution) {
+				view.animate({
+					...(target.nextCenter && { center: target.nextCenter }),
+					...(target.nextResolution && { resolution: target.nextResolution }),
+					duration: Math.max(animationEnd - Date.now(), 0)
+				});
+				return;
+			}
+			untrack(() => {
+				// Following: the dot stays in the middle of the visible part, at once.
+				const fix = gps?.fix;
+				if (following && !choosingSide && fix) view.setCenter(fromLonLat(fix.point));
+			});
+		};
+		// A bar that is there as the map opens, before the first fit below.
+		coverBottom(
+			target.parentElement?.querySelector('[data-measure-bar]')?.getBoundingClientRect().height ?? 0
+		);
+
+		showChoice = () => {
+			const sides = map.areaChoice?.chosen.sides;
+			if (!sides) return;
+			// The smaller side: the drawn line and the land most likely meant. The other one can be
+			// the rest of a large property.
+			const smaller = sides[0].squareMeters <= sides[1].squareMeters ? sides[0] : sides[1];
+			const shown = smaller.points.map((point) => fromLonLat(point));
+			if (following && gps?.fix) shown.push(fromLonLat(gps.fix.point));
+			if (view.getAnimating()) view.cancelAnimations();
+			fitExtent(boundingExtent(shown), 300);
+		};
+
+		panToPopup = () => {
+			const position = popupOverlay?.getPosition();
+			const element = popupOverlay?.getElement();
+			if (!position || !element || !toolBar) return;
+			if (view.getAnimating()) view.cancelAnimations();
+			created.renderSync(); // the pixels of the view as it is now
+			const [x, y] = created.getPixelFromCoordinate(position);
+			const [offsetX, offsetY] = popupOverlay!.getOffset();
+			const { offsetWidth: width, offsetHeight: height } = element;
+			const left = x + offsetX - width / 2;
+			const bottom = y + offsetY;
+			// The tools float just above the bar: clear of them too.
+			const area = target.getBoundingClientRect();
+			const right = area.width - POPUP_MARGIN;
+			const floor = toolBar.getBoundingClientRect().top - area.top - POPUP_MARGIN;
+			// Too large for the space: its top left stays in view, with the heading.
+			const dx = Math.min(Math.max(left + width - right, 0), left - POPUP_MARGIN);
+			const dy = Math.min(Math.max(bottom - floor, 0), bottom - height - POPUP_MARGIN);
+			if (dx === 0 && dy === 0) return;
+			animationEnd = Date.now() + 200;
+			const [centerX, centerY] = view.getCenter()!;
+			const resolution = view.getResolution()!;
+			view.animate({
+				center: [centerX + dx * resolution, centerY - dy * resolution],
+				duration: 200
+			});
+		};
+
 		// Zooming. Runs after the effects above (they were created first), so the sources
 		// already hold the new features. Depends on `fitTarget` only: other state changes
 		// don't move the map.
@@ -2122,6 +2252,7 @@
 			if (!fix) return;
 			const zoom = view.getZoom() ?? 0;
 			if (view.getAnimating()) view.cancelAnimations();
+			animationEnd = Date.now() + 300;
 			view.animate({
 				center: fromLonLat(fix.point),
 				...(zoomIn && zoom < 17 ? { zoom: 17 } : {}),
@@ -2136,9 +2267,10 @@
 					following = true;
 					centreOnFix?.(true);
 				} else if (firstFix === 'ifVisible') {
-					const extent = view.calculateExtent(created.getSize());
+					// Without a size: only the visible part, not what the bar covers.
+					const extent = view.calculateExtent();
 					following = containsCoordinate(extent, fromLonLat(fix.point));
-				} else if (following) {
+				} else if (following && !choosingSide) {
 					centreOnFix?.(false);
 				}
 				firstFix = null;
@@ -2161,6 +2293,9 @@
 			stopAltUp();
 			olMap = null;
 			centreOnFix = null;
+			coverBottom = null;
+			showChoice = null;
+			panToPopup = null;
 			tapAt = null;
 			map.setBorderFinder(null);
 			unByKey(stopFollowing);
@@ -3067,6 +3202,7 @@
 						ontap={(point) => tapAt?.(point)}
 						onstart={followPosition}
 						{undoAreaPoint}
+						onheight={(height) => coverBottom?.(height)}
 					>
 						{@render measureBody(true)}
 					</MeasureBar>

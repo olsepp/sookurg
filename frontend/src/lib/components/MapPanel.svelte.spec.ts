@@ -3000,6 +3000,278 @@ describe('MapPanel', () => {
 				await button('Loobu').click();
 				expect(map.recording).toBe(false);
 			});
+
+			describe('the visible map (spec 16 §8)', () => {
+				/** Web Mercator metres per pixel at zoom 17, where a small unit is fitted. */
+				const METERS_PER_PIXEL = 156543.03392804097 / 2 ** 17;
+				/** The middle of `unitMap`'s unit. */
+				const MIDDLE: LonLat = [26.001, 58.001];
+
+				/** The middle of the map above the bar or the sheet (region pixels). */
+				function visibleMiddle() {
+					const { width, height } = box(region());
+					const bar = measuringPart().elements()[0]?.getBoundingClientRect().height ?? 0;
+					return { x: width / 2, y: (height - bar) / 2 };
+				}
+
+				/** Where `point` is (region pixels) with the unit fitted into the visible part. */
+				function fitted(point: LonLat) {
+					const { x, y } = visibleMiddle();
+					const [a, b] = [fromLonLat(point), fromLonLat(MIDDLE)];
+					return {
+						x: x + (a[0] - b[0]) / METERS_PER_PIXEL,
+						y: y - (a[1] - b[1]) / METERS_PER_PIXEL
+					};
+				}
+
+				/** The middle of the blue dot on the screen (region pixels); null when it isn't there. */
+				function dot(): { x: number; y: number } | null {
+					const canvas = region()
+						.element()
+						.querySelector<HTMLCanvasElement>('.position-layer canvas');
+					if (!canvas?.width) return null;
+					const { width, height, data } = canvas
+						.getContext('2d')!
+						.getImageData(0, 0, canvas.width, canvas.height);
+					let [n, sumX, sumY] = [0, 0, 0];
+					for (let i = 0; i < data.length; i += 4) {
+						if (data[i + 3] < 250 || Math.abs(data[i] - 0x25) > 2 || data[i + 2] < 0xe8) continue;
+						n++;
+						sumX += (i / 4) % width;
+						sumY += Math.floor(i / 4 / width);
+					}
+					const rect = canvas.getBoundingClientRect();
+					const mapBox = box(region());
+					return n < 20
+						? null
+						: {
+								x: rect.left - mapBox.left + ((sumX / n + 0.5) * rect.width) / width,
+								y: rect.top - mapBox.top + ((sumY / n + 0.5) * rect.height) / height
+							};
+				}
+
+				/** How far (px) the dot is from the middle of the visible map. */
+				function offCentre(): number {
+					const [at, middle] = [dot(), visibleMiddle()];
+					return at ? Math.hypot(at.x - middle.x, at.y - middle.y) : Infinity;
+				}
+
+				const slid = () =>
+					expect.poll(() => measuringPart().element().getAnimations().length).toBe(0);
+				const sheetOpen = async () => {
+					await expect.element(sheet()).toBeVisible();
+					await expect.poll(() => sheet().element().getAnimations().length).toBe(0);
+				};
+
+				it('following keeps the dot in the middle above the bar, the sheet and the pill', async () => {
+					const { map, fix } = await track();
+					await expect.poll(offCentre).toBeLessThan(1.5);
+					const above = dot()!.y;
+					expect(above).toBeLessThan(box(region()).height / 2 - 30);
+
+					await button('Näita kõike').click();
+					await sheetOpen();
+					await expect.poll(offCentre).toBeLessThan(1.5);
+					expect(dot()!.y).toBeLessThan(above - 50);
+					fix([26.0011, 58.0012]);
+					await new Promise((done) => setTimeout(done, 400)); // a new fix is animated to
+					expect(offCentre()).toBeLessThan(1.5);
+
+					// The map moves with the sheet: no animation of its own that lags behind it.
+					await button('Peida').click();
+					while (sheet().elements().length > 0) await new Promise(requestAnimationFrame);
+					for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+					expect(offCentre()).toBeLessThan(1.5);
+
+					swipe(row(), 40);
+					await expect.element(measuringPart()).not.toBeInTheDocument();
+					await expect.poll(offCentre).toBeLessThan(1.5);
+					expect(Math.abs(dot()!.y - box(region()).height / 2)).toBeLessThan(1.5);
+					await pill().click();
+					await slid();
+					await expect.poll(offCentre).toBeLessThan(1.5);
+					expect(map.recording).toBe(true);
+				});
+
+				it('after a pan the map stays where it is when the sheet opens', async () => {
+					const { fix } = await phone();
+					await myPosition().click();
+					fix(MIDDLE);
+					await expect.poll(offCentre).toBeLessThan(1.5);
+					// In steps: OpenLayers pans from the second move on.
+					const viewport = region().element().querySelector('.ol-viewport')!;
+					const { left, top } = box(region());
+					for (let i = 0; i <= 6; i++) {
+						const type = i === 0 ? 'pointerdown' : i === 6 ? 'pointerup' : 'pointermove';
+						const common = { bubbles: true, pointerId: 5, isPrimary: true, pointerType: 'touch' };
+						viewport.dispatchEvent(
+							new PointerEvent(type, {
+								...common,
+								button: type === 'pointermove' ? -1 : 0,
+								buttons: type === 'pointerup' ? 0 : 1,
+								clientX: left + 200 - i * 8,
+								clientY: top + 200 - i * 12
+							})
+						);
+						await new Promise(requestAnimationFrame);
+					}
+					await expect.element(myPosition()).toHaveAttribute('title', 'Too asukoht keskele');
+					await new Promise((done) => setTimeout(done, 700)); // the throw after the drag ends
+					const before = dot()!;
+					expect(offCentre()).toBeGreaterThan(30);
+					await button('Mõõda pindala').click();
+					await button('Näita kõike').click();
+					await sheetOpen();
+					await new Promise((done) => setTimeout(done, 100));
+					const after = dot()!;
+					expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1.5);
+				});
+
+				it('opens with the unit fitted above a bar that is there from the start', async () => {
+					const map = unitMap();
+					map.setTool('measure');
+					await panel(map);
+					const at = visibleMiddle();
+					expect(at.y).toBeLessThan(box(region()).height / 2 - 30);
+					await region().click({ position: at });
+					await expect.poll(() => map.linePoints.length).toBe(1);
+					expect(map.linePoints[0][0]).toBeCloseTo(MIDDLE[0], 4);
+					expect(map.linePoints[0][1]).toBeCloseTo(MIDDLE[1], 4);
+				});
+
+				it('a first fix under the bar is not in view: the map does not follow it', async () => {
+					for (const [dy, title] of [
+						[-20, 'Too asukoht keskele'],
+						[20, 'Peida minu asukoht']
+					] as const) {
+						const { gps, fix } = fakeGps();
+						const map = unitMap();
+						map.setTool('measure');
+						const screen = await panel(map, () => {}, undefined, gps);
+						gps.want('map', true); // turned on elsewhere: "ifVisible"
+						await expect.element(myPosition()).toHaveAttribute('aria-pressed', 'true');
+						// `dy` px above the bar's top edge.
+						const south = (visibleMiddle().y - dy) * METERS_PER_PIXEL;
+						const metersPerDegree = fromLonLat([26, 58.0001])[1] - fromLonLat([26, 58])[1];
+						fix([MIDDLE[0], MIDDLE[1] - (south / metersPerDegree) * 0.0001]);
+						await expect.element(myPosition()).toHaveAttribute('title', title);
+						screen.unmount();
+					}
+				});
+
+				it('a popup opened near the bar ends up above the tools; the sheet closes for it', async () => {
+					const map = unitMap();
+					const [high, low]: LonLat[] = [
+						[26.0018, 58.0019],
+						[26.0018, 57.9991]
+					];
+					for (const point of [high, low]) {
+						map.placeNote(point);
+						map.saveDraftNote('kuivenduskraav');
+					}
+					map.setTool('measure');
+					await panel(map);
+					const popup = () => page.getByRole('dialog', { name: 'Märge', exact: true });
+					const [first, second] = [fitted(high), fitted(low)];
+
+					await button('Näita kõike').click();
+					await sheetOpen();
+					await region().click({ position: { x: first.x, y: first.y - 20 } });
+					await expect.element(popup()).toBeVisible();
+					await expect.element(sheet()).not.toBeInTheDocument();
+					await expect.poll(() => box(popup()).right).toBeCloseTo(box(region()).right - 16, 0);
+
+					await popup().getByRole('button', { name: 'Sulge' }).click();
+					await expect.element(popup()).not.toBeInTheDocument();
+					// The first popup moved the map to the left: half its width and the margin.
+					// Longer than a double click, which OpenLayers would take the two taps for.
+					await new Promise((done) => setTimeout(done, 400));
+					const x = box(region()).width - 16 - 128;
+					await region().click({ position: { x, y: second.y - 20 } });
+					await expect.element(popup()).toBeVisible();
+					await expect.poll(() => box(popup()).bottom).toBeCloseTo(box(tools()).top - 16, 0);
+				});
+
+				it('no popup opens while a question must be answered', async () => {
+					const { map, fix } = await phone();
+					const pin: LonLat = [26.001, 58.0014];
+					map.placeNote(pin);
+					map.saveDraftNote('kuivenduskraav');
+					await pickLineTool('GPS-rada');
+					fix(MIDDLE);
+					await button('Alusta').click();
+					await button('Mõõda pindala').click();
+					await expect.element(button('Lõpeta rada')).toBeVisible();
+					await sheetOpen();
+					await new Promise((done) => setTimeout(done, 400));
+					const { x, y } = fitted(pin);
+					const popup = page.getByRole('dialog', { name: 'Märge', exact: true });
+					await region().click({ position: { x, y: y - 20 } });
+					await new Promise((done) => setTimeout(done, 400));
+					expect(popup.elements()).toHaveLength(0);
+					expect([map.toolSwitch, map.linePoints.length]).toEqual(['area', 1]);
+
+					await button('Tagasi').click();
+					await expect.element(sheet()).not.toBeInTheDocument();
+					const at = fitted(pin);
+					await region().click({ position: { x: at.x, y: at.y - 20 } });
+					await expect.element(popup).toBeVisible();
+				});
+
+				it('the sheet opening does not stop the zoom to the position', async () => {
+					const { gps, fix } = fakeGps();
+					const map = new MapState(noStands, noStands, nothingNear);
+					const far = collection(square(24, 57.9, { n: 1 }), square(27, 59, { n: 2 }));
+					map.apply(event('matches', 'otsing:Kõnnu|', far)); // all of Estonia
+					await panel(map, () => {}, undefined, gps);
+					await pickLineTool('GPS-rada');
+					fix(MIDDLE); // 300 ms to there
+					await button('Näita kõike').click();
+					await sheetOpen();
+					await new Promise((done) => setTimeout(done, 400));
+					expect(offCentre()).toBeLessThan(1.5);
+					const { x, y } = visibleMiddle();
+					await region().click({ position: { x: x + 100, y } });
+					await expect.poll(() => map.linePoints.length).toBe(1);
+					const meters = fromLonLat(map.linePoints[0])[0] - fromLonLat(MIDDLE)[0];
+					expect(meters / 100).toBeCloseTo(METERS_PER_PIXEL, 1);
+				});
+
+				it('the side choice fits the area above the sheet and holds the map', async () => {
+					const { map, fix } = await phone();
+					await myPosition().click();
+					fix([26.02, 58.02]); // the area is far out of view
+					await expect.poll(offCentre).toBeLessThan(1.5);
+					await button('Mõõda pindala').click();
+					const ring = [
+						[26, 58],
+						[26.002, 58],
+						[26.002, 58.002],
+						[26, 58.002],
+						[26, 58]
+					].map((corner) => fromLonLat(corner));
+					const outline = { key: 'u', name: 'katastriüksus', area: 1, ring } as unknown as Outline;
+					const on = (edge: number, fraction: number) => [{ key: 'u', edge, fraction }];
+					map.addAreaPoint([26.0005, 58], on(0, 0.25), [outline]);
+					map.addAreaPoint([26.001, 58.001]);
+					fix([26.001, 58.0002]); // walked there, inside the smaller side
+					await new Promise((done) => setTimeout(done, 400));
+					expect(offCentre()).toBeLessThan(1.5);
+					map.addAreaPoint([26.0015, 58], on(0, 0.75), [outline]);
+					expect(map.areaChoice).not.toBeNull();
+					await sheetOpen();
+					// The smaller side (58 to 58.001) in the middle: the dot is below it, above the sheet.
+					const { y } = visibleMiddle();
+					await expect.poll(() => (dot()?.y ?? 0) - y).toBeGreaterThan(20);
+					expect(dot()!.y).toBeLessThan(2 * y);
+					fix([26.001, 58.0002]); // held while choosing
+					await new Promise((done) => setTimeout(done, 400));
+					expect(dot()!.y - y).toBeGreaterThan(20);
+					map.chooseSide(0);
+					await expect.element(sheet()).not.toBeInTheDocument();
+					await expect.poll(offCentre).toBeLessThan(1.5);
+				});
+			});
 		});
 	});
 });

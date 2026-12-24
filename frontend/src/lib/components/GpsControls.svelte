@@ -9,10 +9,10 @@
 	import { TOUCH_BUTTON_CLASS } from '#lib/map/classes.js';
 	import { startBlocked, tapBlocked } from '#lib/map/gps-buttons.js';
 	import type { GpsTracker } from '#lib/map/gps.svelte.js';
-	import { MSG_INSECURE } from '#lib/map/locate.svelte.js';
 	import type { LonLat } from '#lib/map/measure.js';
-	import { MSG_FINISH_TRACK, type AreaRefusal, type MapState } from '#lib/map/state.svelte.js';
+	import type { AreaRefusal, MapState } from '#lib/map/state.svelte.js';
 	import { MAX_FIX_AGE, usable } from '#lib/map/track.js';
+	import GpsToggle from './GpsToggle.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 
 	interface Props {
@@ -33,7 +33,8 @@
 		onstart?: () => void;
 		/**
 		 * For a thumb, in the phone's sheet (spec 16 §5.3): bigger, and without what the bar's row
-		 * shows ("Lisa punkt", "Alusta", "Peata" / "Jätka", a good fix's accuracy).
+		 * shows ("Lisa punkt", "Alusta", "Peata" / "Jätka", a good fix's accuracy) and "GPS", which
+		 * `MeasureBox` puts beside the drawing buttons.
 		 */
 		touch?: boolean;
 	}
@@ -64,17 +65,6 @@
 	const fix = $derived(gps.status === 'on' ? gps.fix : null);
 	const good = $derived(fix !== null && usable(fix, clock));
 	const tooOld = $derived(fix !== null && clock - fix.time > MAX_FIX_AGE);
-
-	/**
-	 * "GPS": on from the tap, so the screen lock may start; the dot comes on with it. Locked on
-	 * while a track records (spec 16 §5.9).
-	 */
-	function toggleGps() {
-		const on = !map.gpsMode;
-		if (!map.setGpsMode(on)) return;
-		gps.want('measure', on);
-		if (on) gps.want('map', true);
-	}
 
 	const trackMode = $derived(map.tool === 'path' && map.gpsTrack);
 
@@ -111,39 +101,19 @@
 </script>
 
 <div class={['flex flex-col', touch ? 'gap-2.5' : 'gap-1.5']}>
-	{#if gps.supported}
-		<button
-			type="button"
-			onclick={toggleGps}
-			disabled={!gps.secure || map.recording}
-			aria-pressed={map.gpsMode}
-			title={!gps.secure ? MSG_INSECURE : map.recording ? MSG_FINISH_TRACK : 'Punktid asukohast'}
-			class={[
-				'flex items-center gap-1.5 self-start font-medium shadow-xs ring-1 transition-colors ring-inset focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700 disabled:cursor-not-allowed',
-				touch ? 'min-h-10 rounded-lg px-3.5' : 'rounded-md px-2 py-0.5',
-				map.gpsMode
-					? 'bg-blue-600 text-white ring-blue-700 enabled:hover:bg-blue-700'
-					: 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50 hover:text-stone-900 disabled:text-stone-400'
-			]}
-		>
-			<svg
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="2"
-				stroke-linejoin="round"
-				class="size-3.5"
-				aria-hidden="true"
-			>
-				<path d="M3 11 21 3l-8 18-2-8-8-2Z" />
-			</svg>
-			GPS
-		</button>
+	{#if gps.supported && !touch}
+		<GpsToggle {gps} {map} />
 	{/if}
 
 	{#if map.borderQuestion}
 		{@const question = map.borderQuestion}
-		<div class="flex flex-col gap-1 rounded-md bg-white p-1.5 ring-1 ring-blue-200 ring-inset">
+		<div
+			class={[
+				'flex flex-col bg-white ring-1 ring-blue-200 ring-inset',
+				touch ? 'gap-2 rounded-lg p-2.5' : 'gap-1 rounded-md p-1.5'
+			]}
+			data-question
+		>
 			<p class="font-semibold text-stone-900" aria-live="polite">
 				{question.at === 'start' ? 'Algpunkt' : 'Lõpp-punkt'} on piirist
 				{Math.round(question.candidates[0].distance)} m kaugusel.
@@ -172,11 +142,18 @@
 				<button
 					type="button"
 					onclick={() => answer(true)}
-					class={[questionButton, touch && 'bg-blue-600! font-semibold text-white! ring-blue-600!']}
+					class={[
+						questionButton,
+						touch && 'flex-1 bg-blue-600! font-semibold text-white! ring-blue-600!'
+					]}
 				>
 					Pane piirile
 				</button>
-				<button type="button" onclick={() => answer(false)} class={questionButton}>
+				<button
+					type="button"
+					onclick={() => answer(false)}
+					class={[questionButton, touch && 'flex-1']}
+				>
 					Jäta siia
 				</button>
 				{#if question.at === 'end'}

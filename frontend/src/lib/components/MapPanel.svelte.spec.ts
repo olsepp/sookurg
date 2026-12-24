@@ -2593,7 +2593,8 @@ describe('MapPanel', () => {
 			await expect.poll(() => box(measuringPart()).top - box(tools()).bottom).toBeCloseTo(12, 0);
 			expect(box(measuringPart()).bottom).toBeCloseTo(mapBox.bottom, 0);
 
-			// Nothing is lost: GPS and its buttons are in it, at most half the map high.
+			// Nothing is lost: GPS is in the sheet, at most half the map high.
+			await measuringPart().getByRole('button', { name: 'Näita kõike' }).click();
 			await measuringPart().getByRole('button', { name: 'GPS' }).click();
 			fix([26.001, 58.001]);
 			await measuringPart().getByRole('button', { name: 'Lisa punkt' }).click();
@@ -2662,6 +2663,343 @@ describe('MapPanel', () => {
 			await expect.element(measuringPart()).not.toBeInTheDocument();
 			await expect.element(page.getByText('Mõõtmine', { exact: true })).toBeVisible();
 			expect(map.linePoints).toHaveLength(1);
+		});
+
+		describe('the bar, the sheet and the pill (spec 16 §5)', () => {
+			const button = (name: string) => page.getByRole('button', { name, exact: true });
+			const status = () => measuringPart().getByRole('status');
+			const row = () => page.getByTestId('bar-row').element();
+			const sheet = () => page.getByTestId('sheet');
+			const banner = () => page.getByTestId('track-banner');
+			const pill = () => page.getByTitle('Näita mõõtmist');
+			const near = (meters: number): LonLat => [26.001, 58 + meters / 111_320];
+
+			/** A finger from the middle of `target`, `dy` px down (or up). */
+			function swipe(target: Element, dy: number) {
+				const { left, top, width, height } = target.getBoundingClientRect();
+				const [clientX, y] = [left + width / 2, top + height / 2];
+				const common = { bubbles: true, pointerId: 7, isPrimary: true, pointerType: 'touch' };
+				target.dispatchEvent(new PointerEvent('pointerdown', { ...common, clientX, clientY: y }));
+				target.dispatchEvent(
+					new PointerEvent('pointerup', { ...common, clientX, clientY: y + dy })
+				);
+			}
+
+			async function phone({ onclose = () => {}, busy = false } = {}) {
+				const { gps, fix } = fakeGps();
+				const map = unitMap();
+				await panel(map, onclose, undefined, gps, busy);
+				return { gps, fix, map };
+			}
+
+			/** "GPS-rada" picked, a good fix, "● Alusta" pressed: far from the outlines, no question. */
+			async function track(options?: { onclose?: () => void }) {
+				const all = await phone(options);
+				await pickLineTool('GPS-rada');
+				all.fix([26.001, 58.001]);
+				await button('Alusta').click();
+				expect(all.map.recording).toBe(true);
+				return all;
+			}
+
+			it('a line by tapping: its total, "Lõpeta" and undo; the buttons work', async () => {
+				const { map } = await phone();
+				await pickLineTool('Murdjoon');
+				await expect.element(status()).toHaveTextContent('Puuduta alguspunkti.');
+				map.addLinePoint([26.0005, 58.0005]);
+				await expect.element(button('Lõpeta')).toBeDisabled();
+				map.addLinePoint([26.0005, 58.001]);
+				map.addLinePoint([26.0005, 58.0015]);
+				await expect
+					.element(status())
+					.toHaveTextContent(/^Kokku 111 m\s*Puuduta järgmist punkti\.$/);
+				await button('Võta tagasi').click();
+				expect(map.linePoints).toHaveLength(2);
+				for (const locator of measuringPart().getByRole('button').all()) {
+					expect(box(locator).width).toBeGreaterThanOrEqual(44);
+					expect(box(locator).height).toBeGreaterThanOrEqual(44);
+				}
+				await button('Lõpeta').click();
+				expect(map.measurements).toHaveLength(1);
+				await button('Vali').click();
+				await expect.element(status()).toHaveTextContent('1 mõõtmine');
+			});
+
+			it('an area by tapping: undo takes back its corner', async () => {
+				const { map } = await phone();
+				await button('Mõõda pindala').click();
+				map.addAreaPoint([26.0005, 58.0005]);
+				map.addAreaPoint([26.0005, 58.001]);
+				await expect.element(status()).toHaveTextContent('Ala · 2 punkti');
+				await button('Võta tagasi').click();
+				expect(map.areaPoints).toHaveLength(1);
+			});
+
+			it('"● Alusta" and "Lisa punkt" wait for the fix, with the box\'s reasons', async () => {
+				const { map, fix } = await phone();
+				await pickLineTool('GPS-rada');
+				await expect.element(status()).toHaveTextContent('Rada Otsin asukohta…');
+				await expect.element(button('Alusta')).toBeDisabled();
+				await expect.element(button('Alusta')).toHaveAttribute('title', 'Ootan täpset asukohta.');
+				fix([26.001, 58.001], 45);
+				await expect.element(status()).toHaveTextContent('Rada Ootan täpset asukohta.');
+				fix([26.001, 58.001]);
+				await expect.element(status()).toHaveTextContent(/Pole alustatud/);
+				expect(banner().elements()).toHaveLength(0);
+				expect(box(button('Alusta')).height).toBe(48);
+
+				await pickLineTool('Murdjoon');
+				await button('Lisa punkt').click();
+				expect(map.linePoints).toEqual([[26.001, 58.001]]);
+				fix([26.001, 58.001], 45);
+				await expect.element(button('Lisa punkt')).toBeDisabled();
+				await expect
+					.element(button('Lisa punkt'))
+					.toHaveAttribute('title', 'Ootan täpset asukohta.');
+				await expect.element(status()).toHaveTextContent('Täpsus ±45 m on halb.');
+			});
+
+			it('"● Alusta" waits for an answer', async () => {
+				const { fix } = await phone({ busy: true });
+				await pickLineTool('GPS-rada');
+				fix([26.001, 58.001]);
+				await expect.element(status()).toHaveTextContent('Ootan vastust.');
+				await expect.element(button('Alusta')).toBeDisabled();
+			});
+
+			it('a track: recording and paused look different; it is said in the bar only', async () => {
+				const { map, fix } = await track();
+				expect(banner().elements()).toHaveLength(1);
+				expect(measuringPart().element().contains(banner().element())).toBe(true);
+				await expect.element(banner()).toHaveTextContent('0 m Salvestan Kõnni veel veidi.');
+				await expect.element(button('Lõpeta')).toBeDisabled();
+				await expect.element(measuringPart()).toHaveClass('bg-red-50');
+				fix([26.001, 58.0011]);
+				await expect.element(banner()).toHaveTextContent('11 m Salvestan · ±6 m');
+
+				await button('Peata').click();
+				expect(map.paused).toBe(true);
+				await expect.element(banner()).toHaveTextContent('11 m Peatatud');
+				await expect.element(measuringPart()).toHaveClass('bg-amber-50');
+				await button('Jätka').click();
+				expect(map.paused).toBe(false);
+
+				await button('Lõpeta').click();
+				await expect.element(status()).toHaveTextContent('Rada Salvestatud: 11 m');
+				expect(banner().elements()).toHaveLength(0);
+				await expect.element(measuringPart()).toHaveClass('bg-white');
+			});
+
+			it('the ✕ and "GPS" of a recording track only say why not', async () => {
+				const onclose = vi.fn();
+				const { map, fix } = await track({ onclose });
+				fix([26.001, 58.0011]);
+				const close = button('Sulge kaart');
+				await expect.element(close).toHaveAttribute('aria-disabled', 'true');
+				await close.click({ force: true });
+				await expect.element(status()).toHaveTextContent('Lõpeta rada enne.');
+				await expect
+					.poll(() => status().element().textContent, { timeout: 6000 })
+					.not.toContain('Lõpeta rada enne.');
+
+				await button('Näita kõike').click();
+				await expect.poll(() => sheet().element().getAnimations().length).toBe(0);
+				await button('GPS').click({ force: true });
+				await expect.element(status()).toHaveTextContent('Lõpeta rada enne.');
+				expect([map.gpsMode, map.recording]).toEqual([true, true]);
+				expect(onclose).not.toHaveBeenCalled();
+
+				await button('Lõpeta').click();
+				await close.click();
+				expect(onclose).toHaveBeenCalledOnce();
+			});
+
+			it('⌃ and ⌄, swipes and Escape move between bar, sheet and pill', async () => {
+				const onclose = vi.fn();
+				const { map } = await phone({ onclose });
+				await pickLineTool('Murdjoon');
+				map.addLinePoint([26.0005, 58.0005]);
+
+				await button('Näita kõike').click();
+				await expect.element(sheet()).toBeVisible();
+				await expect.element(button('Katkesta')).toBeVisible();
+				await button('Peida').click();
+				await expect.element(sheet()).not.toBeInTheDocument();
+
+				swipe(row(), -40);
+				await expect.element(sheet()).toBeVisible();
+				await userEvent.keyboard('{Escape}');
+				await expect.element(sheet()).not.toBeInTheDocument();
+				await expect.element(button('Näita kõike')).toHaveFocus();
+				expect(map.linePoints).toHaveLength(1);
+
+				swipe(row(), -40);
+				await expect.element(sheet()).toBeVisible();
+				swipe(row(), 300); // one step, however long
+				await expect.element(sheet()).not.toBeInTheDocument();
+				await expect.element(button('Näita kõike')).toBeVisible();
+
+				swipe(row(), 15); // too short
+				await expect.element(measuringPart()).toBeVisible();
+				swipe(button('Võta tagasi').element(), 40); // from a button: a swipe, not a tap
+				await expect.element(pill()).toHaveTextContent('Kokku 0 m');
+				await expect.element(measuringPart()).not.toBeInTheDocument();
+				expect(map.linePoints).toHaveLength(1);
+				await pill().click();
+				await expect.element(measuringPart()).toBeVisible();
+				await expect.element(button('Näita kõike')).toHaveFocus();
+				expect(onclose).not.toHaveBeenCalled();
+			});
+
+			it("the pill is in the tools' row, and picking a tool brings the bar back", async () => {
+				await phone();
+				await pickLineTool('Murdjoon');
+				swipe(row(), 40);
+				await expect.element(pill()).toHaveTextContent('Mõõtmine');
+				await expect.poll(() => box(region()).bottom - box(tools()).bottom).toBeCloseTo(28, 0);
+				const [a, b] = [box(tools()), box(pill())];
+				expect(b.height).toBe(48);
+				expect((a.top + a.bottom) / 2).toBeCloseTo((b.top + b.bottom) / 2, 0);
+				expect(b.left).toBeGreaterThan(a.right);
+				await button('Mõõda pindala').click();
+				await expect.element(status()).toHaveTextContent('Puuduta esimest nurka.');
+				expect(pill().elements()).toHaveLength(0);
+			});
+
+			it('the pill of a track is red, amber when paused; a warning brings the bar', async () => {
+				const { map, fix } = await track();
+				fix([26.001, 58.0011]);
+				await expect.element(banner()).toHaveTextContent('11 m');
+				swipe(row(), 40);
+				const red = button('Rada salvestub, 11 m');
+				await expect.element(red).toHaveClass('bg-red-600');
+				await expect.element(measuringPart()).not.toBeInTheDocument();
+				expect(banner().element()).toBe(red.element());
+				map.pauseTrack();
+				await expect.element(button('Rada on peatatud, 11 m')).toHaveClass('bg-amber-400');
+				map.resumeTrack();
+				fix([26.001, 58.0011], 45);
+				await expect.element(status()).toHaveTextContent('Täpsus ±45 m on halb.');
+				// It can be hidden again, and stays hidden while nothing new is wrong.
+				swipe(row(), 40);
+				await expect.element(pill()).toBeVisible();
+				fix([26.001, 58.0011], 50);
+				await new Promise((done) => setTimeout(done, 100));
+				await expect.element(pill()).toBeVisible();
+			});
+
+			it('the sheet is at most half the map, scrolls, and the tools stay above it', async () => {
+				const { map } = await phone();
+				for (const lat of [58.0005, 58.0007, 58.0009, 58.0011]) {
+					map.addLinePoint([26.0005, lat]);
+					map.addLinePoint([26.0015, lat]);
+				}
+				await pickLineTool('Murdjoon');
+				map.addLinePoint([26.0005, 58.0005]);
+				await button('Näita kõike').click();
+				await expect
+					.poll(() => box(measuringPart()).height)
+					.toBeCloseTo(box(region()).height / 2, 0);
+				const body = sheet().element();
+				expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+				expect(getComputedStyle(body).overscrollBehaviorY).toBe('contain');
+				await expect.poll(() => box(measuringPart()).top - box(tools()).bottom).toBeCloseTo(12, 0);
+				expect(box(button('GPS')).top).toBeCloseTo(box(button('Katkesta')).top, 0);
+			});
+
+			it('an end question opens the sheet, blocks, and gives the pill back', async () => {
+				const { map, fix } = await track();
+				fix(near(4)); // 4 m from the unit's southern edge
+				await expect.poll(() => map.linePoints.length).toBe(2);
+				swipe(row(), 40);
+				await expect.element(pill()).toBeVisible();
+				map.finishLine();
+				await expect.element(sheet()).toBeVisible();
+				await expect.element(status()).toHaveTextContent('Rada lõpeb');
+				await expect.element(button('Pane piirile')).toBeInViewport({ ratio: 1 });
+				for (const name of ['Peida', 'Lõpeta', 'Lisa punkt', 'Peata']) {
+					expect(button(name).elements()).toHaveLength(0);
+				}
+				swipe(row(), 40);
+				await new Promise((done) => setTimeout(done, 50));
+				await expect.element(sheet()).toBeVisible();
+				await userEvent.keyboard('{Escape}'); // "Tagasi"
+				expect([map.recording, map.borderQuestion]).toEqual([true, null]);
+				await expect.element(pill()).toBeVisible();
+			});
+
+			it('a start question can be hidden: the track goes on, the bar reminds', async () => {
+				const { map, fix } = await phone();
+				await pickLineTool('GPS-rada');
+				fix(near(4));
+				await button('Alusta').click();
+				await expect.element(button('Pane piirile')).toBeInViewport({ ratio: 1 });
+				await expect.element(status()).toHaveTextContent('Salvestan');
+				await button('Peida').click();
+				await expect.element(sheet()).not.toBeInTheDocument();
+				expect(map.borderQuestion?.at).toBe('start');
+				await expect.element(status()).toHaveTextContent('Salvestan Algpunkt piirile? ⌃');
+				fix([26.001, 58.001]);
+				await expect.poll(() => map.linePoints.length).toBe(2);
+
+				await button('Näita kõike').click();
+				await button('Pane piirile').click();
+				expect(map.linePoints[0][1]).toBeCloseTo(58, 6);
+				await expect.element(sheet()).not.toBeInTheDocument();
+			});
+
+			it('another tool while a track records asks in the sheet, from the pill too', async () => {
+				const { map, fix } = await track();
+				fix([26.001, 58.0011]);
+				await expect.element(status()).toHaveTextContent('11 m');
+				swipe(row(), 40);
+				await button('Mõõda pindala').click();
+				await expect.element(status()).toHaveTextContent('Rada on pooleli');
+				await expect.element(button('Lõpeta rada')).toBeInViewport({ ratio: 1 });
+				expect(button('Peida').elements()).toHaveLength(0);
+				await button('Tagasi').click();
+				await expect.element(sheet()).not.toBeInTheDocument();
+				expect(map.recording).toBe(true);
+				await expect.element(button('Peata')).toBeVisible();
+			});
+
+			it("the side choice opens the sheet; the chosen side's area closes it", async () => {
+				const { map } = await phone();
+				await button('Mõõda pindala').click();
+				const ring = [
+					[26, 58],
+					[26.002, 58],
+					[26.002, 58.002],
+					[26, 58.002],
+					[26, 58]
+				].map((corner) => fromLonLat(corner));
+				const outline = { key: 'u', name: 'katastriüksus', area: 1, ring } as unknown as Outline;
+				const on = (edge: number, fraction: number) => [{ key: 'u', edge, fraction }];
+				map.addAreaPoint([26.0005, 58], on(0, 0.25), [outline]);
+				map.addAreaPoint([26.001, 58.001]);
+				map.addAreaPoint([26.0015, 58], on(0, 0.75), [outline]);
+				expect(map.areaChoice).not.toBeNull();
+				await expect.element(status()).toHaveTextContent('Ala · 3 punkti Vali pool');
+				await expect.element(page.getByRole('button', { name: /^Pool 1/ })).toBeVisible();
+				expect(button('Peida').elements()).toHaveLength(0);
+				map.chooseSide(0);
+				await expect.element(sheet()).not.toBeInTheDocument();
+				await expect.element(status()).toHaveTextContent('Puuduta esimest nurka.');
+			});
+
+			it('closing the sheet answers "Loobu rajast?" with "Tagasi"', async () => {
+				const { map } = await track();
+				await button('Näita kõike').click();
+				await button('Katkesta').click();
+				await expect.element(page.getByText('Loobu rajast?')).toBeVisible();
+				await button('Peida').click();
+				await button('Näita kõike').click();
+				await expect.element(button('Katkesta')).toBeVisible();
+				expect(map.recording).toBe(true);
+				await button('Katkesta').click();
+				await button('Loobu').click();
+				expect(map.recording).toBe(false);
+			});
 		});
 	});
 });

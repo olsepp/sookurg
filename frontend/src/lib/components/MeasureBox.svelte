@@ -28,6 +28,7 @@
 	import type { MapState } from '#lib/map/state.svelte.js';
 	import { smoothSlide } from '#lib/motion.js';
 	import GpsControls from './GpsControls.svelte';
+	import GpsToggle from './GpsToggle.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 
 	interface Props {
@@ -59,6 +60,8 @@
 		cancelLine: () => void;
 		/** "Tagasi" of "Loobu rajast?". */
 		keepRecording: () => void;
+		/** `touch`: a tap on "GPS", locked on while a track records. */
+		onlocked?: () => void;
 	}
 
 	let {
@@ -75,7 +78,8 @@
 		undoAreaPoint,
 		cancelArea,
 		cancelLine,
-		keepRecording
+		keepRecording,
+		onlocked
 	}: Props = $props();
 
 	/** The m / ha / km switch's segments. */
@@ -100,6 +104,13 @@
 	const cancelColor = $derived(touch && 'text-red-700! ring-red-200!');
 	/** Keeps the wide layout's box at its width. */
 	const textWidth = $derived(!touch && 'max-w-52');
+
+	/** The buttons of the line or area being drawn show; for a thumb "GPS" is in their row. */
+	const drawingButtons = $derived(
+		map.tool === 'path'
+			? (drawingLine || map.recording) && !(discardAsked && map.recording)
+			: drawingArea && map.areaChoice === null
+	);
 
 	let cancelButton = $state<HTMLElement | null>(null);
 
@@ -152,6 +163,12 @@
 			{/if}
 		</svg>
 	</button>
+{/snippet}
+
+{#snippet touchGps()}
+	{#if touch && gps?.supported && measuring}
+		<GpsToggle {gps} {map} touch {onlocked} />
+	{/if}
 {/snippet}
 
 <div class={['flex flex-col', touch ? 'gap-2.5 text-sm' : 'gap-1.5 text-xs']}>
@@ -341,6 +358,7 @@
 				</div>
 			{:else}
 				<div class="flex flex-wrap gap-1.5">
+					{@render touchGps()}
 					{#if !touch}
 						<button
 							type="button"
@@ -374,7 +392,9 @@
 		{/if}
 	{:else if map.tool === 'area' && map.areaChoice}
 		{@const choice = map.areaChoice}
-		<p class={[textWidth, 'text-stone-600']} aria-live="polite">Vali, kumb pool jääb alaks.</p>
+		<p class={[textWidth, 'text-stone-600']} aria-live="polite" data-question>
+			Vali, kumb pool jääb alaks.
+		</p>
 		{#if choice.options.length > 1}
 			<label class="flex items-center gap-2">
 				Piir:
@@ -458,6 +478,7 @@
 		</p>
 		{#if drawingArea}
 			<div class="flex gap-1.5">
+				{@render touchGps()}
 				<button
 					type="button"
 					onclick={undoAreaPoint}
@@ -476,6 +497,9 @@
 				</button>
 			</div>
 		{/if}
+	{/if}
+	{#if !drawingButtons}
+		{@render touchGps()}
 	{/if}
 	<!-- A note isn't tied to an outline (spec 14 §2). -->
 	{#if map.tool !== 'select' && map.tool !== 'note'}
@@ -496,6 +520,7 @@
 			class="flex flex-col gap-1 rounded-md bg-white p-1.5 ring-1 ring-red-200 ring-inset"
 			role="group"
 			aria-labelledby="tool-switch-question"
+			data-question
 		>
 			<p id="tool-switch-question" class="font-semibold text-stone-900" aria-live="polite">
 				Rada on pooleli. Lõpeta see enne?

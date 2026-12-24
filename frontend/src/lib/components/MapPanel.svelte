@@ -38,6 +38,7 @@
 		DEFAULT_BASEMAP,
 		type BasemapId
 	} from '#lib/map/basemaps.js';
+	import { openQuestion, type SheetState } from '#lib/map/bar.js';
 	import { BOX_BUTTON_CLASS, CHECKBOX_CLASS, FOCUS_CLASS, REMOVE_CLASS } from '#lib/map/classes.js';
 	import {
 		crossesOutline,
@@ -112,6 +113,7 @@
 		type MapTool
 	} from '#lib/map/state.svelte.js';
 	import { pop, smoothFade, smoothSlide } from '#lib/motion.js';
+	import MeasureBar from './MeasureBar.svelte';
 	import MeasureBox from './MeasureBox.svelte';
 	import NoteDialog from './NoteDialog.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
@@ -380,8 +382,75 @@
 	let mapHeight = $state(0);
 	let bottomHeight = $state(0);
 
+	/**
+	 * The phone's measuring controls (spec 16 §5): the bar, the open sheet or the pill. Not
+	 * stored; the user's changes go through `setSheet`.
+	 */
+	let sheetState = $state<SheetState>('bar');
+	let measureBar = $state<MeasureBar>();
+	const sheetShown = $derived(sheetState === 'sheet' && measureShown && !wide.current);
+	const question = $derived(openQuestion(map));
+	/** What a question that opened the sheet goes back to; null when none did. */
+	let beforeQuestion: SheetState | null = null;
+
+	function setSheet(next: SheetState) {
+		if (next === sheetState) return;
+		// A start question hidden or opened again by the user: the bar is where it goes back to.
+		beforeQuestion = question === 'start' && next === 'sheet' ? sheetState : null;
+		// Hidden unanswered, also from a sheet that came out of the pill: the bar reminds of it.
+		sheetState = next;
+		// "Loobu rajast?" can't stay asked out of sight.
+		if (next !== 'sheet') discardAsked = false;
+	}
+
+	// A question opens the sheet; once answered, back to what it was (spec 16 §5.5).
+	$effect(() => {
+		const asked = question;
+		untrack(() => {
+			if (asked !== null) {
+				beforeQuestion ??= sheetState;
+				sheetState = 'sheet';
+			} else if (beforeQuestion !== null) {
+				sheetState = beforeQuestion;
+				beforeQuestion = null;
+			}
+		});
+	});
+
+	// Nothing to show any more: the next tool starts with the bar.
+	$effect(() => {
+		if (!measureShown) sheetState = 'bar';
+	});
+
+	/** Picking a tool brings the bar back from the pill, so the tool's hint shows. */
+	function leavePill() {
+		if (sheetState === 'pill') sheetState = 'bar';
+	}
+
+	/** Taps on a locked control: the bar says "Lõpeta rada enne." for `LOCKED_MS` (§5.9). */
+	const LOCKED_MS = 4000;
+	let lockedTaps = $state(0);
+
+	function sayLocked() {
+		lockedTaps++;
+		leavePill();
+	}
+
+	$effect(() => {
+		if (lockedTaps === 0) return;
+		const timer = setTimeout(() => (lockedTaps = 0), LOCKED_MS);
+		return () => clearTimeout(timer);
+	});
+
+	/** The map's ✕. On a phone it can be tapped while a track records: it only says why not. */
+	function pressClose() {
+		if (map.recording) sayLocked();
+		else onclose();
+	}
+
 	function chooseTool(tool: MapTool) {
 		layersOpen = false;
+		leavePill();
 		// Clicks now place points: a stand popup would only be in the way.
 		if (tool !== 'select') closePopup();
 		refusal = null;
@@ -407,6 +476,7 @@
 	function chooseLineRow(row: LineRow) {
 		closePopup();
 		layersOpen = false;
+		leavePill();
 		refusal = null;
 		if (row === 'track') chooseTrack();
 		else map.chooseLineTool(row);
@@ -2244,7 +2314,7 @@
 		}
 		if (event.key !== 'Escape') return;
 		// (After the note box, above.) An open tool menu first, then a dragged point (back where it was), then the
-		// border question, then "Kihid", then a line or area being drawn, then the popup, the
+		// border question, then "Kihid", then the phone's open sheet, then a line or area being drawn, then the popup, the
 		// panel on the next Escape.
 		if (lineMenuOpen) closeLineMenu(true);
 		else if (map.drag) map.cancelDrag();
@@ -2256,6 +2326,9 @@
 		else if (layersShown && !map.areaChoice) {
 			layersOpen = false;
 			layersButton?.focus();
+		} else if (sheetShown && !map.areaChoice) {
+			setSheet('bar');
+			measureBar?.focusToggle();
 		}
 		// A recording track is dropped only with "Katkesta": a stray key mustn't lose a walk.
 		else if (drawingLine && !map.recording) map.cancelLine();
@@ -2299,13 +2372,14 @@
 	{/if}
 {/snippet}
 
-<!-- The body of "Mõõtmine", in the box or at the bottom of a phone's map. -->
-{#snippet measureBody()}
+<!-- The body of "Mõõtmine", in the box or (`touch`) in the phone's sheet. -->
+{#snippet measureBody(touch: boolean)}
 	<MeasureBox
 		bind:this={measureBox}
 		{map}
 		{gps}
 		{busy}
+		{touch}
 		bind:refusal
 		{discardAsked}
 		{savedTrack}
@@ -2316,6 +2390,7 @@
 		{cancelArea}
 		{cancelLine}
 		{keepRecording}
+		onlocked={sayLocked}
 	/>
 {/snippet}
 
@@ -2620,12 +2695,13 @@
 			</h2>
 			<button
 				type="button"
-				onclick={onclose}
+				onclick={pressClose}
 				{@attach (button) => button.focus()}
-				disabled={map.recording}
+				disabled={map.recording && wide.current}
+				aria-disabled={map.recording && !wide.current ? true : undefined}
 				aria-label="Sulge kaart"
 				title={map.recording ? MSG_TRACK_LOCKED : 'Sulge kaart'}
-				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:text-stone-300 disabled:hover:bg-transparent max-lg:size-11"
+				class="grid size-9 shrink-0 place-items-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:text-stone-300 disabled:hover:bg-transparent aria-disabled:text-stone-300 aria-disabled:hover:bg-transparent max-lg:size-11"
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -2641,8 +2717,8 @@
 			</button>
 		</header>
 
-		{#if map.recording}
-			<!-- Why the chat and the ✕ are disabled (spec 15 §7.4): red while recording, amber
+		{#if map.recording && wide.current}
+			<!-- On a phone the bar or the pill says it (spec 16 §5.6). Why the chat and the ✕ are disabled (spec 15 §7.4): red while recording, amber
 			     with ⏸ while paused (spec 16 §5.9). -->
 			<p
 				transition:smoothSlide
@@ -2704,7 +2780,7 @@
 							transition:smoothSlide
 							class="rounded-lg bg-fuchsia-50/70 p-2 ring-1 ring-fuchsia-200/80 ring-inset"
 						>
-							{@render measureBody()}
+							{@render measureBody(false)}
 						</div>
 					{/if}
 
@@ -2864,7 +2940,7 @@
 				<div
 					class={[
 						'pointer-events-auto relative',
-						!wide.current && ['ml-3', measureShown ? 'mb-3' : 'mb-7']
+						!wide.current && ['ml-3', measureShown && sheetState !== 'pill' ? 'mb-3' : 'mb-7']
 					]}
 					{@attach (node) => {
 						toolBar = node;
@@ -2976,15 +3052,24 @@
 					</SegmentedControl>
 				</div>
 				{#if !wide.current && measureShown}
-					<!-- Until the bar of spec 16 §5.2: the box as it is, at most half the map high. -->
-					<section
-						transition:smoothSlide
-						aria-label="Mõõtmine"
-						style:max-height="{mapHeight / 2}px"
-						class="pointer-events-auto w-full shrink-0 overflow-y-auto overscroll-contain rounded-t-2xl bg-white px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] text-stone-700 shadow-[0_-4px_18px_rgba(28,25,23,0.14)]"
+					<MeasureBar
+						bind:this={measureBar}
+						{map}
+						{gps}
+						bind:sheetState={() => sheetState, setSheet}
+						now={clock}
+						meters={drawnLength}
+						{busy}
+						{refusal}
+						locked={lockedTaps > 0}
+						saved={savedTrack?.meters}
+						maxHeight={mapHeight / 2}
+						ontap={(point) => tapAt?.(point)}
+						onstart={followPosition}
+						{undoAreaPoint}
 					>
-						{@render measureBody()}
-					</section>
+						{@render measureBody(true)}
+					</MeasureBar>
 				{/if}
 			</div>
 

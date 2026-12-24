@@ -195,7 +195,7 @@
   elements have the same places and styles as before in 7 states. Not tested with real touch
   input or on a phone.
 
-### T7: The bar (§5.2, §5.6) · *needs T6*
+### T7: The bar (§5.2, §5.6) · *needs T6* · ✅ done
 - `lib/map/bar.ts`: §5.2's table, the short hints and the warnings as one pure function.
 - `components/MeasureBar.svelte`: the bar of §5.2 at the bottom of the map, with
   `max(12px, env(safe-area-inset-bottom))` under the row, the grab handle and ⌃ (`aria-label`
@@ -216,8 +216,9 @@
   methods; disabled states and titles of "Lisa punkt" and "● Alusta" match the box;
   `track-banner` is in the bar and not under the header on a phone; the buttons are at
   least 44 px; no bar in `select` with nothing measured.
+- **Done 2026-12-24**, together with T8 (see its note).
 
-### T8: Sheet, pill and questions (§5.3–§5.5) · *needs T7*
+### T8: Sheet, pill and questions (§5.3–§5.5) · *needs T7* · ✅ done
 - `sheetState: 'bar' | 'sheet' | 'pill'`, owned by the panel and bound in `MeasureBar`,
   starting as `'bar'`, not stored.
 - Sheet (screen 4): ⌃ or a swipe up on the bar opens it: the bar's row on top with ⌄
@@ -241,6 +242,24 @@
   picking a tool brings the bar back from the pill; each question opens the sheet and restores the
   state after the answer; blocking ones can't be hidden, a start question can, and a track goes
   on recording under it.
+- **Done 2026-12-24.** `MeasureBar` draws what `lib/map/bar.ts` returns and gets the sheet's
+  content (`MeasureBox` with `touch`) as its children; `sheetState`, the questions and the
+  4 s of "Lõpeta rada enne." are in `MapPanel` (`setSheet`, `beforeQuestion`, `sayLocked`). The
+  "GPS" toggle is its own component (`GpsToggle`), so the sheet has it beside "Võta tagasi" and
+  "Katkesta". Details the spec left open or that differ from it:
+  - While a track is open, a warning comes *under* "Salvestan" / "Peatatud" (a third short
+    line), not in its place, so the word is always there (§5.9).
+  - "Pole alustatud. Hoia ekraan sees, muidu GPS peatub." is one text of two lines.
+  - Before the first fix the bar says "Otsin asukohta…"; a full line "Joon on täis. Lõpeta.".
+  - A start question hidden without an answer always leads to the bar, also when the sheet came
+    from the pill; closing the sheet answers "Loobu rajast?" with "Tagasi".
+  - An ending track's row is white with a grey dot, as in screen 6.
+  - Hiding the bar into the pill has no button, only the swipe.
+  Checked in the running app at 390 × 844 with real touch input (DevTools protocol) and a faked
+  location: the swipes on the row, on a button and on the pill, the locked ✕ and "GPS", the
+  questions, dragging the map after a tap, no page reload. The wide layout's elements have the
+  same places and styles as before in 16 states. Not tested on a phone. Until T9 the open sheet
+  can cover the dot.
 
 ### T9: The visible map (§8) · *needs T8*
 - The bar, sheet or pill reports its height (a `ResizeObserver` in `MeasureBar`, passed up

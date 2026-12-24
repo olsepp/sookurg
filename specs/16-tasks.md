@@ -120,7 +120,7 @@
   Found on the way and fixed: turning the dot on while GPS measuring already had a fix could
   stop following at the next fix. Tested with a faked GPS only, not on a phone.
 
-### T4: Recording is clear and locked (§5.9) · *needs T3*
+### T4: Recording is clear and locked (§5.9) · *needs T3* · ✅ done
 - The parts on every screen size, in today's box; T7 and T8 give the bar and pill their looks.
 - `MapState.setGpsMode(on)`: refuses `false` while `recording`; the toggle uses it and is
   disabled then ("Lõpeta rada enne." as its title).
@@ -133,6 +133,14 @@
   turned off after "Lõpeta". `GpsControls` / `MapPanel`: the toggle is disabled; "Katkesta"
   keeps the track until "Loobu"; "Tagasi" goes on recording; the paused banner; the message
   after finishing.
+- **Done 2026-12-24.** The question ("Loobu rajast?") takes the place of the whole button row
+  and the track goes on under it. It is `discardAsked` in `MapPanel`; only one question is open
+  at a time: opening it answers the tool switch or an end question with "Tagasi", and either of
+  those closes it. "Salvestatud" (`savedTrack`, also in `MapPanel`) shows however the track was
+  finished, also after "Lõpeta rada" switched the tool. `MSG_FINISH_TRACK` is "Lõpeta rada
+  enne.", for T7's bar too. Found on the way and fixed: a track of 100 points or more said the line was
+  full while it still recorded, and a track whose points were all taken back lost its "Lõpeta"
+  and "Katkesta". Tested with a faked GPS only, not on a phone.
 
 ### T5: `MeasureBox` out of `MapPanel` (§10) · *needs T4*
 - A pure refactor, nothing visible changes on the desktop. Move the body of the "Mõõtmine" part (the

@@ -260,6 +260,29 @@ describe('GpsControls', () => {
 		await expect.element(peata).toBeInTheDocument();
 	});
 
+	it('"GPS" is locked on while a track records or is paused', async () => {
+		const { geo, map, gps } = setup({ on: true });
+		map.gpsTrack = true;
+		geo.fix(6);
+		await expect.element(gpsButton()).toBeEnabled();
+		await page.getByRole('button', { name: 'Alusta' }).click();
+		await expect.element(gpsButton()).toBeDisabled();
+		await expect.element(gpsButton()).toHaveAttribute('title', 'Lõpeta rada enne.');
+		await expect.element(gpsButton()).toHaveAttribute('aria-pressed', 'true');
+		await page.getByRole('button', { name: 'Peata' }).click();
+		await expect.element(gpsButton()).toBeDisabled();
+
+		geo.fix(6, at(100, 120));
+		map.resumeTrack();
+		map.addTrackFix(at(100, 120));
+		map.finishLine();
+		await expect.element(gpsButton()).toBeEnabled();
+		await expect.element(gpsButton()).toHaveAttribute('title', 'Punktid asukohast');
+		await gpsButton().click();
+		expect(map.gpsMode).toBe(false);
+		expect(gps.wants('measure')).toBe(false);
+	});
+
 	it('"Alusta" says why it waits, under it and as its title', async () => {
 		const { geo, map } = setup({ on: true });
 		map.gpsTrack = true;

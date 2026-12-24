@@ -1754,6 +1754,19 @@ describe('MapState locked while a track records (spec 15 §7.4)', () => {
 		expect(map.lineTool).toBe('path');
 	});
 
+	it('GPS mode stays on while recording and paused (spec 16 §5.9)', () => {
+		const map = recording();
+		expect(map.setGpsMode(true)).toBe(true);
+		expect(map.setGpsMode(false)).toBe(false);
+		expect(map.gpsMode).toBe(true);
+		map.pauseTrack();
+		expect(map.setGpsMode(false)).toBe(false);
+		expect(map.gpsMode).toBe(true);
+		map.finishLine();
+		expect(map.setGpsMode(false)).toBe(true);
+		expect(map.gpsMode).toBe(false);
+	});
+
 	it('"Lõpeta rada" finishes the track, then switches', () => {
 		const map = recording();
 		map.chooseLineTool('measure');

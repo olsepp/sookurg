@@ -9,7 +9,7 @@
 	import type { GpsTracker } from '#lib/map/gps.svelte.js';
 	import { MSG_INSECURE } from '#lib/map/locate.svelte.js';
 	import { MAX_LINE_POINTS, type LonLat } from '#lib/map/measure.js';
-	import type { AreaRefusal, MapState } from '#lib/map/state.svelte.js';
+	import { MSG_FINISH_TRACK, type AreaRefusal, type MapState } from '#lib/map/state.svelte.js';
 	import { MAX_FIX_AGE, usable } from '#lib/map/track.js';
 	import SegmentedControl from './SegmentedControl.svelte';
 
@@ -59,10 +59,13 @@
 
 	const MSG_WAIT_FIX = 'Ootan täpset asukohta.';
 
-	/** "GPS": on from the tap, so the screen lock may start; the dot comes on with it. */
+	/**
+	 * "GPS": on from the tap, so the screen lock may start; the dot comes on with it. Locked on
+	 * while a track records (spec 16 §5.9).
+	 */
 	function toggleGps() {
 		const on = !map.gpsMode;
-		map.gpsMode = on;
+		if (!map.setGpsMode(on)) return;
 		gps.want('measure', on);
 		if (on) gps.want('map', true);
 	}
@@ -131,14 +134,14 @@
 		<button
 			type="button"
 			onclick={toggleGps}
-			disabled={!gps.secure}
+			disabled={!gps.secure || map.recording}
 			aria-pressed={map.gpsMode}
-			title={gps.secure ? 'Punktid asukohast' : MSG_INSECURE}
+			title={!gps.secure ? MSG_INSECURE : map.recording ? MSG_FINISH_TRACK : 'Punktid asukohast'}
 			class={[
-				'flex items-center gap-1.5 self-start rounded-md px-2 py-0.5 font-medium shadow-xs ring-1 transition-colors ring-inset focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700 disabled:text-stone-400',
+				'flex items-center gap-1.5 self-start rounded-md px-2 py-0.5 font-medium shadow-xs ring-1 transition-colors ring-inset focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-700 disabled:cursor-not-allowed',
 				map.gpsMode
-					? 'bg-blue-600 text-white ring-blue-700 hover:bg-blue-700'
-					: 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50 hover:text-stone-900'
+					? 'bg-blue-600 text-white ring-blue-700 enabled:hover:bg-blue-700'
+					: 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50 hover:text-stone-900 disabled:text-stone-400'
 			]}
 		>
 			<svg

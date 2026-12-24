@@ -2260,7 +2260,12 @@ describe('MapPanel', () => {
 					fix([26.001, 58.0011]); // 11 m on
 					await expect.element(banner).toHaveTextContent('Rada salvestub · 11 m');
 					await page.getByRole('button', { name: 'Peata' }).click();
-					await expect.element(banner).toHaveTextContent('Rada salvestub · 11 m · Peatatud');
+					await expect.element(banner).toHaveTextContent('Rada on peatatud · 11 m');
+					await expect.element(banner).toHaveClass('bg-amber-50');
+					await page.getByRole('button', { name: 'Jätka' }).click();
+					await expect.element(banner).toHaveTextContent('Rada salvestub · 11 m');
+					await expect.element(banner).toHaveClass('bg-red-50');
+					await page.getByRole('button', { name: 'Peata' }).click();
 					await userEvent.keyboard('{Escape}'); // still locked while paused
 					expect(onclose).not.toHaveBeenCalled();
 
@@ -2271,11 +2276,121 @@ describe('MapPanel', () => {
 					expect(onclose).toHaveBeenCalledOnce();
 				});
 
-				it('comes back after "Katkesta" too', async () => {
-					await recording();
-					await page.getByRole('button', { name: 'Katkesta' }).click();
+				const cancel = () => page.getByRole('button', { name: 'Katkesta', exact: true });
+				const back = () => page.getByRole('button', { name: 'Tagasi', exact: true });
+				const discard = () => page.getByRole('group', { name: /^Loobu rajast\?/ });
+
+				it('"Katkesta" asks first: the track goes only with "Loobu"', async () => {
+					const { map, fix } = await recording();
+					fix([26.001, 58.0011]); // 11 m on
+					await expect.poll(() => map.track.length).toBe(2);
+					await cancel().click();
+					await expect
+						.element(discard())
+						.toHaveTextContent('Loobu rajast? 11 m läheb kaotsi. Loobu Tagasi');
+					await expect.element(back()).toHaveFocus();
+					await expect.element(cancel()).not.toBeInTheDocument();
+					expect(map.recording).toBe(true);
+
+					// It goes on recording under the question, and after "Tagasi".
+					fix([26.001, 58.0012]);
+					await expect.poll(() => map.track.length).toBe(3);
+					await back().click();
+					await expect.element(discard()).not.toBeInTheDocument();
+					await expect.element(cancel()).toHaveFocus();
+					fix([26.001, 58.0013]);
+					await expect.poll(() => map.track.length).toBe(4);
+
+					await cancel().click();
+					await userEvent.keyboard('{Escape}'); // as "Tagasi"
+					await expect.element(discard()).not.toBeInTheDocument();
+					expect(map.recording).toBe(true);
+
+					await cancel().click();
+					await page.getByRole('button', { name: 'Loobu', exact: true }).click();
+					expect(map.recording).toBe(false);
+					expect(map.measurements).toEqual([]);
 					await expect.element(closeButton()).toBeEnabled();
 					await expect.element(page.getByText('Rada salvestub')).not.toBeInTheDocument();
+					await expect.element(page.getByText('Salvestatud:')).not.toBeInTheDocument();
+				});
+
+				it('"Loobu rajast?" closes when the track ends or another question opens', async () => {
+					const { map, fix } = await recording();
+					fix([26.001, 58.0011]);
+					await expect.poll(() => map.track.length).toBe(2);
+					await cancel().click();
+					await expect.element(discard()).toBeVisible();
+					await page.getByRole('button', { name: 'Mõõda pindala' }).click();
+					await expect.element(discard()).not.toBeInTheDocument();
+					await expect.element(page.getByText('Rada on pooleli. Lõpeta see enne?')).toBeVisible();
+
+					// And the other way round.
+					await cancel().click();
+					await expect.element(discard()).toBeVisible();
+					expect(map.toolSwitch).toBeNull();
+
+					map.finishLine();
+					await expect.element(discard()).not.toBeInTheDocument();
+					await page.getByRole('button', { name: 'Alusta' }).click();
+					await expect.element(cancel()).toBeVisible();
+					await expect.element(discard()).not.toBeInTheDocument();
+				});
+
+				it('"Katkesta" also asks with the end question open, which then closes', async () => {
+					const { map, fix } = await recording();
+					fix(NEAR_EDGE);
+					await expect.poll(() => map.track.length).toBe(2);
+					await page.getByRole('button', { name: 'Lõpeta' }).click();
+					await expect.element(page.getByText(/Lõpp-punkt on piirist/)).toBeVisible();
+					await cancel().click();
+					await expect.element(discard()).toBeVisible();
+					expect(map.borderQuestion).toBeNull();
+					expect(map.recording).toBe(true);
+				});
+
+				it('a track whose points were all taken back can still be dropped', async () => {
+					const { map } = await recording();
+					await page.getByRole('button', { name: 'Võta tagasi' }).click();
+					expect(map.track).toEqual([]);
+					expect(map.recording).toBe(true);
+					await cancel().click();
+					await page.getByRole('button', { name: 'Loobu', exact: true }).click();
+					expect(map.recording).toBe(false);
+				});
+
+				it('says "Salvestatud: 11 m" for 4 s after a track is finished', async () => {
+					const { map, fix } = await recording();
+					fix([26.001, 58.0011]);
+					await expect.poll(() => map.track.length).toBe(2);
+					const saved = page.getByText('Salvestatud: 11 m');
+					await expect.element(saved).not.toBeInTheDocument();
+					await page.getByRole('button', { name: 'Lõpeta' }).click();
+					await expect.element(saved).toBeVisible();
+					const since = performance.now();
+					const hint = page.getByText('Rada pole alustatud. Vajuta „Alusta“ ja kõnni.');
+					await expect.element(hint).not.toBeInTheDocument();
+					await expect.element(hint, { timeout: 6000 }).toBeVisible();
+					expect(performance.now() - since).toBeGreaterThan(3000);
+					await expect.element(saved).not.toBeInTheDocument();
+				});
+
+				it('says it in the next tool too, after "Lõpeta rada"', async () => {
+					const { map, fix } = await recording();
+					fix([26.001, 58.0011]);
+					await expect.poll(() => map.track.length).toBe(2);
+					await page.getByRole('button', { name: 'Vali', exact: true }).click();
+					await page.getByRole('button', { name: 'Lõpeta rada' }).click();
+					expect(map.tool).toBe('select');
+					await expect.element(page.getByText('Salvestatud: 11 m')).toBeVisible();
+				});
+
+				it('a long track is not called a full line', async () => {
+					const { map } = await recording();
+					for (let i = 1; i <= 120; i++) map.addTrackFix([26.001, 58.001 + i * 0.0001]);
+					expect(map.track.length).toBeGreaterThan(100);
+					await expect.element(page.getByText(/^Klõpsa järgmist punkti\./)).toBeVisible();
+					await expect.element(page.getByText(/Kõige rohkem 100 punkti/)).not.toBeInTheDocument();
 				});
 
 				it('another tool asks first: "Tagasi", "Katkesta rada", "Lõpeta rada"', async () => {

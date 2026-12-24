@@ -50,6 +50,8 @@ import {
 
 /** The title of every control disabled while a track records (spec 15 §7.4). */
 export const MSG_TRACK_LOCKED = 'Rada salvestub. Lõpeta rada enne.';
+/** The same for the map's own controls, next to the track's state (spec 16 §5.9). */
+export const MSG_FINISH_TRACK = 'Lõpeta rada enne.';
 
 /** A measuring point being dragged; `to` is null until the pointer has moved. */
 export interface PointDrag {
@@ -270,7 +272,8 @@ export class MapState {
 	linePoints = $state.raw<readonly LonLat[]>([]);
 	/**
 	 * The "GPS" toggle of the measuring tools (spec 15 §6.1). Kept while the page is open,
-	 * through scope switches and new conversations, like `snapping`; never stored.
+	 * through scope switches and new conversations, like `snapping`; never stored. The toggle
+	 * sets it with `setGpsMode`.
 	 */
 	gpsMode = $state(false);
 	/**
@@ -622,6 +625,16 @@ export class MapState {
 		this.#switchTool('path');
 		this.gpsMode = true;
 		this.gpsTrack = true;
+		return true;
+	}
+
+	/**
+	 * The "GPS" toggle. Not off while a track records (spec 16 §5.9): the track would stay open
+	 * but get no more points. Returns whether it was set.
+	 */
+	setGpsMode(on: boolean): boolean {
+		if (!on && this.#recording) return false;
+		this.gpsMode = on;
 		return true;
 	}
 

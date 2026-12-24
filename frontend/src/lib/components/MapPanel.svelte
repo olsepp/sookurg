@@ -2126,6 +2126,64 @@
 		map.continueDrawing();
 	}
 
+	/** "Katkesta" of a recording track asks "Loobu rajast?" in its place (spec 16 §5.9). */
+	let discardAsked = $state(false);
+	let cancelButton = $state<HTMLElement | null>(null);
+
+	/** "Katkesta" of a line: a tapped line is dropped at once, a track only once confirmed. */
+	function cancelLine() {
+		if (!map.recording) {
+			map.cancelLine();
+			return;
+		}
+		// One question at a time: another one still open is answered "Tagasi".
+		map.keepTrack();
+		if (map.borderQuestion?.at === 'end') map.closeBorderQuestion();
+		discardAsked = true;
+	}
+
+	/** "Tagasi" (or Escape) of "Loobu rajast?": the track goes on, the focus back on "Katkesta". */
+	async function keepRecording() {
+		discardAsked = false;
+		await tick();
+		cancelButton?.focus();
+	}
+
+	// "Loobu rajast?" closes by itself when the track ends, or when another question opens.
+	$effect(() => {
+		if (!map.recording || map.toolSwitch || map.borderQuestion?.at === 'end') discardAsked = false;
+	});
+
+	/** How long "Salvestatud: 386 m" shows after a track is finished (spec 16 §5.9). */
+	const SAVED_MS = 4000;
+	/** The line a track has just become, for `SAVED_MS`. */
+	let savedTrackId = $state<number | null>(null);
+	/** Undefined once the line is removed or the map switches. */
+	const savedTrack = $derived(map.measurements.find((line) => line.id === savedTrackId));
+	/** The newest line's ID when the track started: a newer one at its end is the track. */
+	let newestBefore: number | null = null;
+
+	// Whichever way the track ended: "Lõpeta", Enter, the end question or the tool switch.
+	$effect(() => {
+		const recording = map.recording;
+		untrack(() => {
+			const newest = map.measurements.at(-1)?.id ?? -1;
+			if (recording) {
+				newestBefore = newest;
+				savedTrackId = null;
+			} else if (newestBefore !== null) {
+				if (newest > newestBefore) savedTrackId = newest;
+				newestBefore = null;
+			}
+		});
+	});
+
+	$effect(() => {
+		if (savedTrackId === null) return;
+		const timer = setTimeout(() => (savedTrackId = null), SAVED_MS);
+		return () => clearTimeout(timer);
+	});
+
 	const BOX_BUTTON_CLASS = `rounded-md bg-white px-2 py-0.5 font-medium text-stone-700 shadow-xs ring-1 ring-stone-300 transition-colors ring-inset hover:bg-stone-50 hover:text-stone-900 ${FOCUS_CLASS}`;
 
 	/** The key goes to a text field (e.g. the chat input next to the map), not to the map. */
@@ -2179,8 +2237,9 @@
 		// border question, then a line or area being drawn, then the popup, the panel on the next Escape.
 		if (lineMenuOpen) closeLineMenu(true);
 		else if (map.drag) map.cancelDrag();
-		// The tool switch question: as "Tagasi".
+		// The tool switch question, or "Loobu rajast?": as "Tagasi".
 		else if (map.toolSwitch) map.keepTrack();
+		else if (discardAsked) void keepRecording();
 		// The border question: as "Tagasi" (a start one as "Jäta siia").
 		else if (map.borderQuestion) map.closeBorderQuestion();
 		// A recording track is dropped only with "Katkesta": a stray key mustn't lose a walk.
@@ -2223,6 +2282,17 @@
 		<circle cx="15" cy="16" r="1.6" fill="currentColor" />
 		<circle cx="20.5" cy="6" r="1.6" fill="currentColor" />
 	{/if}
+{/snippet}
+
+<!-- A finished track, for a few seconds (spec 16 §5.9). -->
+{#snippet savedText(meters: number)}
+	<span class="font-semibold text-emerald-800">
+		Salvestatud: <span class="tabular-nums">{formatDistance(meters, map.measureUnit)}</span>
+	</span>
+{/snippet}
+
+{#snippet savedLine(meters: number)}
+	<p aria-live="polite">{@render savedText(meters)}</p>
 {/snippet}
 
 <!-- An eye that hides measurements on the map: pressed (crossed out) while they are hidden.
@@ -2346,27 +2416,34 @@
 		</header>
 
 		{#if map.recording}
-			<!-- Why the chat and the ✕ are disabled (spec 15 §7.4). -->
+			<!-- Why the chat and the ✕ are disabled (spec 15 §7.4): red while recording, amber
+			     with ⏸ while paused (spec 16 §5.9). -->
 			<p
 				transition:smoothSlide
-				class="flex shrink-0 items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-sm text-red-900"
+				class={[
+					'flex shrink-0 items-center gap-2 border-b px-4 py-1.5 text-sm transition-colors',
+					map.paused
+						? 'border-amber-300 bg-amber-50 text-amber-900'
+						: 'border-red-200 bg-red-50 text-red-900'
+				]}
 				role="status"
 				data-testid="track-banner"
 			>
-				<span class="relative flex size-2.5 shrink-0" aria-hidden="true">
-					{#if !map.paused}
+				{#if map.paused}
+					<svg viewBox="0 0 10 10" fill="currentColor" class="size-2.5 shrink-0" aria-hidden="true">
+						<path d="M1 0h3v10H1zM6 0h3v10H6z" />
+					</svg>
+				{:else}
+					<span class="relative flex size-2.5 shrink-0" aria-hidden="true">
 						<span
 							class="absolute inset-0 rounded-full bg-red-500 opacity-75 motion-safe:animate-ping"
 						></span>
-					{/if}
-					<span
-						class={['relative size-2.5 rounded-full', map.paused ? 'bg-stone-400' : 'bg-red-600']}
-					></span>
-				</span>
+						<span class="relative size-2.5 rounded-full bg-red-600"></span>
+					</span>
+				{/if}
 				<span>
-					<span class="font-semibold">Rada salvestub</span>
+					<span class="font-semibold">{map.paused ? 'Rada on peatatud' : 'Rada salvestub'}</span>
 					· <span class="tabular-nums">{formatDistance(drawnLength, map.measureUnit)}</span>
-					{#if map.paused}· Peatatud{/if}
 				</span>
 			</p>
 		{/if}
@@ -2517,6 +2594,10 @@
 								Ala küljed ei tohi ristuda. Siin lahti lastes läheb punkt tagasi.
 							</p>
 						{/if}
+						{#if savedTrack && map.tool !== 'path'}
+							<!-- "Lõpeta rada" switched the tool, which has its own hint. -->
+							{@render savedLine(savedTrack.meters)}
+						{/if}
 						{#if map.tool === 'measure'}
 							<p class="text-stone-600" aria-live="polite">
 								{#if map.linePoints.length > 0}
@@ -2530,7 +2611,9 @@
 						{:else if map.tool === 'path'}
 							{@const count = map.linePoints.length}
 							<p class="max-w-52 text-stone-600" aria-live="polite">
-								{#if count >= MAX_LINE_POINTS}
+								{#if savedTrack && !drawingLine}
+									{@render savedText(savedTrack.meters)}
+								{:else if !map.recording && count >= MAX_LINE_POINTS}
 									Kõige rohkem {MAX_LINE_POINTS} punkti. Lõpeta joon.
 								{:else if trackMode && !map.recording && (count > 0 || map.canStartMeasurement)}
 									Rada pole alustatud. Vajuta „Alusta“ ja kõnni.
@@ -2544,40 +2627,77 @@
 									Kõige rohkem {MAX_MEASUREMENTS} mõõtmist. Uue jaoks eemalda mõni.
 								{/if}
 							</p>
-							{#if drawingLine}
+							<!-- A track whose points were all taken back still has its ways out. -->
+							{#if drawingLine || map.recording}
 								<p class="text-stone-600">
 									Kokku:
 									<span class="font-semibold text-stone-900 tabular-nums">
 										{formatDistance(drawnLength, map.measureUnit)}
 									</span>
 								</p>
-								<div class="flex flex-wrap gap-1.5">
-									<button
-										type="button"
-										onclick={() => map.finishLine()}
-										disabled={!map.canFinishLine}
-										title="Lõpeta joon (Enter)"
-										class={[BOX_BUTTON_CLASS, 'disabled:text-stone-400 disabled:hover:bg-white']}
+								{#if discardAsked && map.recording}
+									<div
+										class="flex flex-col gap-1 rounded-md bg-white p-1.5 ring-1 ring-red-200 ring-inset"
+										role="group"
+										aria-labelledby="discard-question"
 									>
-										Lõpeta
-									</button>
-									<button
-										type="button"
-										onclick={() => map.undoLinePoint()}
-										title="Eemalda viimane punkt (Backspace)"
-										class={BOX_BUTTON_CLASS}
-									>
-										Võta tagasi
-									</button>
-									<button
-										type="button"
-										onclick={() => map.cancelLine()}
-										title={map.recording ? 'Loobu rajast' : 'Loobu joonest (Esc)'}
-										class={BOX_BUTTON_CLASS}
-									>
-										Katkesta
-									</button>
-								</div>
+										<p id="discard-question" class="font-semibold text-stone-900">
+											Loobu rajast?
+											<span class="tabular-nums"
+												>{formatDistance(drawnLength, map.measureUnit)}</span
+											>
+											läheb kaotsi.
+										</p>
+										<div class="flex flex-wrap gap-1.5">
+											<button
+												type="button"
+												onclick={() => map.cancelLine()}
+												class={[BOX_BUTTON_CLASS, 'text-red-700!']}
+											>
+												Loobu
+											</button>
+											<!-- The safe answer has the focus. -->
+											<button
+												type="button"
+												{@attach (button) => button.focus()}
+												onclick={keepRecording}
+												title="Jätka rada (Esc)"
+												class={BOX_BUTTON_CLASS}
+											>
+												Tagasi
+											</button>
+										</div>
+									</div>
+								{:else}
+									<div class="flex flex-wrap gap-1.5">
+										<button
+											type="button"
+											onclick={() => map.finishLine()}
+											disabled={!map.canFinishLine}
+											title="Lõpeta joon (Enter)"
+											class={[BOX_BUTTON_CLASS, 'disabled:text-stone-400 disabled:hover:bg-white']}
+										>
+											Lõpeta
+										</button>
+										<button
+											type="button"
+											onclick={() => map.undoLinePoint()}
+											title="Eemalda viimane punkt (Backspace)"
+											class={BOX_BUTTON_CLASS}
+										>
+											Võta tagasi
+										</button>
+										<button
+											type="button"
+											bind:this={cancelButton}
+											onclick={cancelLine}
+											title={map.recording ? 'Loobu rajast' : 'Loobu joonest (Esc)'}
+											class={BOX_BUTTON_CLASS}
+										>
+											Katkesta
+										</button>
+									</div>
+								{/if}
 							{/if}
 						{:else if map.tool === 'area' && map.areaChoice}
 							{@const choice = map.areaChoice}

@@ -296,7 +296,7 @@
   The wide layout has the same places, styles, map centre and zoom as before in 11 states. Not
   tested on a phone.
 
-### T10: Docs and the full check (§11) · *needs all*
+### T10: Docs and the full check (§11) · *needs all* · ✅ done
 - CLAUDE.md: the phone layout in "Frontend state" (`MeasureBox`, `MeasureBar` and its
   three states, "Kihid", the view padding), "GPS-rada" in the GPS paragraph. Frontend
   README: testing on a phone with `DEV_HTTPS=1`.
@@ -322,3 +322,23 @@
   5. A border question opens the sheet and can be answered; one at the start can be hidden.
   6. "Kihid" switches the basemap and layers.
   7. Landscape: still usable (spec §12 question 3).
+- **Done 2026-12-25.** Docs only; the checks showed nothing to fix. The user hadn't tried T7–T9 on
+  a phone yet: the checklist above is still to do.
+  - The README's checks pass: backend 1035 tests (25 Postgres ones skipped, the backend is
+    unchanged), frontend 638 in node, 66 in the browser and 126 in `MapPanel`.
+  - In the running app at 390 × 844, with real touch input (DevTools protocol) and a faked
+    location: one finger drags and two fingers zoom in Vali, Sirgjoon, Murdjoon, Ala and Märge, with
+    GPS on, following, before "● Alusta", recording and paused, each right after a tap on a button;
+    no gesture adds a point, opens a popup, or scrolls or reloads the page. The map doesn't rotate
+    (`enableRotation: false`).
+  - The walk of §1, a start question hidden and answered, "Katkesta", a line, an area and a border
+    area by tapping, "Kihid" and a stand's popup work. The dot is in the middle of the visible map
+    with the bar, the sheet and the pill, also at 844 × 390. The nine screens match the draft,
+    except where the text wins (§5.9's colours).
+  - At 1200 × 800: the box, the banner (red, amber), the zoom buttons and the "GPS-rada" row.
+  - To watch on a phone: a lost position brings the bar back from the pill (§5.4), so under trees it
+    may come back often. If the map was dragged away, an end question's point can be out of view:
+    the map only moves by itself while following.
+  - For later Playwright runs: a screenshot just before a fast swipe can make Chromium drop the next
+    tap (0 of 24 without screenshots), and each `setGeolocation` first reports "unavailable" for
+    about 15 ms, which brings the bar back from the pill.

@@ -34,6 +34,11 @@ Node.js through the computer's firewall for private networks.
 Login works over it: the proxy keeps the browser's `Host` and sends `X-Forwarded-Proto`, so the
 backend's origin check sees the same origin as the browser.
 
+The map has its own layout on a phone (narrower than 64rem: the bar at the bottom, "Kihid"). It
+also shows in a narrow desktop window, but check dragging, pinching, swiping the bar and GPS on a
+phone: a mouse and a faked location don't show everything. The checklist is in
+[specs/16-tasks.md](../specs/16-tasks.md), T10.
+
 ## Checks
 
 ```sh

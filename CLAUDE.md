@@ -182,6 +182,20 @@ sidebar list, search, optimistic rename/delete). `ChatPanel` owns a `lib/map/spl
 (`MapSplit`: the map's width beside the chat, dragged with the panel's left-edge handle, kept
 as a share of the row in `localStorage`).
 
+**Phone layout** (spec 16): `MapPanel` narrower than 64rem (`wide`, a `MediaQuery`). Both
+layouts draw "Mõõtmine" with the same `MeasureBox`: wide, in the top-left box; on a phone, with
+`touch` (thumb sizes, "Puuduta", nothing the bar's row already shows) in the sheet of
+`MeasureBar`. The bar has three states (`sheetState`, owned by `MapPanel`, not stored): `'bar'`
+(one row), `'sheet'` (at most half the map) and `'pill'` (hidden). A question opens the sheet and
+can't be hidden until answered, except a start question. What the bar and pill say (the table of
+states, the hints, the warnings and their order) is pure in `lib/map/bar.ts`; the GPS buttons'
+"why not" is in `lib/map/gps-buttons.ts`, shared with `GpsControls`. "Kihid" holds the basemap,
+the layers, the legends and the highlight's row; there are no zoom buttons. The view's `padding`
+is the height of the bar or sheet (`onheight` → `coverBottom`; 0 with the pill, no bar or the
+wide layout), so following, fitting and popups use the visible part of the map: centre through
+the view, never on the whole map element. The map's interactions are made with
+`onFocusOnly: false`, as its `tabindex` would otherwise stop dragging without the focus.
+
 **GPS** (spec 15): `ChatPanel` owns a `lib/map/gps.svelte.ts` (`GpsTracker`: one
 `watchPosition` while any reason wants it, `'lookup'`, `'map'` or `'measure'`; the status,
 `insecure` outside a secure context; the screen kept on for `'map'` / `'measure'` through
@@ -200,7 +214,11 @@ store methods that could switch the map or leave the chat do nothing, `HistorySt
 `AuthStore` (option `{ locked }`) refuse, the controls are disabled with
 `MSG_TRACK_LOCKED`, a tool switch asks first (`toolSwitch`), and the root layout's
 `beforeNavigate` cancels (which also shows the browser's prompt for a reload or closing the
-tab). Escape never drops a recording track. The dev server serves HTTPS for a phone with
+tab). Escape never drops a recording track. **"GPS-rada"** (spec 16), the distance menu's third
+row, sets the multi-point line, GPS and track mode at once (`MapState.startTrackMode()`);
+"● Alusta" starts recording. Only "Lõpeta" or a confirmed "Katkesta" ends a track: GPS mode can't
+be turned off meanwhile (`setGpsMode`), and on a phone the locked ✕ and "GPS" are
+`aria-disabled` and say why in the bar. The dev server serves HTTPS for a phone with
 `DEV_HTTPS=1` (frontend README).
 
 The root `+layout.svelte` creates one of each store and
